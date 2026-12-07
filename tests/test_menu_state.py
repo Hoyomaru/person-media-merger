@@ -78,7 +78,7 @@ def test_state_old_schema(settings):
     conn.commit()
     conn.close()
     st = read_state(settings)
-    assert st.problem and "版" in st.problem
+    assert st.problem and "版が 7" in st.problem and "a1d5282" in st.problem  # the same words as open_db
 
 
 def test_state_unreadable(settings):

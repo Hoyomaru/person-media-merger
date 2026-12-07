@@ -7,327 +7,34 @@ from datetime import datetime
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = "24"  # bump whenever schema.sql changes; must match the INSERT at its end; add a _MIGRATIONS step
+SCHEMA_VERSION = "24"  # bump whenever schema.sql changes; must match the INSERT at its end
+OLDEST_VERSION = "24"  # the oldest database this tool opens
+_OLD_PMM = "a1d5282"  # the last commit that still upgrades databases of versions 2 to 23 to version 24
 
 
-def _statements(schema: str) -> list[str]:
-    """schema.sql as single statements: comment lines dropped, split at ';' except inside CREATE TRIGGER ... END;"""
-    out, cur = [], []
-    for raw in schema.split(";"):
-        body = "\n".join(ln for ln in raw.splitlines() if not ln.lstrip().startswith("--")).strip()
-        if not body and not cur:
-            continue
-        cur.append(body)
-        joined = "; ".join(cur).strip()
-        if joined.upper().startswith("CREATE TRIGGER") and not joined.upper().endswith("END"):
-            continue  # the trigger's own statements end in ';': keep collecting up to END
-        out.append(joined)
-        cur = []
-    return out
-
-
-def _schema_statements() -> list[str]:
-    return _statements(resources.files("pmm").joinpath("schema.sql").read_text(encoding="utf-8"))
-
-
-def _migrate_2_to_3(conn: sqlite3.Connection) -> None:
-    """Add the video pair check cache. Videos analyzed before this version may have been sampled by the
-    keyframe bug (long-GOP videos got few or no frames), so every video is analyzed again, and images are
-    checked for frame grabs again against the new frames."""
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS video_pair_checks (a_id INTEGER NOT NULL REFERENCES files(id),"
-        " b_id INTEGER NOT NULL REFERENCES files(id), a_fp TEXT, b_fp TEXT, matched INTEGER NOT NULL,"
-        " cand_offset_s REAL, max_dist INTEGER, offset_s REAL, checked INTEGER, passed INTEGER, checked_at TEXT, PRIMARY KEY (a_id, b_id))"
-    )
-    conn.execute(
-        "UPDATE files SET analysis_state='pending', analysis_error=NULL, model_failures=0 WHERE kind='video'"
-    )
-    conn.execute("DELETE FROM framegrab_checked")
-
-
-def _migrate_3_to_4(conn: sqlite3.Connection) -> None:
-    """Per-file measure of real detail (dup.detail), to tell enlarged copies from true high resolution."""
-    conn.execute("ALTER TABLE files ADD COLUMN detail_q TEXT NULL")
-    conn.execute("ALTER TABLE files ADD COLUMN detail_fp TEXT NULL")
-
-
-def _migrate_4_to_5(conn: sqlite3.Connection) -> None:
-    """Sound bit rate per video (dup.bitrate takes it off before judging the video's bit rate). Filled when a
-    video is analyzed; until then a typical allowance is used."""
-    conn.execute("ALTER TABLE files ADD COLUMN audio_bps INTEGER NULL")
-
-
-def _migrate_5_to_6(conn: sqlite3.Connection) -> None:
-    """Stage 1b tables (people_*). Only adds tables: nothing of stage 1a changes. The statements are taken from
-    schema.sql itself, so a migrated database and a new one have the same tables."""
-    for stmt in _schema_statements():
-        if "people_" in stmt and stmt.upper().startswith(("CREATE TABLE", "CREATE INDEX")):
-            conn.execute(stmt)
-
-
-_STRUCTURE_TABLES = ("categories", "persons", "person_folders", "combos", "person_files", "main_choices", "main_pending",
-                     "counters",
-                     "placed", "dir_ops")
-
-
-def _migrate_6_to_7(conn: sqlite3.Connection) -> None:
-    """Stage 1c: the new structure's tables, and batches rebuilt so its kind may be 'person_move' (SQLite cannot
-    change a CHECK). The rows are copied as they are; foreign keys are checked before the step commits."""
-    stmts = [s for s in _schema_statements() if not s.upper().startswith("CREATE TRIGGER")]
-    batches_sql = next(s for s in stmts if s.upper().startswith("CREATE TABLE IF NOT EXISTS BATCHES"))
-    # foreign keys are off for this step (see _FK_OFF): SQLite's table-rebuild recipe
-    # SQLite's own recipe: new table, copy, drop the old one, rename the new one. Renaming the OLD table instead
-    # would rewrite move_ops' and created_dirs' references to point at it.
-    conn.execute(batches_sql.replace("EXISTS batches", "EXISTS batches_v7", 1))
-    conn.execute("INSERT INTO batches_v7 SELECT * FROM batches")
-    conn.execute("DROP TABLE batches")
-    conn.execute("ALTER TABLE batches_v7 RENAME TO batches")
-    for stmt in stmts:
-        if any(stmt.split("(")[0].split()[-1:] == [t] for t in _STRUCTURE_TABLES):
-            conn.execute(stmt)
-    if "analyzed_at" not in {r[1] for r in conn.execute("PRAGMA table_info(files)")}:
-        conn.execute("ALTER TABLE files ADD COLUMN analyzed_at TEXT NULL")  # stage 1c-3: when analysis finished
-    bad = conn.execute("PRAGMA foreign_key_check").fetchall()
-    if bad:
-        raise RuntimeError(f"foreign keys broken after migrating to 7: {len(bad)} rows")
-
-
-_TAG_TABLES = ("tag_runs", "tag_scene_feats", "tag_look_feats", "unit_tags", "tag_hidden")
-
-
-def _migrate_7_to_8(conn: sqlite3.Connection) -> None:
-    """Stage 1c-2: feature tags. feature_shards is rebuilt so its kind may be 'siglip' (SQLite cannot change a
-    CHECK), the tag tables are added, and persons gets name_tags (persons already placed start with '[]' = no tags
-    yet, the rest NULL = never tagged). Foreign keys are off for this step (see _FK_OFF)."""
-    stmts = _schema_statements()
-    shards_sql = next(s for s in stmts if s.upper().startswith("CREATE TABLE IF NOT EXISTS FEATURE_SHARDS"))
-    conn.execute(shards_sql.replace("EXISTS feature_shards", "EXISTS feature_shards_v8", 1))
-    conn.execute("INSERT INTO feature_shards_v8 SELECT * FROM feature_shards")
-    conn.execute("DROP TABLE feature_shards")
-    conn.execute("ALTER TABLE feature_shards_v8 RENAME TO feature_shards")
-    for stmt in stmts:
-        upper = stmt.upper()
-        if upper.startswith("CREATE TABLE IF NOT EXISTS") and stmt.split("(")[0].split()[-1] in _TAG_TABLES:
-            conn.execute(stmt)
-        elif upper.startswith("CREATE INDEX IF NOT EXISTS IDX_UNIT_TAGS"):
-            conn.execute(stmt)
-    if "name_tags" not in {r[1] for r in conn.execute("PRAGMA table_info(persons)")}:  # a 6 -> 7 step takes persons from the new schema
-        conn.execute("ALTER TABLE persons ADD COLUMN name_tags TEXT NULL")
-    conn.execute("UPDATE persons SET name_tags='[]' WHERE id IN (SELECT person_id FROM placed WHERE person_id IS NOT NULL)")
-    bad = conn.execute("PRAGMA foreign_key_check").fetchall()
-    if bad:
-        raise RuntimeError(f"foreign keys broken after migrating to 8: {len(bad)} rows")
-
-
-def _migrate_8_to_9(conn: sqlite3.Connection) -> None:
-    """Stage 0 of the lumps design: triggers that bump meta.nav_version whenever a table the sidebar counts
-    changes. Only adds triggers and one meta row: no data changes."""
-    for stmt in _schema_statements():
-        if stmt.upper().startswith("CREATE TRIGGER IF NOT EXISTS TRG_NAV_") or "'nav_version'" in stmt and stmt.upper().startswith("INSERT"):
-            conn.execute(stmt)
-
-
-def _migrate_9_to_10(conn: sqlite3.Connection) -> None:
-    """Stage 1-1 of the lumps design: the lump tables, and person_files rebuilt so its reason may be 'folder'
-    (SQLite cannot change a CHECK). Nothing references person_files, so foreign keys stay on."""
-    stmts = _schema_statements()
-    for stmt in stmts:
-        upper = stmt.upper()
-        if upper.startswith(("CREATE TABLE IF NOT EXISTS LUMP", "CREATE INDEX IF NOT EXISTS IDX_LUMP")):
-            conn.execute(stmt)
-    pf_sql = next(s for s in stmts if s.upper().startswith("CREATE TABLE IF NOT EXISTS PERSON_FILES"))
-    conn.execute(pf_sql.replace("EXISTS person_files", "EXISTS person_files_v10", 1))
-    conn.execute("INSERT INTO person_files_v10 SELECT * FROM person_files")
-    conn.execute("DROP TABLE person_files")
-    conn.execute("ALTER TABLE person_files_v10 RENAME TO person_files")
-
-
-def _migrate_10_to_11(conn: sqlite3.Connection) -> None:
-    """Stage 1-3: the owner's unknown destination (lump_unknown), and lumps.why may be 'unknown'. lumps and
-    lump_files only hold what pmm.lumps.assemble works out, so they are made again empty and filled on next use."""
-    conn.execute("DROP TABLE IF EXISTS lump_files")
-    conn.execute("DROP TABLE IF EXISTS lumps")
-    for stmt in _schema_statements():
-        if stmt.upper().startswith(("CREATE TABLE IF NOT EXISTS LUMP", "CREATE INDEX IF NOT EXISTS IDX_LUMP")):
-            conn.execute(stmt)
-
-
-def _migrate_11_to_12(conn: sqlite3.Connection) -> None:
-    """Stage 2: Pre candidates and the owner's Pre answers (new tables), and lumps may be Pre lumps. lumps and
-    lump_files only hold what pmm.lumps.assemble works out, so they are made again empty and filled on next use."""
-    conn.execute("DROP TABLE IF EXISTS lump_files")
-    conn.execute("DROP TABLE IF EXISTS lumps")
-    for stmt in _schema_statements():
-        if stmt.upper().startswith(("CREATE TABLE IF NOT EXISTS LUMP", "CREATE INDEX IF NOT EXISTS IDX_LUMP",
-                                    "CREATE TABLE IF NOT EXISTS PRE_", "CREATE INDEX IF NOT EXISTS IDX_PRE_")) \
-                and not stmt.upper().startswith(_V16_INDEX):
-            conn.execute(stmt)
-
-
-# on a column v16 adds: the earlier steps that replay the PRE_ statements leave it to _migrate_15_to_16
-_V16_INDEX = "CREATE INDEX IF NOT EXISTS IDX_PRE_CANDIDATES_QUESTION"
-
-
-def _migrate_12_to_13(conn: sqlite3.Connection) -> None:
-    """Stage 3: the owner's Pre person / main answers and the match candidates (new tables), lumps.why and
-    person_files.reason take new values. lumps and lump_files only hold what assemble works out, so they are made
-    again empty. person_files is copied into a table with the widened CHECK (SQLite cannot change one), keeping
-    every row: its 'single' rows (a one-file person whose file left its folder) are not worked out again.
-    Nothing references person_files, so foreign keys stay on."""
-    conn.execute("DROP TABLE IF EXISTS lump_files")
-    conn.execute("DROP TABLE IF EXISTS lumps")
-    stmts = _schema_statements()
-    for stmt in stmts:
-        if stmt.upper().startswith(("CREATE TABLE IF NOT EXISTS LUMP", "CREATE INDEX IF NOT EXISTS IDX_LUMP",
-                                    "CREATE TABLE IF NOT EXISTS PRE_", "CREATE INDEX IF NOT EXISTS IDX_PRE_")) \
-                and not stmt.upper().startswith(_V16_INDEX):
-            conn.execute(stmt)
-    pf_sql = next(s for s in stmts if s.upper().startswith("CREATE TABLE IF NOT EXISTS PERSON_FILES"))
-    conn.execute(pf_sql.replace("EXISTS person_files", "EXISTS person_files_v13", 1))
-    conn.execute("INSERT INTO person_files_v13(file_id, person_id, combo_id, reason)"
-                 " SELECT file_id, person_id, combo_id, reason FROM person_files")
-    conn.execute("DROP TABLE person_files")
-    conn.execute("ALTER TABLE person_files_v13 RENAME TO person_files")
-
-
-def _migrate_13_to_14(conn: sqlite3.Connection) -> None:
-    """Scene links: the scene_pairs table, lumps.why gains 'scene' (lumps is rebuilt with the widened CHECK, rows kept
-    by id; lump_files references it, so foreign keys are off for this step, see _FK_OFF) and
-    pre_match_candidates.via_scene."""
-    stmts = _schema_statements()
-    for stmt in stmts:
-        if stmt.upper().startswith(("CREATE TABLE IF NOT EXISTS SCENE_PAIRS", "CREATE INDEX IF NOT EXISTS IDX_SCENE_PAIRS")):
-            conn.execute(stmt)
-    lumps_sql = next(s for s in stmts if s.upper().startswith("CREATE TABLE IF NOT EXISTS LUMPS"))
-    conn.execute(lumps_sql.replace("EXISTS lumps", "EXISTS lumps_v14", 1))
-    conn.execute("INSERT INTO lumps_v14(id, kind, root, rel_dir, file_id, dest, person_root, person_dir, combo, why,"
-                 " maybe_mixed) SELECT id, kind, root, rel_dir, file_id, dest, person_root, person_dir, combo, why,"
-                 " maybe_mixed FROM lumps")
-    conn.execute("DROP TABLE lumps")
-    conn.execute("ALTER TABLE lumps_v14 RENAME TO lumps")
-    for stmt in stmts:
-        if stmt.upper().startswith(("CREATE INDEX IF NOT EXISTS IDX_LUMPS_",)):
-            conn.execute(stmt)
-    # a database coming through 12 -> 13 in the same run already has the table from the current schema, with the column
-    if "via_scene" not in {r[1] for r in conn.execute("PRAGMA table_info(pre_match_candidates)")}:
-        conn.execute("ALTER TABLE pre_match_candidates ADD COLUMN via_scene INTEGER NOT NULL DEFAULT 0")
-    bad = conn.execute("PRAGMA foreign_key_check").fetchall()
-    if bad:
-        raise RuntimeError(f"foreign keys broken after migrating to 14: {len(bad)} rows")
-
-
-def _migrate_14_to_15(conn: sqlite3.Connection) -> None:
-    """The cleanup of emptied folders: the cleaned_dirs table."""
-    for stmt in _schema_statements():
-        if stmt.upper().startswith(("CREATE TABLE IF NOT EXISTS CLEANED_DIRS", "CREATE INDEX IF NOT EXISTS IDX_CLEANED_DIRS")):
-            conn.execute(stmt)
-
-
-def _migrate_15_to_16(conn: sqlite3.Connection) -> None:
-    """Pre questions of tiles (spec 2026-11-23-pre-tiles): the pre_questions table and three pre_candidates columns.
-    Old candidates keep no question; the page asks for pmm pre to be run again."""
-    for stmt in _schema_statements():
-        if stmt.upper().startswith("CREATE TABLE IF NOT EXISTS PRE_QUESTIONS"):
-            conn.execute(stmt)
-    have = {r[1] for r in conn.execute("PRAGMA table_info(pre_candidates)")}
-    for col, decl in (("question_id", "INTEGER NULL REFERENCES pre_questions(id)"), ("rep_file_id", "INTEGER NULL"),
-                      ("tile_rank", "INTEGER NULL")):
-        if col not in have:
-            conn.execute(f"ALTER TABLE pre_candidates ADD COLUMN {col} {decl}")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_pre_candidates_question ON pre_candidates(question_id)")
+def version_problem(found: str | None) -> str | None:
+    """Why a database at version `found` cannot be opened by this tool (in Japanese, for the owner), or None when
+    it can. Shared by open_db and the menu, which only reads."""
+    if found == SCHEMA_VERSION:
+        return None
+    try:
+        n = int(found or "")
+    except ValueError:
+        return f"データベースの版（{found}）が読めません。このツールの版は {SCHEMA_VERSION} です。"
+    if n < int(OLDEST_VERSION):
+        return (f"データベースの版が {found} で、このツールは版 {OLDEST_VERSION} からしか開けません（データベースは変えていません）。"
+                f" 前の版の pmm（コミット {_OLD_PMM}）でどれかのコマンドを一度動かすと版 {OLDEST_VERSION} に上がるので、"
+                "そのあとこの版で開いてください。")
+    if n > int(SCHEMA_VERSION):
+        return (f"データベースの版が {found} で、このツールの版 {SCHEMA_VERSION} より新しい pmm で作られています"
+                "（データベースは変えていません）。新しい版の pmm で開いてください。")
+    return f"データベースの版が {found} で、このツールの版 {SCHEMA_VERSION} と合いません（データベースは変えていません）。"
 
 
 def nav_version(conn: sqlite3.Connection) -> int:
     """How many times a table the sidebar counts has changed (0 when the row is missing)."""
     row = conn.execute("SELECT value FROM meta WHERE key='nav_version'").fetchone()
     return int(row[0]) if row else 0
-
-
-def _migrate_16_to_17(conn: sqlite3.Connection) -> None:
-    """The Pre lookup window (spec 2026-11-23-pre-lookup-design): the lookup_runs and lookup_files tables, empty."""
-    for stmt in _schema_statements():
-        if stmt.upper().startswith(("CREATE TABLE IF NOT EXISTS LOOKUP_RUNS", "CREATE TABLE IF NOT EXISTS LOOKUP_FILES")):
-            conn.execute(stmt)
-
-
-def _migrate_17_to_18(conn: sqlite3.Connection) -> None:
-    """Faces side by side in the lookup window (spec 2026-11-23-lookup-move 5.1): the most alike face pair of a
-    lookup row. Rows already there keep NULL until the next pmm lookup."""
-    have = {r[1] for r in conn.execute("PRAGMA table_info(lookup_files)")}  # made by 16->17 from today's schema
-    for col in ("q_face_id", "ref_face_id"):
-        if col not in have:
-            conn.execute(f"ALTER TABLE lookup_files ADD COLUMN {col} INTEGER")
-
-
-# The lookups by person, combo, group and run that the move plans, the person screens and the
-# review pages make in loops scanned whole tables
-_INDEXES_19 = ("idx_fgm_group", "idx_move_ops_batch_file", "idx_people_proposals_run", "idx_person_folders_person",
-               "idx_persons_merged", "idx_person_files_person", "idx_person_files_combo")
-
-
-def _migrate_18_to_19(conn: sqlite3.Connection) -> None:
-    """Indexes only (taken from schema.sql, so a migrated database and a new one have the same ones): no data
-    changes."""
-    stmts = {s.split()[5]: s for s in _schema_statements() if s.upper().startswith("CREATE INDEX IF NOT EXISTS")}
-    for name in _INDEXES_19:
-        conn.execute(stmts[name])
-
-
-def _migrate_19_to_20(conn: sqlite3.Connection) -> None:
-    """The by-person page's plan (予定制, 2026-11-29): a new table, nothing else changes."""
-    stmts = [s for s in _schema_statements() if s.upper().startswith("CREATE TABLE IF NOT EXISTS BP_PLANS")]
-    conn.execute(stmts[0])
-
-
-def _migrate_20_to_21(conn: sqlite3.Connection) -> None:
-    """The by-person page's skipped folders (見送る, 2026-11-29): a new table, nothing else changes."""
-    stmts = [s for s in _schema_statements() if s.upper().startswith("CREATE TABLE IF NOT EXISTS BP_SKIPS")]
-    conn.execute(stmts[0])
-
-
-def _migrate_21_to_22(conn: sqlite3.Connection) -> None:
-    """The lookup accuracy (spec 2026-12-03-lookup-accuracy): two new tables, nothing else changes."""
-    for name in ("LOOKUP_ACCURACY_RUNS", "LOOKUP_ACCURACY_PAIRS"):
-        stmts = [s for s in _schema_statements() if s.upper().startswith(f"CREATE TABLE IF NOT EXISTS {name} ")]
-        conn.execute(stmts[0])
-
-
-def _migrate_22_to_23(conn: sqlite3.Connection) -> None:
-    """Indexes for the columns the pages filter by (pre runs, a batch's created folders, one file's decisions)."""
-    for s in _schema_statements():
-        if s.upper().startswith("CREATE INDEX IF NOT EXISTS") and any(
-                n in s for n in ("idx_pre_candidates_run", "idx_pre_main_candidates_run", "idx_created_dirs_batch",
-                                 "idx_people_decisions_file")):
-            conn.execute(s)
-
-
-def _migrate_23_to_24(conn: sqlite3.Connection) -> None:
-    """The skipped leftovers of a move (spec 2026-12-06-pre-leftovers): a new table, nothing else changes."""
-    stmts = [s for s in _schema_statements() if s.upper().startswith("CREATE TABLE IF NOT EXISTS LEFTOVER_SKIPS")]
-    conn.execute(stmts[0])
-
-
-_FK_OFF = {"6", "7", "13"}  # steps that rebuild a referenced table: foreign keys off around them (only possible outside a transaction)
-
-_MIGRATIONS = {
-    "2": ("3", _migrate_2_to_3), "3": ("4", _migrate_3_to_4), "4": ("5", _migrate_4_to_5), "5": ("6", _migrate_5_to_6), "6": ("7", _migrate_6_to_7), "7": ("8", _migrate_7_to_8),
-    "8": ("9", _migrate_8_to_9),
-    "9": ("10", _migrate_9_to_10),
-    "10": ("11", _migrate_10_to_11),
-    "11": ("12", _migrate_11_to_12),
-    "12": ("13", _migrate_12_to_13),
-    "13": ("14", _migrate_13_to_14),
-    "14": ("15", _migrate_14_to_15),
-    "15": ("16", _migrate_15_to_16),
-    "16": ("17", _migrate_16_to_17),
-    "17": ("18", _migrate_17_to_18),
-    "18": ("19", _migrate_18_to_19),
-    "19": ("20", _migrate_19_to_20),
-    "20": ("21", _migrate_20_to_21),
-    "21": ("22", _migrate_21_to_22),
-    "22": ("23", _migrate_22_to_23),
-    "23": ("24", _migrate_23_to_24),
-}  # found version -> (next version, step)
 
 
 class SchemaMismatch(RuntimeError):
@@ -378,41 +85,10 @@ def open_db(path: Path, *, any_thread: bool = False) -> sqlite3.Connection:
         conn.executescript(schema)
         conn.commit()
     found = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-    if found != SCHEMA_VERSION and found in _MIGRATIONS:
-        # keep everything here: pruning is left to the batch backups, which know the configured count
-        backup_db(conn, path.parent / "backups", f"before-migrate-{found}", keep=10**6)
-        while found in _MIGRATIONS:
-            fk_off = found in _FK_OFF
-            if fk_off:
-                conn.execute("PRAGMA foreign_keys=OFF")
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                # read again under the write lock: another process may have migrated meanwhile
-                found = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-                if found not in _MIGRATIONS:
-                    conn.rollback()
-                    break
-                nxt, step = _MIGRATIONS[found]
-                step(conn)
-                conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (nxt,))
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                conn.close()
-                raise
-            finally:
-                if fk_off:
-                    try:
-                        conn.execute("PRAGMA foreign_keys=ON")
-                    except sqlite3.ProgrammingError:  # closed after a failure
-                        pass
-            found = nxt
-    if found != SCHEMA_VERSION:
+    problem = version_problem(found)
+    if problem:  # nothing was written: the database stays as it was
         conn.close()
-        raise SchemaMismatch(
-            f"データベース {path} の版が {found} で、このツールの版 {SCHEMA_VERSION} と合いません。"
-            " 古いデータベースは別の場所へ移し、新しく作り直してください（scan から）。"
-        )
+        raise SchemaMismatch(f"データベース {path}: {problem}")
     return conn
 
 
