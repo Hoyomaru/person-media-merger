@@ -8,6 +8,7 @@ requires-python = ">=3.14,<3.15"
 dependencies = [
     "pytest",
     "pytest-playwright",
+    "pytest-xdist",  # scripts\ui_test.ps1 runs the test modules side by side
 ]
 
 [tool.uv]
