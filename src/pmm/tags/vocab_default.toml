@@ -1,0 +1,350 @@
+# Built-in tag vocabulary (stage 1c-2). The owner's file ([tags] vocab_file) is laid over this one:
+# the same id overrides only the keys written, enabled = false takes a tag out, a new id adds a tag.
+# look tags go into folder names (in_name defaults to true), scene tags never do.
+
+[[group]]
+name = "髪の色"
+exclusive = true
+
+[[group]]
+name = "髪の長さ"
+exclusive = true
+
+[[group]]
+name = "年代"
+exclusive = true
+
+# ---- look: hair colour ----
+
+[[tag]]
+id = "hair_black"
+name = "黒髪"
+kind = "look"
+group = "髪の色"
+prompts = ["a photo of a person with black hair"]
+
+[[tag]]
+id = "hair_brown"
+name = "茶髪"
+kind = "look"
+group = "髪の色"
+prompts = ["a photo of a person with brown hair"]
+
+[[tag]]
+id = "hair_blonde"
+name = "金髪"
+kind = "look"
+group = "髪の色"
+prompts = ["a photo of a person with blonde hair"]
+
+[[tag]]
+id = "hair_red"
+name = "赤髪"
+kind = "look"
+group = "髪の色"
+prompts = ["a photo of a person with red hair"]
+
+[[tag]]
+id = "hair_white"
+name = "白髪"
+kind = "look"
+group = "髪の色"
+prompts = ["a photo of a person with white or gray hair"]
+
+[[tag]]
+id = "hair_dyed"
+name = "染め髪"
+kind = "look"
+group = "髪の色"
+prompts = ["a photo of a person with dyed pink or blue hair"]
+
+# ---- look: hair length ----
+
+[[tag]]
+id = "hair_bald"
+name = "坊主"
+kind = "look"
+group = "髪の長さ"
+prompts = ["a photo of a person with a shaved head"]
+
+[[tag]]
+id = "hair_short"
+name = "ショート"
+kind = "look"
+group = "髪の長さ"
+prompts = ["a photo of a person with short hair"]
+
+[[tag]]
+id = "hair_medium"
+name = "ミディアム"
+kind = "look"
+group = "髪の長さ"
+prompts = ["a photo of a person with shoulder-length hair"]
+
+[[tag]]
+id = "hair_long"
+name = "ロング"
+kind = "look"
+group = "髪の長さ"
+prompts = ["a photo of a person with long hair"]
+
+# ---- look: hair style ----
+
+[[tag]]
+id = "style_ponytail"
+name = "ポニーテール"
+kind = "look"
+group = "髪型"
+prompts = ["a photo of a person with a ponytail"]
+
+[[tag]]
+id = "style_twintails"
+name = "ツインテール"
+kind = "look"
+group = "髪型"
+prompts = ["a photo of a person with twin tails hairstyle"]
+
+[[tag]]
+id = "style_bun"
+name = "お団子"
+kind = "look"
+group = "髪型"
+prompts = ["a photo of a person with a hair bun"]
+
+[[tag]]
+id = "style_bangs"
+name = "前髪あり"
+kind = "look"
+group = "髪型"
+prompts = ["a photo of a person with bangs"]
+
+[[tag]]
+id = "style_curled"
+name = "巻き髪"
+kind = "look"
+group = "髪型"
+prompts = ["a photo of a person with curled hair"]
+
+# ---- look: around the face ----
+
+[[tag]]
+id = "face_glasses"
+name = "眼鏡"
+kind = "look"
+group = "顔まわり"
+prompts = ["a photo of a person wearing glasses"]
+
+[[tag]]
+id = "face_sunglasses"
+name = "サングラス"
+kind = "look"
+group = "顔まわり"
+prompts = ["a photo of a person wearing sunglasses"]
+
+[[tag]]
+id = "face_beard"
+name = "ひげ"
+kind = "look"
+group = "顔まわり"
+prompts = ["a photo of a person with a beard"]
+
+[[tag]]
+id = "face_mask"
+name = "マスク"
+kind = "look"
+group = "顔まわり"
+prompts = ["a photo of a person wearing a face mask"]
+
+[[tag]]
+id = "face_hat"
+name = "帽子"
+kind = "look"
+group = "顔まわり"
+prompts = ["a photo of a person wearing a hat"]
+
+# ---- look: age (not in folder names: mistakes are too visible) ----
+
+[[tag]]
+id = "age_child"
+name = "子ども"
+kind = "look"
+group = "年代"
+prompts = ["a photo of a child"]
+in_name = false
+
+[[tag]]
+id = "age_young"
+name = "若者"
+kind = "look"
+group = "年代"
+prompts = ["a photo of a young adult"]
+in_name = false
+
+[[tag]]
+id = "age_middle"
+name = "中年"
+kind = "look"
+group = "年代"
+prompts = ["a photo of a middle-aged person"]
+in_name = false
+
+[[tag]]
+id = "age_senior"
+name = "年配"
+kind = "look"
+group = "年代"
+prompts = ["a photo of an elderly person"]
+in_name = false
+
+# ---- scene: place ----
+
+[[tag]]
+id = "place_outdoor"
+name = "屋外"
+kind = "scene"
+group = "場所"
+prompts = ["a photo taken outdoors"]
+
+[[tag]]
+id = "place_indoor"
+name = "室内"
+kind = "scene"
+group = "場所"
+prompts = ["a photo taken indoors"]
+
+[[tag]]
+id = "place_beach"
+name = "海・浜辺"
+kind = "scene"
+group = "場所"
+prompts = ["a photo taken at the beach by the sea"]
+
+[[tag]]
+id = "place_pool"
+name = "プール"
+kind = "scene"
+group = "場所"
+prompts = ["a photo taken at a swimming pool"]
+
+[[tag]]
+id = "place_city"
+name = "街中"
+kind = "scene"
+group = "場所"
+prompts = ["a photo taken on a city street"]
+
+[[tag]]
+id = "place_nature"
+name = "山・森"
+kind = "scene"
+group = "場所"
+prompts = ["a photo taken in the mountains or a forest"]
+
+[[tag]]
+id = "place_stage"
+name = "ステージ"
+kind = "scene"
+group = "場所"
+prompts = ["a photo of a person performing on a stage"]
+
+[[tag]]
+id = "place_studio"
+name = "スタジオ"
+kind = "scene"
+group = "場所"
+prompts = ["a photo taken in a photo studio with a plain background"]
+
+[[tag]]
+id = "place_car"
+name = "車内"
+kind = "scene"
+group = "場所"
+prompts = ["a photo taken inside a car"]
+
+# ---- scene: clothes ----
+
+[[tag]]
+id = "wear_swimsuit"
+name = "水着"
+kind = "scene"
+group = "服装"
+prompts = ["a photo of a person wearing a swimsuit"]
+
+[[tag]]
+id = "wear_uniform"
+name = "制服"
+kind = "scene"
+group = "服装"
+prompts = ["a photo of a person wearing a school uniform"]
+
+[[tag]]
+id = "wear_suit"
+name = "スーツ"
+kind = "scene"
+group = "服装"
+prompts = ["a photo of a person wearing a business suit"]
+
+[[tag]]
+id = "wear_kimono"
+name = "和服"
+kind = "scene"
+group = "服装"
+prompts = ["a photo of a person wearing a kimono"]
+
+[[tag]]
+id = "wear_dress"
+name = "ドレス"
+kind = "scene"
+group = "服装"
+prompts = ["a photo of a person wearing a dress"]
+
+[[tag]]
+id = "wear_casual"
+name = "普段着"
+kind = "scene"
+group = "服装"
+prompts = ["a photo of a person wearing casual clothes"]
+
+[[tag]]
+id = "wear_sportswear"
+name = "スポーツウェア"
+kind = "scene"
+group = "服装"
+prompts = ["a photo of a person wearing sportswear"]
+
+[[tag]]
+id = "wear_cosplay"
+name = "コスプレ"
+kind = "scene"
+group = "服装"
+prompts = ["a photo of a person in a cosplay costume"]
+
+# ---- scene: how it was shot ----
+
+[[tag]]
+id = "shot_selfie"
+name = "自撮り"
+kind = "scene"
+group = "撮り方"
+prompts = ["a selfie photo"]
+
+[[tag]]
+id = "shot_group"
+name = "集合写真"
+kind = "scene"
+group = "撮り方"
+prompts = ["a group photo of many people"]
+
+[[tag]]
+id = "shot_fullbody"
+name = "全身"
+kind = "scene"
+group = "撮り方"
+prompts = ["a full-body photo of a person"]
+
+[[tag]]
+id = "shot_closeup"
+name = "顔のアップ"
+kind = "scene"
+group = "撮り方"
+prompts = ["a close-up photo of a face"]

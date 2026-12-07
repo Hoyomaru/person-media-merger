@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}人物の移動{% endblock %}
+{% block app_class %} no-rail{% endblock %}
+{% block content %}
+<div class="people-list-head"><div>
+<h1 class="title">人物の移動</h1>
+<p class="lede">割り当てが終わった分類を選ぶと、その人物（下の分類を含む）のファイルを新しい構成へ移す予定を作ります。予定を作っても、まだ何も動きません。実行は次の画面で、スナップショットを確かめてからです。</p>
+</div><div class="pos"><a class="btn btn-secondary" href="/moves/preview?kind=person_move&amp;additions=1">置いてある人物の追加分</a> <a class="btn btn-secondary" href="/moves/preview?kind=person_move&amp;single=1">1件だけの人物をジャンル未定へ</a> <a class="btn btn-secondary" href="/moves/preview?kind=person_move&amp;unknown=1">人物不明へ移す</a></div></div>
+{% if not target %}<div class="problem" role="alert"><div><b>設定に [people] target_dir がありません</b><p>新しい構成の置き場所を config.toml に書いてから使います。</p></div></div>{% endif %}
+{% if unknown %}
+<section class="pcard" id="unknown-move">
+<h2>人物不明へ移す</h2>
+<p class="lede">行き先を「人物不明」にしたファイル（A で人物不明へ送ったもの、照合で人物不明と答えたもの）を、新しい構成の中の人物不明の置き場へ移します。Pre のファイルは Pre の中のフォルダの並びのまま、人物別のファイルは最上位フォルダの名前の下に置きます。あとで人物が分かったら、行き先を直せば次の移動でその人物へ移ります。</p>
+{% if blocked %}<div class="problem" role="alert"><div><b>{{ blocked }}</b></div></div>
+{% else %}
+<p class="lede num">移すファイル {{ "{:,}".format(planned) }} 件{% if skipped %}、対象外 {{ skipped | length }} 件{% endif %}</p>
+{% if examples %}<h3>移動先の例</h3><ul class="folders">{% for a, b in examples %}{% set x = a | place %}{% set y = b | place %}<li class="path muted">{{ x.root }} / {% if x.folder %}{{ x.folder }} / {% endif %}{{ x.name }} → <span class="path">{{ y.root }} / {% if y.folder %}{{ y.folder }} / {% endif %}{{ y.name }}</span></li>{% endfor %}</ul>{% endif %}
+{% if skipped %}<h3>対象外</h3><ul class="folders">{% for o in skipped[:50] %}<li class="muted">{{ o.reason | reason_label }}: <span class="path">{{ o.src }}</span></li>{% endfor %}</ul>{% endif %}
+{% if planned %}<button type="button" class="btn btn-primary" data-plan-unknown>この {{ "{:,}".format(planned) }} 件を予定に入れる</button>{% else %}<p class="muted">人物不明へ移すものはありません。</p>{% endif %}
+{% endif %}
+</section>
+{% if rest %}
+<section class="pcard" id="unknown-rest">
+<h2>残りの未定を人物不明へ</h2>
+<p class="lede">Pre で行き先が決まっていないもののうち、B でもう聞かれていないものを、まとめて人物不明にします（持ち主の答えとして記録し、取り消せます）。B でまだ聞かれているもの、重複が決まっていないものは残します。人物別のファイルは対象になりません。</p>
+<p class="lede num">人物不明にするファイル {{ "{:,}".format(rest.total) }} 件</p>
+<ul class="folders">{% for k, label in [("pre_open", "顔があり、候補に出なかったもの"), ("pre_faceless", "顔のないもの"), ("pre_combo", "2人以上が写っているもの"), ("pre_pending", "主な人物が決めきれないもの"), ("pre", "Pre の人物（照合の候補なし）")] %}{% if rest.counts[k] %}<li><span>{{ label }}</span> <span class="muted num">{{ "{:,}".format(rest.counts[k]) }} 件</span></li>{% endif %}{% endfor %}</ul>
+{% if rest.asked or rest.dup or rest.left_out.planned %}<h3>残すもの</h3><ul class="folders">{% for k, label in [("asked_group", "B のまとまりの候補に出ている"), ("asked_match", "人物の照合を待っている"), ("asked_main", "主な人物の確認を待っている"), ("asked_faceless", "顔なしの確認に出ている"), ("asked_scene", "シーンの確認に出ている"), ("open_dup", "重複が決まっていない"), ("planned", "移動の予定に入っている")] %}{% if rest.left_out[k] %}<li class="muted">{{ label }} <span class="num">{{ "{:,}".format(rest.left_out[k]) }} 件</span></li>{% endif %}{% endfor %}</ul>{% endif %}
+{% if rest.total %}<button type="button" class="btn btn-secondary" data-rest-token="{{ rest.token }}" data-rest-confirm="この {{ '{:,}'.format(rest.total) }} 件を人物不明にします。B でまだ聞かれているもの {{ '{:,}'.format(rest.asked) }} 件と、重複が決まっていないもの {{ '{:,}'.format(rest.dup) }} 件は残ります。">この {{ "{:,}".format(rest.total) }} 件を人物不明にする</button>{% else %}<p class="muted">人物不明にできる未定はありません。</p>{% endif %}
+<p class="note" id="rest-result" role="status" aria-live="polite"></p>
+</section>
+{% endif %}
+{% elif additions %}
+<section class="pcard">
+<h2>置いてある人物の追加分</h2>
+<p class="lede">新しい構成にすでにフォルダのある人物について、そのフォルダの外にあるファイルと、その人物を含む組み合わせのファイルを、分類を問わずまとめて移します。フォルダの名前の付け替えは、分類ごとの入口で行います。</p>
+{% if blocked %}<div class="problem" role="alert"><div><b>{{ blocked }}</b></div></div>
+{% else %}
+<p class="lede num">移すファイル {{ "{:,}".format(planned) }} 件{% if skipped %}、対象外 {{ skipped | length }} 件{% endif %}</p>
+<ul class="folders">{% for d, n in dests %}<li><span class="path">{{ d }}</span> <span class="muted num">{{ n }} 件</span></li>{% endfor %}</ul>
+{% if notes %}<h3>外した人物</h3><ul class="folders">{% for n in notes %}<li class="muted">{{ n }}</li>{% endfor %}</ul>{% endif %}
+{% if skipped %}<h3>対象外</h3><ul class="folders">{% for o in skipped[:50] %}<li class="muted">{{ o.reason | reason_label }}: <span class="path">{{ o.src }}</span></li>{% endfor %}</ul>{% endif %}
+{% if planned %}<button type="button" class="btn btn-primary" data-plan-additions>この {{ "{:,}".format(planned) }} 件を予定に入れる</button>{% else %}<p class="muted">移す追加分はありません。</p>{% endif %}
+{% endif %}
+</section>
+{% elif single %}
+<section class="pcard">
+<h2>1件だけの人物</h2>
+<p class="lede num">ファイルが1件だけの人物 {{ "{:,}".format(planned) }} 件を、ジャンル別の「未分類」へ移します。すでにジャンル別にあるものは動かしません。</p>
+{% if planned %}<button type="button" class="btn btn-primary" data-plan-single>この {{ "{:,}".format(planned) }} 件を予定に入れる</button>{% endif %}
+</section>
+{% else %}
+<form id="cats" class="pcard" method="get" action="/moves/preview">
+<input type="hidden" name="kind" value="person_move">
+<h2>分類を選ぶ</h2>
+<ul class="folders">{% for c in cats %}<li style="padding-left: {{ c.depth * 16 }}px"><label><input type="checkbox" name="cat" value="{{ c.id }}"{% if c.why %} disabled{% endif %}{% if c.id in chosen %} checked{% endif %}> {{ c.name }} <span class="muted num">{{ c.persons_total }}人</span>{% if c.why %} <span class="faint">— {{ c.why }}</span>{% endif %}</label></li>{% else %}<li class="muted">分類がまだありません。「割り当て」で作ります。</li>{% endfor %}</ul>
+<button type="submit" class="btn btn-secondary">選んだ分類で見積もる</button>
+</form>
+{% if blocked %}<div class="problem" role="alert"><div><b>{{ blocked }}</b></div></div>{% endif %}
+{% if chosen and not blocked %}
+<section class="pcard">
+<h2>予定の中身</h2>
+{% if tags_pending %}<p class="muted">タグは未計算のため名前に入りません</p>{% endif %}
+<p class="lede num">移すファイル {{ "{:,}".format(planned) }} 件{% if renames %}、名前を付け替えるフォルダ {{ renames | length }} 件{% endif %}{% if skipped %}、対象外 {{ skipped | length }} 件{% endif %}</p>
+<ul class="folders">{% for d, n in dests %}<li><span class="path">{{ d }}</span> <span class="muted num">{{ n }} 件</span></li>{% endfor %}</ul>
+{% if renames %}<h3>付け替え</h3><ul class="folders">{% for a, b in renames %}<li class="path muted">{{ a }} → {{ b }}</li>{% endfor %}</ul>{% endif %}
+{% if skipped %}<h3>対象外</h3><ul class="folders">{% for o in skipped[:50] %}<li class="muted">{{ o.reason | reason_label }}: <span class="path">{{ o.src }}</span></li>{% endfor %}</ul>{% endif %}
+{% if planned or renames %}<button type="button" class="btn btn-primary" data-plan-cats="{{ chosen | join(',') }}">この内容で予定に入れる</button>{% endif %}
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ asset('moves_person.js') }}"></script>{% endblock %}

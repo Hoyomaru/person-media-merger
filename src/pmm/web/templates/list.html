@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "_parts.html" import group_row, place_switch, view_switch %}
+{% block title %}{{ lane_label }}：一覧{% endblock %}
+{% block app_class %} list-page{% endblock %}
+{% block content %}
+<div class="list" data-lane="{{ lane }}" data-from="{{ rows[0].id }}" data-last="{{ rows[-1].id }}" data-lap="{{ lap }}" data-page="{{ size }}">
+<div class="list-head">
+<div>
+<h1 class="title num">{{ lane_label }}のグループ {% if contiguous %}{{ "{:,}".format(first_pos) }}〜{{ "{:,}".format(last_pos) }} 件目{% else %}{{ rows | length }} 件（一周の残り）{% endif %}</h1>
+<p class="lede">提案どおりなら、そのまま確定できます。違うものだけ、残す行を選び直してください。確定するのは、画面で見たグループだけです。</p>
+</div>
+<div class="list-tools">
+<span class="tool-label" aria-hidden="true">1ページ</span><nav class="seg page-size" aria-label="1ページの件数">{% for n in sizes %}<a href="/dups?lane={{ lane }}&amp;view=list&amp;size={{ n }}"{% if n == size %} aria-current="page"{% endif %}>{{ n }}</a>{% endfor %}</nav>
+<div class="seg" role="group" aria-label="サムネイルの大きさ" id="thumb-size"><button type="button" data-v="s" aria-pressed="false">小</button><button type="button" data-v="m" aria-pressed="true">中</button><button type="button" data-v="l" aria-pressed="false">大</button></div>
+{{ view_switch(lane, view, views) }}
+<div class="pos"><b class="num">全 {{ "{:,}".format(total) }}</b>{% if after_page is not none %}<span class="num">このあと {{ "{:,}".format(after_page) }}</span>{% endif %}</div>
+</div>
+</div>
+<div class="place-line list-place">{{ place_switch(lane, place, places, place_all, view) }}</div>
+<table class="lt" id="rows">
+<colgroup><col class="c-mark"><col class="c-thumb"><col class="c-res"><col class="c-size"><col class="c-len"><col></colgroup>
+<thead><tr><th scope="col">残す</th><th scope="col">見本</th><th scope="col">解像度</th><th scope="col">サイズ</th><th scope="col">長さ・形式</th><th scope="col">置き場所 / ファイル名</th></tr></thead>
+{% for r in rows %}{{ group_row(r) }}{% endfor %}
+</table>
+</div>
+{% endblock %}
+{% block rail %}
+<aside class="rail" aria-label="決定">
+<div class="rail-live" aria-live="polite"><h2 id="decision">確定できるグループはありません</h2><dl class="tally" id="tally"></dl></div>
+<button type="button" class="btn btn-primary block" id="confirm">見ていない行へ <kbd>Ctrl+Enter</kbd></button>
+<p class="note" id="why"></p>
+{% if place == "same" %}<button type="button" class="btn btn-secondary block" id="confirm-same"></button>
+<p class="note">同じフォルダの中の重複は、どれを残しても置き場所が変わりません。見ていないグループも、このページの分は画面のとおりに確定します。</p>{% endif %}
+<ul class="commands">
+<li class="static"><kbd>↑ ↓</kbd><span>グループを移る</span></li>
+<li class="static"><kbd>1〜9</kbd><span>残す行を選ぶ<small>行を押しても選べる。印の上では ← → でも移せる</small></span></li>
+<li class="static"><kbd>Shift+1〜9</kbd><span>残す行を足す・外す<small>違う写真が混ざっているとき。Shift+クリックでも</small></span></li>
+<li class="static"><kbd>H</kbd><span>あとで決める<small>このページでは確定しない。もう一度押すと戻す</small></span></li>
+<li class="static"><kbd>X</kbd><span>重複ではない</span></li>
+<li class="static"><kbd>V</kbd><span>1件ずつの画面で大きく見る</span></li>
+<li class="static"><kbd>Z</kbd><span>直前の操作を取り消す</span></li>
+<li class="static"><kbd>L</kbd><span>表示の形式を切り替える</span></li>
+</ul>
+<p class="note bottom">確定しても、まだ何も動きません。決めた分は「移動」で確かめてから動かします。</p>
+</aside>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('review.js') }}"></script><script src="{{ asset('seen.js') }}"></script><script src="{{ asset('list.js') }}"></script>{% endblock %}

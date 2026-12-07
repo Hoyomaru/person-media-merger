@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}主な人物{% endblock %}
+{% block app_class %} no-rail{% endblock %}
+{% block content %}
+<div class="people-list-head"><div>
+<h1 class="title">主な人物の確認</h1>
+<p class="lede">寄せ集めや複数人のフォルダのファイルで、誰が主に写っているかを決めきれなかったものです。2人以上を選ぶと、組み合わせのフォルダへ移します。</p>
+</div><div class="pos"><b class="num">残り {{ "{:,}".format(total) }} 件</b></div></div>
+{% if item is none %}
+<p class="lede">確認するファイルはありません。</p>
+{% else %}
+<section class="pcard mainpick" data-file="{{ item.file_id }}">
+<img class="file-pic" src="/thumbs/{{ item.file_id }}" alt="">
+<div class="seg" role="group" aria-label="主な人物">
+{% for p in item.people %}<button type="button" data-person="{{ p.id }}" data-ratio="{{ p.ratio or 0 }}" aria-pressed="{{ 'true' if p.suggested else 'false' }}"><kbd>{{ loop.index }}</kbd> {{ p.label }} <small class="num">{{ "%.2f" | format(p.ratio or 0) }}</small></button>{% endfor %}
+</div>
+<p class="note">数字キーで人物を選ぶ・外す。Enter で決める。X でいちばん大きく写っている人だけにする。数字は、画像なら最大の顔に対する顔の大きさ、動画なら写っているフレームの割合です。</p>
+</section>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ asset('structure.js') }}"></script>{% endblock %}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}人物さがしの当たり方{% endblock %}
+{% block app_class %} no-rail{% endblock %}
+{% block content %}
+<div class="home accuracy">
+{# spec 2026-12-03-lookup-accuracy 4.4 #}
+<h1 class="title">人物さがしの当たり方</h1>
+<p class="lede">人物別の写真を 1 件ずつ、Pre の写真に見立てて人物さがしにかけた結果です（その写真自身の顔は手本から除きます）。<code>pmm lookup</code> のたびに測ります。</p>
+{% if not runs %}
+<p class="lede">まだ測っていません。メニューの人物さがしの作り直し（<code>pmm lookup</code>）のあとに出ます。</p>
+{% else %}
+<h2>A の写真なのに B と出た組</h2>
+<p class="later acc-note">顔が 1 つだけの写真で数えています。件数が多い組は、A のフォルダに B の人が混ざっているかもしれません。逆向きも多い組は、同じ人が 2 つのフォルダに分かれているだけのこともあります。</p>
+{% if pairs %}
+<table class="ledger acc-pairs">
+{% for p in pairs %}
+<tr><td class="what"><b>{{ p.a_dir }}{% if p.a_kind %} <small class="tag">{{ p.a_kind }}</small>{% endif %} → {{ p.b_dir }}{% if p.b_kind %} <small class="tag">{{ p.b_kind }}</small>{% endif %}</b>
+<span class="num">{{ p.n }} 件{% if p.share is not none %}（A の {{ "%.0f" | format(100 * p.share) }}%）{% endif %}・いちばん似ている {{ "%.2f" | format(p.best_score) }}{% if p.reverse %}・逆向きも {{ p.reverse }} 件{% endif %}</span></td>
+<td class="act"><button type="button" class="btn btn-secondary" data-open-root="{{ p.a_root }}" data-open-dir="{{ p.a_dir }}">A を開く</button> <button type="button" class="btn btn-secondary" data-open-root="{{ p.b_root }}" data-open-dir="{{ p.b_dir }}">B を開く</button></td></tr>
+{% endfor %}
+</table>
+{% if more %}<p class="later">ほか {{ "{:,}".format(more) }} 組（件数の少ないもの）は出していません。</p>{% endif %}
+{% else %}
+<p class="lede">ありません。</p>
+{% endif %}
+{% if n_nested %}
+<details class="acc-nested"><summary>親子のフォルダの組 {{ "{:,}".format(n_nested) }} 組（片方がもう片方の中のフォルダ。同じ人のことが多いので分けました）</summary>
+<table class="ledger acc-pairs">
+{% for p in nested %}
+<tr><td class="what"><b>{{ p.a_dir }}{% if p.a_kind %} <small class="tag">{{ p.a_kind }}</small>{% endif %} → {{ p.b_dir }}{% if p.b_kind %} <small class="tag">{{ p.b_kind }}</small>{% endif %}</b>
+<span class="num">{{ p.n }} 件{% if p.share is not none %}（A の {{ "%.0f" | format(100 * p.share) }}%）{% endif %}・いちばん似ている {{ "%.2f" | format(p.best_score) }}{% if p.reverse %}・逆向きも {{ p.reverse }} 件{% endif %}</span></td>
+<td class="act"><button type="button" class="btn btn-secondary" data-open-root="{{ p.a_root }}" data-open-dir="{{ p.a_dir }}">A を開く</button> <button type="button" class="btn btn-secondary" data-open-root="{{ p.b_root }}" data-open-dir="{{ p.b_dir }}">B を開く</button></td></tr>
+{% endfor %}
+</table>
+{% if more_nested %}<p class="later">ほか {{ "{:,}".format(more_nested) }} 組（件数の少ないもの）は出していません。</p>{% endif %}
+</details>
+{% endif %}
+<h2>記録</h2>
+<table class="ledger acc-runs">
+{% for r in runs %}
+<tr><td class="when">{{ r.created_at | when }}</td><td class="what"><b class="num">{% if r.rate is not none %}{{ "%.1f" | format(r.rate) }}%{% else %}―{% endif %}</b>
+<span class="num">人物 {{ "{:,}".format(r.n_people) }}・正しい {{ "{:,}".format(r.n_right) }}・別の人 {{ "{:,}".format(r.n_wrong) }}・候補なし {{ "{:,}".format(r.n_none) }}（{{ "%.0f" | format(r.seconds) }} 秒）</span></td><td></td></tr>
+{% endfor %}
+</table>
+{% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('accuracy.js') }}"></script>{% endblock %}

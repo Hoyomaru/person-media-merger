@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}見る・直す{% endblock %}
+{% block content %}
+<h1 class="visually-hidden">見る・直す</h1>
+<div class="explorer" data-explorer data-at="{{ at }}">
+<p class="crumb" data-crumb aria-live="polite"></p>
+<div class="xp">
+<nav class="tree" aria-label="人物と塊" data-tree>
+<h2>人物別 <span class="num">{{ "{:,}".format(tree | length) }}</span></h2>
+<ul>{% for t in tree %}<li data-item data-key="{{ t.key }}" data-label="{{ ('P%05d ' | format(t.number) if t.number else '') ~ t.name }}"{% if not left and not pre and not dir and t.key == person %} class="cur"{% endif %}><span class="who"><span class="num">{{ "P%05d" | format(t.number) if t.number else "" }}</span> {{ t.name }}</span><span class="count num">{{ "{:,}".format(t.files) }}</span>{% if t.maybe_mixed %}<small>混ざっているかも</small>{% endif %}</li>{% endfor %}</ul>
+{% set pc = pre_counts %}
+<h2>Pre <span class="num">{{ "{:,}".format(pc.waiting.files + (pc.open.values() | sum)) }}</span></h2>
+<ul class="pre-branch">
+<li data-item data-pre="waiting" data-label="Pre › {{ pre_branch.waiting }}"{% if pre == "waiting" %} class="cur"{% endif %}><span class="who">{{ pre_branch.waiting }}</span><span class="count num">{{ "{:,}".format(pc.waiting.lumps) }}</span><small>ファイル {{ "{:,}".format(pc.waiting.files) }}。B で照合の画面へ</small></li>
+<li data-item data-pre="candidates" data-label="Pre › {{ pre_branch.candidates }}"{% if pre == "candidates" %} class="cur"{% endif %}><span class="who">{{ pre_branch.candidates }}</span><span class="count num">{{ "{:,}".format(pc.candidates) }}</span><small>B でまとまりの画面へ</small></li>
+{% for why in ("pre_faceless", "pre_open", "pre_combo", "pre_pending") %}<li data-item data-pre="{{ why }}" data-label="Pre › {{ pre_branch[why] }}"{% if pre == why %} class="cur"{% endif %}><span class="who">{{ pre_branch[why] }}</span><span class="count num">{{ "{:,}".format(pc.open[why]) }}</span></li>
+{% endfor %}<li data-item data-pre-folders data-children data-root="" data-rel="" data-depth="-1"{% if pre_folders %} data-open{% endif %} data-label="Pre › 元のフォルダで見る"{% if pre == "folders" %} class="cur"{% endif %}><span class="who">元のフォルダで見る ›</span><small>選ぶと1階層ずつ開きます</small></li>
+{% for f in pre_folders %}<li data-item data-dir="{{ f.root }}|{{ f.rel_dir }}" data-root="{{ f.root }}" data-rel="{{ f.rel_dir }}" data-depth="{{ f.depth }}"{% if f.children %} data-children{% endif %}{% if f.open %} data-open{% endif %} style="--depth: {{ f.depth + 1 }}" data-label="Pre › {{ f.root }} / {{ f.rel_dir.replace('\\', ' / ') if f.rel_dir else '（最上位）' }}"{% if dir == f.root ~ '|' ~ f.rel_dir %} class="cur"{% endif %}><span class="who path">{{ f.name or "（最上位）" }}{% if f.children %} ›{% endif %}</span><span class="count num">{{ "{:,}".format(f.files) }}</span></li>
+{% endfor %}</ul>
+<h2>未定 <span class="num">{{ "{:,}".format(undecided | length) }}</span></h2>
+<ul>{% for u in undecided %}<li data-item data-lump="{{ u.lump_id }}" data-place="{{ u.place }}"{% if left == u.place %} class="cur"{% endif %} data-label="未定 › {{ u.rel_dir }}"><span class="who path">{{ u.rel_dir }}</span><span class="count num">{{ u.files }}</span><small>{{ "フォルダから外した" if u.why == "removed" else "主な人物の確認待ち" }}</small></li>{% endfor %}</ul>
+<h2>人物不明 <span class="num">{{ "{:,}".format(unknown | length) }}</span></h2>
+<ul>{% if pc.unknown %}<li data-item data-pre="unknown" data-label="人物不明 › Pre から"{% if pre == "unknown" %} class="cur"{% endif %}><span class="who">Pre から</span><span class="count num">{{ "{:,}".format(pc.unknown) }}</span></li>{% endif %}{% for u in unknown %}<li data-item data-lump="{{ u.lump_id }}" data-place="{{ u.place }}"{% if left == u.place %} class="cur"{% endif %} data-label="人物不明 › {{ u.rel_dir }}"><span class="who path">{{ u.rel_dir }}</span><span class="count num">{{ u.files }}</span></li>{% endfor %}</ul>
+</nav>
+<section class="grid" aria-label="ファイル" data-grid></section>
+</div>
+</div>
+<dialog class="picker" data-picker aria-label="人物を選ぶ">
+<p data-picker-title>移す先の人物</p>
+<input type="search" data-picker-input placeholder="番号か名前で絞り込む" aria-label="番号か名前で絞り込む" autocomplete="off">
+<ul data-picker-list></ul>
+<p class="note">↑↓ で選び Enter で決める。Esc で閉じる</p>
+</dialog>
+<dialog class="picker" data-kinds aria-label="フォルダの種類">
+<p>このフォルダの種類</p>
+<div class="commands">
+<button type="button" data-kind="single"><kbd>1</kbd><span>1人のフォルダ</span></button>
+<button type="button" data-kind="multi"><kbd>2</kbd><span>複数人のフォルダ<small>ファイルごとに主な人物で決めます</small></span></button>
+<button type="button" data-kind="mixed"><kbd>3</kbd><span>寄せ集め<small>ファイルごとに主な人物で決めます</small></span></button>
+</div>
+<p class="note">Esc で閉じる</p>
+</dialog>
+<dialog class="viewer" data-viewer aria-label="大きく見る"><div data-viewer-box></div><p class="note">Esc か Enter で閉じる</p></dialog>
+{% endblock %}
+{% block rail %}
+<aside class="rail" aria-label="直す">
+<h2>見る・直す</h2>
+<p>選んだファイル（なければ枠のファイル）に効きます。直したことはすぐ反映し、作り直しても消えません。</p>
+<p class="num" data-selcount>選んでいるファイル 0 件</p>
+<div class="commands">
+<button type="button" data-act="move"><kbd>M</kbd><span>別の人物へ</span></button>
+<button type="button" data-act="unknown"><kbd>U</kbd><span>人物不明へ</span></button>
+<button type="button" data-act="unknownFolder"><kbd>Shift+U</kbd><span>フォルダ全体を人物不明へ<small>枠のファイルのフォルダ</small></span></button>
+<button type="button" data-act="remove"><kbd>X</kbd><span>この塊から外す</span></button>
+<button type="button" data-act="same"><kbd>S</kbd><span>この人物と同じ<small>枠のファイルのフォルダごと</small></span></button>
+<button type="button" data-act="kind"><kbd>K</kbd><span>種類の直し<small>枠のファイルのフォルダ</small></span></button>
+<button type="button" data-act="b"><kbd>B</kbd><span>確認画面で比べる</span></button>
+<button type="button" data-act="undo"><kbd>Z</kbd><span>直前の直しを取り消す</span></button>
+</div>
+<p class="note bottom"><kbd>↑</kbd><kbd>↓</kbd> 木の項目　<kbd>←</kbd><kbd>→</kbd> 1枚ずつ　<kbd>Space</kbd> 選ぶ　<kbd>Enter</kbd> 大きく見る</p>
+</aside>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('lumps.js') }}"></script>{% endblock %}

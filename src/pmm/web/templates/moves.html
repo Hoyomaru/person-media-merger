@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}移動{% endblock %}
+{% macro state_chip(st) %}<span class="state {{ st }}">{{ st | state_label }}</span>{% endmacro %}
+{% macro reason_text(r) %}{% if r %}{{ r | reason_label }}<span class="code">{{ r }}</span>{% endif %}{% endmacro %}
+{% macro path_text(path) %}{% set p = path | place %}<span class="root">{{ p.root }}</span><span class="path muted">{% if p.folder %}{{ p.folder }} / {% endif %}{{ p.name }}</span>{% endmacro %}
+{% macro steps(now) %}
+<ol class="steps" aria-label="移動の手順" data-step="{{ now }}">
+{% for label in ["事前確認", "スナップショット", "移動", "移動先で確かめる"] %}
+<li class="step{% if loop.index < now %} done{% elif loop.index == now %} now{% endif %}"{% if loop.index == now %} aria-current="step"{% endif %}><i>{% if loop.index < now %}{{ icon("check", 14) }}{% else %}{{ loop.index }}{% endif %}</i>{{ label }}</li>{% if not loop.last %}<li class="step-line" aria-hidden="true"></li>{% endif %}
+{% endfor %}
+</ol>
+{% endmacro %}
+{% macro rule_line(rule) %}
+<div class="rule">
+{% if rule.shared %}<span class="faint">〈置き場所〉/</span><span class="path"><b>〈もとのフォルダ〉/ ファイル名</b></span><span class="faint">を</span><span class="path nowrap">{{ rule.shared }} / {{ rule.dirname }} / 〈置き場所〉/</span><span class="path"><b>〈もとのフォルダ〉/ ファイル名</b></span>
+{% else %}<span class="faint">〈置き場所〉/</span><span class="path"><b>〈もとのフォルダ〉/ ファイル名</b></span><span class="faint">を</span><span class="path nowrap">〈置き場所〉/ {{ rule.dirname }} /</span><span class="path"><b>〈もとのフォルダ〉/ ファイル名</b></span>{% endif %}
+<span class="faint">へ。並びはそのまま保ちます。名前を変えて移すだけで、何も消しません。</span>
+</div>
+{% endmacro %}
+{% macro breakdown(sources, show_states) %}
+<table class="table sources">
+<thead><tr><th>もとの場所</th><th class="c-num">ファイル</th><th class="c-num">容量</th></tr></thead>
+{% for s in sources %}
+<tbody class="source">
+<tr class="source-head"><td><button type="button" class="btn btn-ghost source-toggle" aria-expanded="{{ 'true' if loop.first else 'false' }}"><span class="chev" aria-hidden="true">{{ icon("chevron-right", 14) }}</span><span class="path">{{ s.place }}</span></button></td><td class="num" data-source-files="{{ s.files }}">{{ s.files }}</td><td class="num muted">{{ s.bytes | human_size }}</td></tr>
+{% for o in s.ops %}
+<tr class="op{{ ' sidecar' if o.sidecar else '' }}{{ ' skip' if o.state not in ('planned', 'done') else '' }}"{% if s.place != sources[0].place %} hidden{% endif %}>
+<td colspan="3">{{ path_text(o.src) }}<div class="faint">移動先：<span class="path">{% set d = o.dst | place %}{{ d.root }} / {{ d.folder }}{% if d.folder %} / {% endif %}{{ d.name }}</span></div>{% if o.state not in ("planned", "done") or show_states %}<div class="why">{{ state_chip(o.state) }} {{ reason_text(o.reason) }}{% if o.state == "ambiguous" %} 手動で確認が必要（ディスクを確かめて <code>pmm resolve-op --op {{ o.id }} --as done・planned・missing</code>）{% endif %}</div>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+{% endfor %}
+</table>
+{% endmacro %}
+{% macro snapshot_status(s, st) %}
+<div class="snap" data-snapshot="{{ st }}" role="status">
+<span class="icon{% if st != 'ok' %} err{% endif %}" aria-hidden="true">{{ icon("check" if st == "ok" else "circle-alert", 18) }}</span>
+<div><b>{{ {"ok": "使えます", "old": "スナップショットが古すぎます", "missing": "スナップショットが見つかりません"}[st] }}</b>
+{% if s.name %}<span class="path muted">{{ s.name }}</span>{% endif %}
+<p class="note">{{ s.message }}</p>
+{% if st != "ok" %}<p class="note">TrueNAS でスナップショットを作ってから、このページを開き直してください。</p>{% endif %}</div>
+</div>
+{% endmacro %}
+
+{% block content %}
+{% if view == "empty" %}
+<div class="moves">
+<h1 class="title">空になったフォルダ</h1>
+{% if all_folders %}<p class="lede" data-all-folders="1">人物別と Pre の空のフォルダを、移動の前から空だったものも含めて全部出しています（空のフォルダが続くところは、いちばん上だけ）。わざと残しているフォルダは選ばないでください。選んで消すと、消す直前にもう一度中を確かめます。消したフォルダは取り消しで戻せません。</p>
+<p class="note"><a href="/moves/empty-folders">移動で空になったものだけに戻す</a></p>
+{% else %}<p class="lede">移動で空になった人物別と Pre のフォルダです。選んで消すと、消す直前にもう一度中を確かめます。消したフォルダは取り消しで戻せませんが、あとで古い移動を取り消すときは、ツールが作り直します。</p>
+<p class="note"><a href="/moves/empty-folders?all=1">前から空だったフォルダも含めて、全部を調べる</a>（人物別と Pre のフォルダを全部開くので、しばらくかかります）</p>
+{% endif %}
+{% for key, title in [("empty", "完全に空"), ("junk", "Thumbs.db などだけが残る")] %}{% set fs = groups[key] %}
+<section class="pcard" data-group="{{ key }}">
+<h2>{{ title }} <span class="muted num">{{ "{:,}".format(fs | length) }} か所</span></h2>
+{% if key == "junk" %}<p class="note">中の小さなファイル（名前を出しています）も一緒に消します。</p>{% endif %}
+{% if not fs %}<p class="empty-note">ありません。</p>{% else %}
+<label class="check-all"><input type="checkbox" data-all="{{ key }}"> すべて選ぶ</label>
+<ul class="folders">{% for f in fs %}<li><label><input type="checkbox" data-pick data-path="{{ f.path }}" data-junk="{{ 1 if f.junk else 0 }}"> <span class="root">{{ f.root }}</span> <span class="path">{{ f.rel | replace("\\", " / ") }}</span></label>{% if f.junk %} <span class="muted">{{ f.junk | join("、") }}</span>{% endif %}</li>{% endfor %}</ul>
+{% endif %}
+</section>
+{% endfor %}
+</div>
+{% elif view == "retreated" %}
+<div class="moves">
+<h1 class="title">退避したもの</h1>
+<p class="lede">重複と切り抜きの退避で、まだ取り消していないものです。消すのはエクスプローラーで、持ち主が行います。消す前に「確かめる」で、残した側がちゃんとあるかを見てください。消したファイルのバッチは、元に戻すことができなくなります（戻せないものは飛ばして報告されます）。</p>
+{% if not retreated %}<p class="empty-note">退避したものはありません。</p>{% else %}
+<table class="table history retreated">
+<thead><tr><th>バッチ</th><th>内容</th><th></th></tr></thead>
+{% for b in retreated %}
+<tbody data-batch="{{ b.id }}">
+<tr><td><a href="/moves/{{ b.id }}">#{{ b.id }}</a></td><td><b>{{ b.kind | batch_kind }}</b> <span class="muted">{{ b.created_at | when }}</span><br><span class="num">{{ "{:,}".format(b.files) }} 件</span> <span class="muted num">{{ b.bytes | human_size }}</span>{% for f in b.folders %}<div class="path muted">{{ f }}</div>{% endfor %}<div class="note" data-check-result role="status" aria-live="polite"></div></td>
+<td class="nowrap"><button type="button" class="btn btn-secondary" data-check="/moves/retreated/{{ b.id }}/check">確かめる</button> <button type="button" class="btn btn-ghost" data-open="/moves/retreated/{{ b.id }}/open">退避先を開く</button></td></tr>
+</tbody>
+{% endfor %}
+</table>
+{% endif %}
+</div>
+{% elif view == "preview" %}
+<div class="moves">
+<h1 class="title">決めたグループを移動する</h1>
+<p class="lede">退避する {{ planned }} ファイルを「{{ rule.dirname }}」へ移します。残すファイルは動きません。ここではまだ何も動きません。</p>
+<div class="seg kind-switch" role="group" aria-label="退避の種類"><a href="/moves/preview?kind=dup_retreat"{% if kind == "dup_retreat" %} aria-current="page"{% endif %}>重複の退避</a><a href="/moves/preview?kind=framegrab_retreat"{% if kind == "framegrab_retreat" %} aria-current="page"{% endif %}>切り抜きの退避</a></div>
+{{ steps(step) }}
+<h2>移し方</h2>
+{{ rule_line(rule) }}
+{% if ops %}
+{% if sources %}<h2>もとの場所ごとの内訳</h2>
+{{ breakdown(sources, false) }}{% endif %}
+{% if skipped_ops %}
+<h2>対象外（{{ skipped_ops | length }} ファイル）</h2>
+<ul class="skipped-list">
+{% for o in skipped_ops %}<li>{{ path_text(o.src) }}<div class="why">{{ reason_text(o.reason) }}</div></li>{% endfor %}
+</ul>
+{% endif %}
+{% else %}
+<p class="empty-note">退避するものはありません。「確認」でグループを決めると、ここに出ます。</p>
+{% endif %}
+</div>
+{% elif view == "batch" %}
+<div class="moves">
+<h1 class="title">{% if batch.to_unknown %}人物不明へ{% else %}{{ batch.kind | batch_kind }}{% endif %}　{{ total }} ファイル</h1>
+<p class="lede">#{{ batch.id }}　{{ batch.state | batch_state }}　作成 {{ batch.created_at | when }}{% if batch.snapshot_name %}　スナップショット {{ batch.snapshot_name }}{% endif %}</p>
+{{ steps(step) }}
+{% if blockers %}<p class="callout">{{ icon("triangle-alert") }}<span>先にバッチ {{ blockers | join("、") }} を元に戻してください（新しい移動から順にしか戻せません）。</span></p>{% endif %}
+{% if dir_ops %}
+<h2>フォルダの付け替え（{{ dir_ops | length }} 件）</h2>
+<ul class="folders">{% for d in dir_ops %}<li><span class="path muted">{{ d.src }}</span> → <span class="path">{{ d.dst }}</span>　<b>{{ d.state | state_label }}</b>{% if d.reason %}　<span class="muted">{{ d.reason | reason_label }}</span>{% endif %}</li>{% endfor %}</ul>
+{% if dir_ops | selectattr("state", "equalto", "ambiguous") | list %}<p class="callout">{{ icon("triangle-alert") }}<span>付け替えが済んだかどうか分からないフォルダがあります。NAS で、元の名前と新しい名前のどちらのフォルダがあるかを確かめてください。もう一度「実行」すると、その時のフォルダの有無で決め直します。</span></p>{% endif %}
+{% endif %}
+{% if batch.kind != "person_move" %}<h2>移し方</h2>
+{{ rule_line(rule) }}{% endif %}
+<h2>もとの場所ごとの内訳</h2>
+{{ breakdown(sources, true) }}
+</div>
+{% else %}
+<div class="moves">
+<h1 class="title">移動の履歴</h1>
+<div class="left-now">
+{% for key, title in [("pre", "Pre に残っているもの"), ("person", "人物別に残っているもの")] %}{% set l = left[key] %}
+<section class="pcard" data-left="{{ key }}">
+<h2>{{ title }}</h2>
+{% if l.media == 0 %}<p class="lede">{% if key == "pre" %}Pre は 0 件です。{% else %}人物別に残っている画像・動画はありません。{% endif %}</p>
+{% else %}<p class="lede num">画像・動画 {{ "{:,}".format(l.media) }} 件</p>
+<ul class="folders">{% for k, label in left_labels %}{% if l[k] %}<li><span>{{ label }}</span> <span class="muted num">{{ "{:,}".format(l[k]) }} 件</span></li>{% endif %}{% endfor %}</ul>
+{% if key == "person" and (l.undecided or l.undecided_dup or l.undecided_asked) %}<p class="callout">{{ icon("triangle-alert") }}<span>人物別の未定が {{ "{:,}".format(l.undecided + l.undecided_dup + l.undecided_asked) }} 件あります。A の未定を見てください（人物別のファイルは、持ち主が決めない限り人物不明へ行きません）。</span></p>{% endif %}
+{% endif %}
+{% if l.not_media %}<p class="note">画像・動画でないファイル {{ "{:,}".format(l.not_media) }} 件は動かしません。</p>{% endif %}
+</section>
+{% endfor %}
+</div>
+<p>{% if structure %}<a class="btn btn-secondary" href="/moves/preview?kind=person_move">人物の移動</a> <a class="btn btn-secondary" href="/moves/preview?kind=person_move&amp;unknown=1">人物不明へ移す・残りの未定</a> {% endif %}<a class="btn btn-secondary" href="/moves/empty-folders">空になったフォルダ</a> <a class="btn btn-secondary" href="/moves/retreated">退避したもの</a></p>
+{% if cleanups %}<h2>空のフォルダの片付け</h2>
+<ul class="folders">{% for c in cleanups %}<li><span>空のフォルダの片付け: {{ "{:,}".format(c.n) }} か所</span> <span class="muted">{{ c.run | when }}{% if c.restored %}（うち {{ c.restored }} か所は取り消しで作り直し）{% endif %}</span></li>{% endfor %}</ul>{% endif %}
+<p class="lede">新しい順。元に戻すのは、新しいバッチから順にだけできます。</p>
+{% if not batches %}<p class="empty-note">まだ移動したことはありません。</p>{% else %}
+<table class="table history">
+<thead><tr><th>バッチ</th><th>内容</th><th>状態</th></tr></thead>
+{% for b in batches %}
+<tbody>
+<tr><td><a href="/moves/{{ b.id }}">#{{ b.id }}</a></td><td><b>{% if b.to_unknown %}人物不明へ{% else %}{{ b.kind | batch_kind }}{% endif %}</b> <span class="muted">{{ b.created_at | when }}</span><br><span class="muted">{% for st, n in b.counts.items() %}{{ st | state_label }} {{ n }}{% if not loop.last %}、{% endif %}{% endfor %}</span></td><td><span class="muted">{{ b.state | batch_state }}</span>{% if b.state in ("planned", "running") %} <a class="btn btn-secondary" href="/moves/{{ b.id }}">続ける</a>{% elif b.state in ("done", "partially_undone") %} <a class="btn btn-secondary" href="/moves/{{ b.id }}">元に戻す</a>{% endif %}</td></tr>
+{% for o in b.flagged %}<tr class="op{{ ' ambiguous' if o.state == 'ambiguous' else '' }}"><td></td><td>{{ path_text(o.src) }}<div class="why">{{ reason_text(o.reason) }}{% if o.state == "ambiguous" %} 手動で確認が必要（ディスクを確かめて <code>pmm resolve-op --op {{ o.id }} --as done・planned・missing</code>）{% endif %}</div></td><td>{{ state_chip(o.state) }}</td></tr>{% endfor %}
+</tbody>
+{% endfor %}
+</table>
+{% endif %}
+</div>
+{% endif %}
+{% endblock %}
+{% block rail %}
+{% if view == "empty" %}
+<aside class="rail" aria-label="片付け">
+<h2>選んだフォルダを消す</h2>
+<p class="note">消す直前に中を確かめ、何か増えていたら飛ばします。移動を実行中は消せません。</p>
+<button type="button" class="btn btn-primary block" id="clean" data-confirm="フォルダを消します。消したフォルダは取り消しで戻せません。あとで古い移動を取り消すときは、ツールが作り直します。" disabled>選んだフォルダを消す</button>
+<div class="note" id="result" role="status" aria-live="polite"></div>
+</aside>
+{% elif view == "preview" %}
+<aside class="rail" aria-label="事前確認">
+<h2>1. 事前確認</h2>
+<p><b data-planned="{{ planned }}">{{ planned }}</b> ファイルを移動、<b data-skipped="{{ skipped }}">{{ skipped }}</b> ファイルは対象外（理由は「対象外」の一覧にあります）。</p>
+<button type="button" class="btn btn-primary block" id="plan" data-kind="{{ kind }}"{% if not planned %} disabled{% endif %}>この内容で予定を作る</button>
+<p class="note">予定を作っても、まだ動きません。次の手順でスナップショットを確かめてから移動します。</p>
+<p class="note" id="result" role="status" aria-live="polite"></p>
+<div class="snap" data-snapshot="{{ snap_state }}"><span class="icon" aria-hidden="true">{{ icon("info", 18) }}</span><div><b>スナップショットは次の手順で必要です</b><p class="note">{% if snap_state == "ok" %}いまは使えるものがあります（{{ snapshot.name }}）。{% else %}{{ snapshot.message }}。移動の前に TrueNAS で作ってください。{% endif %}</p></div></div>
+</aside>
+{% elif view == "batch" %}
+<aside class="rail" aria-label="移動">
+{% if batch.state == "running" %}
+<h2>{{ moved }} / {{ total }} ファイルで止まりました</h2>
+<p>移した {{ moved }} ファイルは記録されていて、移動先にあります。まだ移していない {{ total - moved }} ファイルは、もとの場所のままです。</p>
+{% elif batch.state == "planned" %}
+<h2>2. スナップショットを確かめる</h2>
+<p>移動の前に、TrueNAS で新しく作ったスナップショットが必要です。</p>
+{% else %}
+<h2>{{ batch.state | batch_state }}</h2>
+<p>{{ moved }} ファイルが移動先にあります。</p>
+{% endif %}
+{% if snapshot %}{{ snapshot_status(snapshot, snap_state) }}{% endif %}
+{% if can_execute %}
+<button type="button" class="btn btn-primary block" id="exec" data-url="/moves/{{ batch.id }}/execute" data-confirm="NAS の上で、{{ total - moved }} ファイルを{% if batch.to_unknown %}新しい構成の中の人物不明の置き場{% elif batch.kind == 'person_move' %}新しい構成の人物のフォルダ{% else %}退避先{% endif %}に移動します。{% set pending_dirs = dir_ops | rejectattr('state', 'equalto', 'done') | list %}{% if pending_dirs %}あわせて、フォルダ {{ pending_dirs | length }} 件の名前を付け替えます。{% endif %}">{% if batch.state == "running" %}続きから移動する{% else %}{{ total - moved }} ファイルを移動{% endif %} <kbd>Ctrl+Enter</kbd></button>
+<p class="note">途中で止めても、終わった分は記録されます。このまとまりは丸ごと元に戻せます。</p>
+{% elif blocked_reason %}
+<p class="note" data-blocked="1">{{ blocked_reason }}</p>
+{% endif %}
+{% if can_undo %}
+<button type="button" class="btn btn-secondary block" id="undo" data-url="/moves/{{ batch.id }}/undo" data-confirm="このバッチで移動したファイルを、元の場所に戻します。">このまとまりを元に戻す</button>
+{% endif %}
+<div class="note" id="result" role="status" aria-live="polite"></div>
+<ul class="commands bottom"><li class="static"><kbd>Alt+←</kbd><span>事前確認にもどる</span></li></ul>
+</aside>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ asset('moves.js') }}"></script>{% endblock %}

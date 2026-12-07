@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}判断の一覧{% endblock %}
+{% block app_class %} no-rail{% endblock %}
+{% macro side(s) %}<span class="side">{% for f in s.faces %}<img class="face" src="/people/face/{{ f }}" alt="">{% endfor %}<span><span class="root">{{ s.root }}</span><span class="path muted">{{ s.dir }}</span>{% if s.missing %}<span class="gone">（対象のファイルがないフォルダ）</span>{% endif %}</span></span>{% endmacro %}
+{% block content %}
+<div class="people-list-head">
+<div>
+<h1 class="title">判断の一覧</h1>
+<p class="lede">決めた判断を新しい順に並べます。取り消すと、その判断だけが消え、次に開いたとき提案がもう一度出ます。段階1c の移動の前に見直す場所にもなります。</p>
+</div>
+<div class="list-tools"><span class="tool-label" aria-hidden="true">1ページ</span><nav class="seg page-size" aria-label="1ページの件数">{% for n in sizes %}<a href="/people/decisions?lane={{ list_lane }}&amp;size={{ n }}"{% if n == size %} aria-current="page"{% endif %}>{{ n }}</a>{% endfor %}</nav></div>
+<div class="pos"><nav class="seg view-switch" aria-label="レーン">{% for key in ["pairs", "files", "mix", "kinds"] %}<a href="/people/decisions?lane={{ key }}"{% if key == list_lane %} aria-current="page"{% endif %}>{{ labels[key] }} {{ "{:,}".format(counts[key]) }}</a>{% endfor %}</nav></div>
+</div>
+{% if not rows %}
+<p class="lede">「{{ labels[list_lane] }}」には、まだ判断はありません。</p>
+{% else %}
+<table class="decisions-table">
+<thead><tr><th scope="col">{{ "このファイル" if list_lane in ("files", "mix") else "フォルダ" }}</th><th scope="col">{{ "相手" if list_lane in ("pairs", "files") else ("フォルダ" if list_lane == "mix" else "") }}</th><th scope="col">判断</th><th scope="col">一致度</th><th scope="col">日時</th><th scope="col"><span class="visually-hidden">操作</span></th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr data-decision="{{ r.id }}"{% if r.same_pair %} data-same-pair="1"{% endif %}>
+<td>{% if r.file %}<span class="side"><img class="face" src="/thumbs/{{ r.file.id }}" alt=""><span><span class="root">{{ r.file.root }}</span><span class="path muted">{{ r.file.dir }} / {{ r.file.name }}</span></span></span>{% else %}{{ side(r.a) }}{% endif %}</td>
+<td>{% if r.b %}{{ side(r.b) }}{% elif r.file %}{{ side(r.a) }}{% endif %}</td>
+<td><b>{{ r.verdict }}</b></td>
+<td class="num">{% if r.score is not none %}{{ "%.2f" | format(r.score) }}{% else %}-{% endif %}</td>
+<td class="num muted">{{ r.when }}</td>
+<td><button type="button" class="btn btn-secondary" data-undo="{{ r.id }}">取り消す</button></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+<p class="lede num">{{ "{:,}".format(start + 1) }}〜{{ "{:,}".format(start + rows | length) }} 件目 / {{ "{:,}".format(total) }}
+{% if start > 0 %}<a href="/people/decisions?lane={{ list_lane }}&amp;start={{ [start - size, 0] | max }}">前へ</a>{% endif %}
+{% if start + size < total %}<a href="/people/decisions?lane={{ list_lane }}&amp;start={{ start + size }}">次へ</a>{% endif %}</p>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ asset('people.js') }}"></script>{% endblock %}

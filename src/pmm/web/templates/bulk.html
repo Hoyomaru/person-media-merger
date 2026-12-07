@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_parts.html" import view_switch %}
+{% block title %}確実{% endblock %}
+{% block content %}
+{% if not total %}
+<section class="lane-done" data-lane="sure">
+<h1 class="title">確認するグループはありません</h1>
+<p class="lede">中身が完全に同じコピーは、すべて決めました。</p>
+<p class="lane-done-actions"><a class="btn btn-primary" href="/dups?lane=normal">「普通」へ進む</a> <a class="btn btn-secondary" href="/moves/preview?kind=dup_retreat">移動の事前確認へ</a></p>
+</section>
+{% else %}
+<div class="bulk" data-lane="sure">
+<div class="list-head"><div>
+<h1 class="title">中身が完全に同じコピーが {{ "{:,}".format(total) }} グループあります</h1>
+<p class="lede">1バイトも違わないので、どれを残しても写真は同じです。違うのは置き場所だけ。残す方は置き場所、次に古さで選んでいます。</p>
+</div><div class="pos">{{ view_switch("sure", view, views) }}</div></div>
+<table class="table bulk-table" aria-label="完全に同じコピーのグループ">
+<thead><tr><th class="c-check"><span class="visually-hidden">選択</span></th><th class="c-thumb"><span class="visually-hidden">見本</span></th><th class="c-n">数</th><th class="c-keep">残す</th><th>退避する</th></tr></thead>
+{% for root, rows in sections %}
+<tbody data-root="{{ root }}">
+<tr class="section"><td><input type="checkbox" class="check sec" checked aria-label="{{ root }}に残すグループをすべて選ぶ"></td><td colspan="4"><button type="button" class="section-head" aria-expanded="true"><span class="faint chev" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span><b>{{ root }}に残す</b><span class="faint num" data-section-count="{{ root }}">{{ rows | length }}</span></button></td></tr>
+{% for r in rows[:rows_per_section] %}
+<tr class="row" data-group-id="{{ r.id }}" data-keep-root="{{ root }}">
+<td><input type="checkbox" class="check" checked tabindex="{{ 0 if loop.first and loop.index0 == 0 and root == sections[0][0] else -1 }}" aria-label="グループ {{ r.id }} を選ぶ"></td>
+<td><img class="thumb" src="/thumbs/{{ r.thumb }}" width="48" height="36" alt=""></td>
+<td class="num">{{ r.n }}</td>
+<td><a class="row-open" href="/dups?lane=sure&amp;group={{ r.id }}" tabindex="-1" title="この行を大きく見る（V）"><span class="path faint">{{ r.keep.root }} / {{ r.keep.folder }}{% if r.keep.folder %} / {% endif %}</span><span class="path">{{ r.keep.name }}</span></a></td>
+<td>{% for x in r.retreats %}<div>{% if x.name_differs %}<span class="path faint">{{ x.root }} / {{ x.folder }}{% if x.folder %} / {% endif %}</span><span class="changed">{{ x.name }}</span>{% else %}<span class="changed">{{ x.root }} / {{ x.folder }}{% if x.folder %} / {% endif %}</span><span class="path faint">{{ x.name }}</span>{% endif %}</div>{% endfor %}<span class="to-normal" hidden>外しました。行を開くと1件ずつ確認できます</span></td>
+</tr>
+{% endfor %}
+{% if rows | length > rows_per_section %}<tr class="more"><td colspan="5">ほか {{ rows | length - rows_per_section }} グループ（区分のチェックは、これらにも効きます）</td></tr>{% endif %}
+</tbody>
+{% endfor %}
+</table>
+</div>
+{% endif %}
+{% endblock %}
+{% block rail %}
+{% if total %}
+<aside class="rail" aria-label="まとめて確定">
+<h2><span id="sel" class="num">{{ total }}</span> グループをまとめて確定</h2>
+<p>退避する <span class="num" id="files">-</span> ファイル（<span class="num" id="size">-</span>）は「_退避」フォルダへ移ります。<span class="nowrap" data-tip="同じデータセットの中で名前を変えて移すだけなので、ディスクの空きは増えません。" tabindex="0">容量は空きません</span>。</p>
+<p>外したグループは確実に残り、行を開くと1件ずつ確認できます。</p>
+<button type="button" class="btn btn-primary block" id="go">まとめて確定 <kbd>Ctrl+Enter</kbd></button>
+<p class="note zero" id="zero" hidden>選んだグループがありません。まとめて確定するには、行のチェックを入れてください。</p>
+<p class="note">確定しても、まだ何も動きません。</p>
+<ul class="commands">
+<li class="static"><kbd>Space</kbd><span>選択を外す・戻す</span></li>
+<li class="static"><kbd>↑ ↓</kbd><span>行を移る</span></li>
+<li class="static"><kbd>V</kbd><span>この行を大きく見る</span></li>
+<li class="static"><kbd>Z</kbd><span>直前の操作を取り消す</span></li>
+</ul>
+</aside>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ asset('review.js') }}"></script><script src="{{ asset('bulk.js') }}"></script>{% endblock %}

@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% from "_parts.html" import view_switch %}
+{% block title %}{{ lane_label }}：まとめて確定{% endblock %}
+{% macro faces(ids) %}<span class="pb-faces">{% for f in ids %}<img class="face" src="/people/face/{{ f }}" alt="" loading="lazy">{% else %}<span class="faint">顔の見本はありません</span>{% endfor %}</span>{% endmacro %}
+{% macro side(s) %}<span class="where"><span class="root">{{ s.root }}</span><span class="path">{{ s.dir }}</span>{% if s.folders > 1 %}<small class="person-note">フォルダ {{ s.folders }} つの人物</small>{% endif %}</span>{{ faces(s.faces) }}{% endmacro %}
+{% block content %}
+<div class="people-bulk" data-people-lane="{{ people_lane }}">
+<div class="people-list-head">
+<div>
+<h1 class="title">{{ lane_label }}：まとめて確定</h1>
+<p class="lede num">一致度 {{ min_score }} 以上・{% if people_lane == "pairs" %}一致した顔 {{ min_matched }} つ以上{% else %}写っている顔が全部合う{% endif %}の {{ "{:,}".format(total) }} 件。違う行だけチェックを外してから確定します。確定するのは、画面で見た行だけです。</p>
+</div>
+<div class="pos">{{ view_switch(people_lane, view, views, "/people", "&new=1" if new else "") }}{% if since %}<nav class="seg view-switch" aria-label="新しさ"><a href="/people?lane={{ people_lane }}&amp;view=bulk"{% if not new %} aria-current="page"{% endif %}>すべて</a><a href="/people?lane={{ people_lane }}&amp;view=bulk&amp;new=1"{% if new %} aria-current="page"{% endif %}>新しいファイルだけ</a></nav>{% endif %}{% if items %}<b class="num">{{ "{:,}".format(first_pos) }}〜{{ "{:,}".format(first_pos + items | length - 1) }} 件目 / {{ "{:,}".format(total) }}</b>{% if after_page %}<span class="num">このあと {{ "{:,}".format(after_page) }}</span>{% endif %}{% endif %}</div>
+</div>
+{% if items %}
+<table class="pb-table" data-lane="{{ people_lane }}" data-run="{{ run }}" data-sub="normal" data-first="{{ items[0].id }}" data-last="{{ items[-1].id }}">
+<colgroup><col class="c-check"><col><col class="c-score"><col></colgroup>
+<thead><tr><th scope="col"><span class="visually-hidden">同じ人にする</span></th><th scope="col">{{ "左のフォルダ" if people_lane == "pairs" else "ファイル" }}</th><th scope="col">一致度</th><th scope="col">{{ "右のフォルダ" if people_lane == "pairs" else "相手の人物" }}</th></tr></thead>
+{% for it in items %}
+<tbody class="pb-row" data-proposal-id="{{ it.id }}"><tr>
+<td class="c-check"><input type="checkbox" class="check" checked tabindex="{{ 0 if loop.first else -1 }}" aria-label="{{ first_pos + loop.index0 }} 件目を同じ人にする"></td>
+<td class="side">{% if it.left %}{{ side(it.left) }}{% else %}<span class="where"><span class="root">{{ it.file.root }}</span><span class="path">{{ it.file.dir }}</span><small class="muted">{{ it.file.name }}</small></span><span class="pb-faces"><img class="pb-file" src="/thumbs/{{ it.file.id }}" alt="" loading="lazy">{% for f in it.file.faces %}<img class="face" src="/people/face/{{ f }}" alt="" loading="lazy">{% endfor %}</span>{% endif %}</td>
+<td class="mid num"><b>{{ "%.2f" | format(it.score) }}</b><small>一致した顔 {{ it.n_matched }} / {{ it.n_reps }}</small><span class="row-state" hidden></span></td>
+<td class="side">{{ side(it.right) }}</td>
+</tr></tbody>
+{% endfor %}
+</table>
+{% else %}
+<section class="lane-done">
+<h2 class="title">まとめて確定できる提案はありません</h2>
+<p class="lede">一致度がこの下限より低い提案や、区分が「要注意」の提案は、1件ずつの画面で決めてください。</p>
+<p class="lane-done-actions"><a class="btn btn-primary" href="/people?lane={{ people_lane }}&amp;view=single{% if new %}&amp;new=1{% endif %}">1件ずつの画面へ</a></p>
+</section>
+{% endif %}
+</div>
+{% endblock %}
+{% block rail %}
+{% if items %}
+<aside class="rail" aria-label="決定">
+<div class="rail-live" aria-live="polite"><h2 id="decision">同じ人にする行はありません</h2><dl class="tally" id="tally"></dl></div>
+<button type="button" class="btn btn-primary block" id="confirm">見ていない行へ <kbd>Ctrl+Enter</kbd></button>
+<p class="note" id="why"></p>
+<ul class="commands">
+<li class="static"><kbd>↑ ↓</kbd><span>行を移る</span></li>
+<li class="static"><kbd>Space</kbd><span>チェックを外す・戻す<small>違う人の行だけ外す</small></span></li>
+<li class="static"><kbd>V</kbd><span>1件ずつの画面で大きく見る</span></li>
+<li class="static"><kbd>Z</kbd><span>直前の判断を取り消す<small>まとめた確定は Z 1回で全部戻る</small></span></li>
+</ul>
+<p class="note bottom">確定しても、ファイルは動きません。移動は段階1c で、事前確認のあとに行います。</p>
+</aside>
+{% endif %}
+{% endblock %}
+{% block app_class %}{% if not items %} no-rail{% endif %}{% endblock %}
+{% block scripts %}<script src="{{ asset('people.js') }}"></script><script src="{{ asset('seen.js') }}"></script><script src="{{ asset('bulkpage.js') }}"></script><script src="{{ asset('people_bulk.js') }}"></script>{% endblock %}

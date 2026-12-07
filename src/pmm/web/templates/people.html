@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% from "_parts.html" import view_switch %}
+{% block title %}{{ lane_label }}{% endblock %}
+{% macro faces(ids, label) %}<div class="faces" aria-label="{{ label }}">{% for f in ids %}<img class="face" src="/people/face/{{ f }}" alt="" loading="lazy">{% else %}<span class="faint">顔の見本はありません</span>{% endfor %}</div>{% endmacro %}
+{% macro samples(ids) %}{% if ids %}<div class="samples">{% for f in ids %}<img class="sample" src="/thumbs/{{ f }}" alt="" loading="lazy">{% endfor %}</div>{% endif %}{% endmacro %}
+{% macro folder_card(c, title) %}
+<section class="pcard" aria-label="{{ title }}">
+<h2 class="where"><span class="root">{{ c.root }}</span><span class="path">{{ c.dir }}</span></h2>
+{% if c.person %}<p class="person-note">すでに {{ c.folders | length }} つのフォルダを同じ人にしています</p>
+<ul class="folders">{% for f in c.folders %}<li{% if f.this %} class="this"{% endif %}><span class="root">{{ f.root }}</span><span class="path muted">{{ f.dir }}</span>{% if f.missing %}<span class="faint">（対象のファイルがないフォルダ）</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+<p class="counts num">写真 {{ "{:,}".format(c.photos) }}・動画 {{ "{:,}".format(c.videos) }}・顔なし {{ "{:,}".format(c.faceless) }}</p>
+{{ faces(c.faces, "代表の顔") }}
+{{ samples(c.samples) }}
+</section>
+{% endmacro %}
+{% macro file_card(f) %}
+<section class="pcard" aria-label="このファイル">
+<h2 class="where"><span class="root">{{ f.root }}</span><span class="path">{{ f.dir }}</span></h2>
+<p class="path muted">{{ f.name }}</p>
+<img class="file-pic" src="/thumbs/{{ f.id }}" alt="">
+{{ faces(f.faces, "このファイルの顔") }}
+</section>
+{% endmacro %}
+{% macro new_switch() %}{% if since %}<nav class="seg view-switch" aria-label="新しさ"><a href="/people?lane={{ people_lane }}{% if sub %}&amp;sub={{ sub }}{% endif %}"{% if not new %} aria-current="page"{% endif %}>すべて</a><a href="/people?lane={{ people_lane }}{% if sub %}&amp;sub={{ sub }}{% endif %}&amp;new=1"{% if new %} aria-current="page"{% endif %}>新しいファイルだけ</a></nav>{% endif %}{% endmacro %}
+{% block content %}
+{% if never %}
+<h1 class="title">人物の提案はまだありません</h1>
+<p class="lede">コマンドで pmm people を実行すると、顔の解析結果から「同じ人らしいフォルダの組」などの提案を作ります。写真や動画は読み直しません。</p>
+{% elif p is none %}
+<section class="lane-done" data-people-lane="{{ people_lane }}">
+{% if since or views %}<p>{{ new_switch() }}{% if views %}{{ view_switch(people_lane, view, views, "/people", "&new=1" if new else "") }}{% endif %}</p>{% endif %}
+{% if lap_done %}
+<h1 class="title">「{{ lane_label }}」を一周しました</h1>
+<p class="lede">残りは「あとで」にした {{ "{:,}".format(total) }} 件です。</p>
+<p class="lane-done-actions"><a class="btn btn-primary" href="/people?lane={{ people_lane }}{% if sub %}&amp;sub={{ sub }}{% endif %}{% if new %}&amp;new=1{% endif %}">「あとで」にした {{ "{:,}".format(total) }} 件を見る</a></p>
+{% else %}
+<h1 class="title">提案はありません</h1>
+<p class="lede">「{{ lane_label }}」{% if sub %}の「{{ sub_labels[sub] }}」{% endif %}で決めることは残っていません。1a の移動が進んだら、pmm people を実行し直すと提案を作り直します。</p>
+{% if subs and sub == "normal" and subs.attention %}<p class="lane-done-actions"><a class="btn btn-primary" href="/people?lane={{ people_lane }}&amp;sub=attention{% if new %}&amp;new=1{% endif %}">「要注意」の {{ "{:,}".format(subs.attention) }} 件へ</a></p>{% endif %}
+{% endif %}
+</section>
+{% else %}
+<div class="people" data-proposal="{{ p.id }}" data-run="{{ p.run }}" data-people-lane="{{ people_lane }}"{% if sub %} data-sub="{{ sub }}"{% endif %} data-lap="{{ lap }}">
+<div class="head">
+<div>
+<h1 class="title">{% if people_lane == "pairs" %}同じ人らしい 2つの{{ "人物" if (p.person_level or p.left.person or p.right.person) else "フォルダ" }}{% elif people_lane == "files" %}このファイルの人は、右の人物らしい{% elif people_lane == "mix" and p.target %}このファイルは、右の人物では？{% elif people_lane == "mix" %}このフォルダの人と顔が合わないファイル{% else %}このフォルダは1人のフォルダ？{% endif %}</h1>
+<p class="lede num">{% if people_lane == "kinds" %}いちばん多い人が、顔のあるファイルの {{ (p.score * 100) | round | int }}%（推定: {{ kind_label }}）{% elif people_lane == "mix" and not p.target %}フォルダの代表の顔との一致度 {{ "%.2f" | format(p.score) }}{% else %}一致度 {{ "%.2f" | format(p.score) }}（一致した顔 {{ p.n_matched }} / {{ p.n_reps }}）{% endif %}</p>
+</div>
+<div class="pos">{% if views %}{{ view_switch(people_lane, view, views, "/people", "&new=1" if new else "") }}{% endif %}{{ new_switch() }}{% if subs %}<nav class="seg view-switch" aria-label="区分">{% for s in ["normal", "attention"] %}<a href="/people?lane={{ people_lane }}&amp;sub={{ s }}{% if new %}&amp;new=1{% endif %}"{% if s == sub %} aria-current="page"{% endif %}>{{ sub_labels[s] }} {{ "{:,}".format(subs[s]) }}</a>{% endfor %}</nav>{% endif %}<b class="num">{{ "{:,}".format(pos) }} 件目 / {{ "{:,}".format(total) }}</b><span class="num">残り {{ "{:,}".format(total - pos) }}</span></div>
+</div>
+<div class="pgrid{% if people_lane == 'kinds' %} one{% endif %}">
+{% if people_lane == "pairs" %}{{ folder_card(p.left, "左のフォルダ") }}<div class="vs" aria-hidden="true">⇔</div>{{ folder_card(p.right, "右のフォルダ") }}
+{% elif people_lane in ("files", "mix") %}{{ file_card(p.file) }}<div class="vs" aria-hidden="true">⇔</div>{{ folder_card(p.right, "右の人物" if p.target else "フォルダ") }}
+{% else %}{{ folder_card(p.left, "フォルダ") }}{% endif %}
+</div>
+{% if p.matches and people_lane != "kinds" %}
+<section class="matches" aria-label="一致した顔の組">
+<h2>一致した顔の組</h2>
+<ul>{% for a, b, s in p.matches[:6] %}<li><img class="face" src="/people/face/{{ a }}" alt=""><span class="num">{{ "%.2f" | format(s) }}</span><img class="face" src="/people/face/{{ b }}" alt=""></li>{% endfor %}</ul>
+</section>
+{% endif %}
+</div>
+{% endif %}
+{% endblock %}
+{% block rail %}
+{% if p is not none and not never %}
+<aside class="rail" aria-label="決定">
+{% if people_lane == "pairs" %}
+<h2>同じ人なら Enter</h2>
+<p>「同じ」と決めた{{ "人物" if p.person_level else "フォルダ" }}は1人にまとまり、この組は二度と出ません。</p>
+<button type="button" class="btn btn-primary block" data-verdict="same">同じ人 <kbd>Enter</kbd></button>
+<div class="commands">
+<button type="button" data-verdict="different"><kbd>X</kbd><span>別の人</span></button>
+{% elif people_lane == "files" %}
+<h2>右の人物のファイルなら Enter</h2>
+<p>段階1c で、このファイルを右の人物のフォルダへ移す予定になります。</p>
+<button type="button" class="btn btn-primary block" data-verdict="same">同じ人 <kbd>Enter</kbd></button>
+<div class="commands">
+<button type="button" data-verdict="different"><kbd>X</kbd><span>別の人</span></button>
+{% elif people_lane == "mix" and p.target %}
+<h2>右の人物なら Enter</h2>
+<p>「右の人物へ」と決めたファイルだけが、移動のときにその人物のフォルダへ移ります。</p>
+<button type="button" class="btn btn-primary block" data-verdict="move">右の人物へ <kbd>Enter</kbd></button>
+<div class="commands">
+<button type="button" data-verdict="member"><kbd>F</kbd><span>このフォルダの人のまま</span></button>
+<button type="button" data-verdict="outsider"><kbd>X</kbd><span>どちらでもない（フォルダから外す）</span></button>
+{% elif people_lane == "mix" %}
+<h2>このフォルダの人なら Enter</h2>
+<p>別人なら、このファイルはフォルダの人物から外れ、次の pmm people でほかの人物と比べます。</p>
+<button type="button" class="btn btn-primary block" data-verdict="member">このフォルダの人 <kbd>Enter</kbd></button>
+<div class="commands">
+<button type="button" data-verdict="outsider"><kbd>X</kbd><span>別人（フォルダから外す）</span></button>
+{% else %}
+<h2>フォルダの種類を選ぶ</h2>
+<p>選んだ種類は、次の pmm people で反映します。</p>
+<div class="commands">
+<button type="button" data-verdict="single"><kbd>1</kbd><span>1人のフォルダ<small>顔のない写真もこの人に付けます</small></span></button>
+<button type="button" data-verdict="multi"><kbd>2</kbd><span>複数人のフォルダ<small>1件ずつ確認します</small></span></button>
+<button type="button" data-verdict="mixed"><kbd>3</kbd><span>寄せ集め<small>1件ずつ確認します</small></span></button>
+{% endif %}
+<button type="button" data-act="later"><kbd>→</kbd><span>あとで決める<small>決めずに次へ</small></span></button>
+<button type="button" data-act="undo"><kbd>Z</kbd><span>直前の判断を取り消す</span></button>
+</div>
+<p class="note bottom">ここで決めても、ファイルは動きません。移動は段階1c で、事前確認のあとに行います。</p>
+</aside>
+{% endif %}
+{% endblock %}
+{% block app_class %}{% if p is none or never %} no-rail{% endif %}{% endblock %}
+{% block scripts %}<script src="{{ asset('people.js') }}"></script>{% endblock %}

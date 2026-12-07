@@ -1,0 +1,50 @@
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}割り当て{% endblock %}
+{% block app_class %} no-rail{% endblock %}
+{% block content %}
+<div class="people-list-head">
+<div>
+<h1 class="title">割り当て</h1>
+<p class="lede">左で入れ先の分類の丸を押し、右の人物をまとめて選んで Enter で入れます。分類の名前を押すと、その分類の人物を表示します。番号は、初めて分類に入れたときに付きます。{% if waiting %}<a href="/structure/main">主な人物の確認が {{ "{:,}".format(waiting) }} 件</a>残っています。{% endif %}</p>
+</div>
+<div class="pos"><button type="button" class="btn btn-secondary" id="refresh">人物のファイルを数え直す</button></div>
+</div>
+<div class="sgrid" data-current-cat="{{ current or '' }}">
+<nav class="stree" aria-label="分類の木">
+<a href="/structure?cat=none" class="cat{% if current is none %} on{% endif %}" data-cat=""{% if current is none %} aria-current="page"{% endif %}>まだ分類のない人物</a>
+<ul>{% for c in cats %}<li style="--depth: {{ c.depth }}"><button type="button" class="target" data-target="{{ c.id }}" aria-pressed="false" aria-label="「{{ c.name }}」を入れ先にする"></button><a href="/structure?cat={{ c.id }}" class="cat{% if current == c.id %} on{% endif %}" data-cat="{{ c.id }}"{% if current == c.id %} aria-current="page"{% endif %}>{{ c.name }}<span class="count num">{{ c.persons_total }}</span></a></li>{% endfor %}</ul>
+<p class="note" id="target-note">入れ先: まだ選んでいません（分類の左の丸を押す）</p>
+<form id="new-cat" class="new-cat"><label class="visually-hidden" for="new-cat-name">新しい分類の名前</label><input id="new-cat-name" name="name" placeholder="新しい分類（{{ '選んだ分類の下' if current else '最上位' }}）" autocomplete="off"><button type="submit" class="btn btn-secondary">作る</button></form>
+{% if current %}<div class="cat-actions"><button type="button" class="link" id="rename-cat">名前を変える</button> <button type="button" class="link" id="delete-cat">消す</button></div>{% endif %}
+</nav>
+<section class="slist" aria-label="{{ title }}">
+<div class="slist-head"><h2>{{ title }}（{{ "{:,}".format(total) }}人）</h2>
+<nav class="seg view-switch" aria-label="並び">{% for key, label in [("files", "ファイルの多い順"), ("number", "番号順")] %}<a href="/structure?cat={{ cat }}&amp;sort={{ key }}{{ tag_qs }}"{% if sort == key %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav></div>
+<div class="tag-filter">
+{% if not tag.run %}<p class="note">タグをまだ計算していません。<code>pmm tags</code> を実行してください。</p>
+{% elif tag.error %}<p class="note warn">語彙ファイルを読めません: {{ tag.error }}</p>
+{% else %}
+<span class="lbl">タグで絞る:</span>
+{% for t in tag.selected %}<a class="tag-chip" href="{{ t.off }}" aria-label="「{{ t.name }}」を外す">{{ t.name }} {{ icon("x", 12) }}</a>{% endfor %}
+<details class="tag-add"><summary>＋タグ</summary>
+<div class="tag-menu">{% for g in tag.groups %}<section><h3>{{ g.name }}</h3><ul>{% for t in g.tags %}<li>{% if t.n %}<a href="{{ t.href }}">{{ t.name }} <span class="num">{{ t.n }}</span></a>{% else %}<span class="tag-zero">{{ t.name }} <span class="num">0</span></span>{% endif %}</li>{% endfor %}</ul></section>{% endfor %}</div></details>
+{% if tag.ids %}<b class="num">該当 {{ "{:,}".format(total) }}人</b>{% endif %}
+<button type="button" class="btn btn-ghost" id="align-names">選んだ人物の名前のタグを今のタグに合わせる</button>
+{% endif %}
+</div>
+{% if not rows %}<p class="lede">ここには人物がいません。</p>{% endif %}
+<ul class="srows" role="listbox" aria-multiselectable="true" aria-label="人物">
+{% for r in rows %}<li role="option" aria-selected="false" tabindex="{{ 0 if loop.first else -1 }}" class="srow"{% if r.id %} data-person="{{ r.id }}"{% else %} data-key="{{ r.key }}"{% endif %} draggable="true">
+<span class="check" aria-hidden="true"></span>
+<span class="faces">{% for f in r.faces %}<img class="face" src="/people/face/{{ f }}" alt="" loading="lazy">{% endfor %}</span>
+<span class="who"><b>{% if r.id %}<a href="/structure/person/{{ r.id }}">{{ r.label }}</a>{% else %}{{ r.label }}{% if r.memo %}<span class="muted">　メモ: {{ r.memo }}</span>{% endif %}{% endif %}</b><small class="muted">{{ r.where | join("、") }}</small>{% if r.look or r.scene %}
+<span class="tagline">{% for t in r.look %}<span class="tag" data-tag="{{ t.id }}">{{ t.name }}<button type="button" class="tag-x" tabindex="-1" data-hide="{{ t.id }}" aria-label="「{{ t.name }}」を消す">{{ icon("x", 12) }}</button></span>{% endfor %}{% if r.look and r.scene %}<span class="tag-sep" aria-hidden="true">｜</span>{% endif %}{% for t in r.scene %}<span class="tag scene" data-tag="{{ t.id }}">{{ t.name }} <span class="num">{{ t.label }}</span><button type="button" class="tag-x" tabindex="-1" data-hide="{{ t.id }}" aria-label="「{{ t.name }}」を消す">{{ icon("x", 12) }}</button></span>{% endfor %}</span>{% endif %}</span>
+<span class="num muted">{{ "{:,}".format(r.files) }} 件</span>
+</li>{% endfor %}
+</ul>
+<p class="lede num">{% if total > page %}{{ start + 1 }}〜{{ [start + page, total] | min }} 人目 / {{ "{:,}".format(total) }}　{% if start > 0 %}<a href="/structure?cat={{ cat }}&amp;sort={{ sort }}&amp;start={{ [start - page, 0] | max }}{{ tag_qs }}">前へ</a>{% endif %} {% if start + page < total %}<a href="/structure?cat={{ cat }}&amp;sort={{ sort }}&amp;start={{ start + page }}{{ tag_qs }}">次へ</a>{% endif %}{% endif %}</p>
+<p class="note">↑↓ で移り、Space で選び、Shift＋クリックで範囲、Ctrl+A ですべて。Enter で入れ先の分類へ入れます（木の分類へドラッグしても入れられます）。Z で直前の割り当て（やタグを消したこと）を戻します。タグの消すボタンでそのタグを消せます（キーボードでは、その行から Tab）。</p>
+</section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('structure.js') }}"></script>{% endblock %}

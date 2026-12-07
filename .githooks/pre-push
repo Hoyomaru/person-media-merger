@@ -1,0 +1,4 @@
+#!/bin/sh
+# pmm: before pushing, run scripts/check.ps1 (ruff + the tests without GPU / both drives). A failure stops the push.
+# Turned on by scripts/setup_env.ps1 (git config core.hooksPath .githooks). Skip once with: git push --no-verify
+exec pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1

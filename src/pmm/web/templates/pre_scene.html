@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Pre のシーン{% endblock %}
+{% macro tile(f, i) %}<label class="tile pre-tile scene-tile{% if not f.checked %} off{% endif %}" data-i="{{ i }}" data-file="{{ f.file_id }}" data-best="{{ f.best_file_id }}"><span class="duo"><img src="/thumbs/{{ f.file_id }}" alt="" loading="lazy"><img class="best" src="/thumbs/{{ f.best_file_id }}" alt="一番似ているファイル {{ f.best_name }}" title="一番似ているファイル {{ f.best_name }}" loading="lazy"></span><input type="checkbox" data-check{% if f.checked %} checked{% endif %} tabindex="-1" value="{{ f.file_id }}" aria-label="{{ f.name }}"><span class="mark" aria-hidden="true">違う</span><figcaption><span>{{ f.name }}{{ "（動画）" if f.kind == "video" else "" }}</span><span class="num">{{ "%.2f" | format(f.sim) }}</span></figcaption></label>{% endmacro %}
+{% block content %}
+{% if c is none %}
+<section class="lane-done">
+<h1 class="title">シーンで確かめる Pre のファイルはありません</h1>
+<p class="lede">人物の撮影とシーン（写っている場所や背景）が {{ "%.2f" | format(ask) }} 以上 {{ "%.2f" | format(auto) }} 未満で似ている、行き先が未定の Pre のファイルがここに出ます。{{ "%.2f" | format(auto) }} 以上で行き先が1つだけのものは、聞かずに付きます。組は pmm pre で作り直します。</p>
+</section>
+{% else %}
+<div class="pre pre-scene" data-item="{{ c.item }}" data-next="{{ c.next }}" data-dest="{{ c.dest }}" data-token="{{ c.token }}">
+<div class="head">
+<div>
+<h1 class="title">{{ c.question }}</h1>
+<p class="lede">各ファイルの右は、{% if c.combo %}この人たち{% else %}この人{% endif %}の側で一番シーンが似ているファイルです。似ている順に並べ、とても似ているものに初めからチェックを付けました。違うファイルはチェックを外します。</p>
+</div>
+<div class="pos"><b class="num">{{ "{:,}".format(pos) }} 件目 / {{ "{:,}".format(total) }}</b><span class="num">残り {{ "{:,}".format(total - pos) }}</span></div>
+</div>
+<section class="pre-known" aria-label="行き先の人物">
+{% for p in c.people %}
+<h2>{% if p.new %}<span class="path">{{ p.dir }}</span>{% else %}<span class="root">{{ p.root }}</span> <span class="path">{{ p.dir }}</span>{% endif %}</h2>
+<div class="faces" aria-label="代表の顔">{% for f in p.faces[:8] %}<img class="face" src="/people/face/{{ f }}" alt="" loading="lazy">{% else %}<span class="faint">顔の見本はありません</span>{% endfor %}</div>
+{% endfor %}
+</section>
+<section class="pre-open" aria-label="確かめるファイル">
+<h2>違うファイルだけチェックを外して Enter</h2>
+<div class="tiles scene-tiles" data-tiles>{% for f in c.files %}{{ tile(f, loop.index0) }}{% endfor %}</div>
+</section>
+</div>
+{% endif %}
+{% endblock %}
+{% block rail %}
+{% if c is not none %}
+<aside class="rail" aria-label="決定">
+<h2>この{% if c.combo %}人たち{% else %}人{% endif %}なら Enter</h2>
+<p>チェックしたファイルをこの{% if c.combo %}人たちの組{% else %}人{% endif %}へ、外したファイルを「違う」にします。違うにしたファイルは、この{% if c.combo %}組{% else %}人{% endif %}では二度と聞きません。</p>
+<button type="button" class="btn btn-primary block" data-act="decide">この{% if c.combo %}人たち{% else %}人{% endif %} <kbd>Enter</kbd></button>
+<div class="commands">
+<button type="button" data-act="none"><kbd>X</kbd><span>どれも違う<small>全部「違う」</small></span></button>
+<button type="button" data-act="later"><kbd>N</kbd><span>あとで決める<small>決めずに次へ</small></span></button>
+<button type="button" data-act="undo"><kbd>Z</kbd><span>直前の判断を取り消す</span></button>
+</div>
+<p class="note bottom"><kbd>←</kbd><kbd>→</kbd> 1枚ずつ　<kbd>Space</kbd> チェックを外す・付ける<br>ここで決めても、ファイルは動きません。</p>
+</aside>
+{% endif %}
+{% endblock %}
+{% block app_class %}{% if c is none %} no-rail{% endif %}{% endblock %}
+{% block scripts %}<script src="{{ asset('tiles.js') }}"></script><script src="{{ asset('pre_scene.js') }}"></script>{% endblock %}

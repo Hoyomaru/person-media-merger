@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "_parts.html" import keep_mark, place_switch, view_switch %}
+{% from "_icons.html" import icon %}
+{% block title %}{{ lane_label }}{% endblock %}
+{% block content %}
+{% if g is none %}
+<section class="lane-done" data-lane="{{ lane }}">
+{% if place %}<p class="lane-done-actions">{{ place_switch(lane, place, places, place_all, view) }} <span class="muted">「{{ (places | selectattr(0, "equalto", place) | first)[1] }}」で絞り込んでいます。</span></p>{% endif %}
+{% if lap_done %}
+<h1 class="title">「{{ lane_label }}」を一周しました</h1>
+<p class="lede">残りは「あとで」にした {{ "{:,}".format(total) }} グループです。もう一度見るか、ほかのレーンへ進めます。</p>
+<p class="lane-done-actions"><a class="btn btn-primary" href="/dups?lane={{ lane }}">「あとで」にした {{ "{:,}".format(total) }} グループを見る</a> <a class="btn btn-secondary" href="/dups?lane={{ next_lane }}">「{{ next_label }}」へ進む</a></p>
+</section>
+{% else %}
+<h1 class="title">確認するグループはありません</h1>
+<p class="lede">「{{ lane_label }}」のグループはすべて決めました。決めた分は「移動」で確かめてから動かします。</p>
+<p class="lane-done-actions"><a class="btn btn-primary" href="/dups?lane={{ next_lane }}">「{{ next_label }}」へ進む</a> <a class="btn btn-secondary" href="/moves/preview?kind=dup_retreat">移動の事前確認へ</a></p>
+</section>
+{% endif %}
+{% else %}
+<div class="review{% if pair_view %} pair-view{% endif %}" data-group-id="{{ g.id }}" data-lane="{{ lane }}" data-status="{{ g.status }}" data-kind="{{ g.kind }}" data-unit="{{ unit }}" data-n="{{ n }}"{% if g.oversize %} data-oversize="1"{% endif %}{% if g.missing %} data-missing="1"{% endif %}{% if lap %} data-lap="{{ lap }}"{% endif %}>
+<div class="head">
+<div>
+<h1 class="title">{% if g.kind == "partial" %}一部が同じ動画が{{ n }}本。残す1本を選ぶ{% elif g.kind == "framegrab" %}動画から切り抜いた画像のようです{% elif video %}同じ動画が{{ n }}本。画質のよい1本を残す{% else %}{{ n }}枚のうち、1枚を残す{% endif %}</h1>
+{% if g.cmp.summary or g.cmp.where %}<p class="lede">{% if g.cmp.where %}<span class="where{% if g.cmp.where != '同じフォルダ' %} where-apart{% endif %}">{{ g.cmp.where }}</span> {% endif %}{{ g.cmp.summary }}</p>{% endif %}
+<div class="place-line">{{ place_switch(lane, place, places, place_all, view) }}</div>
+</div>
+<div class="pos">{{ view_switch(lane, view, views) }}{% if pos %}<b class="num">{{ "{:,}".format(pos) }} 件目 / {{ "{:,}".format(total) }}</b><span class="num">残り {{ "{:,}".format(total - pos) }}</span>{% else %}<b>{{ "決定済み" if g.status == "decided" else ("重複ではない" if g.status == "dismissed" else "") }}</b>{% endif %}</div>
+</div>
+{% if g.missing %}
+<div class="problem" role="alert"><span class="err" aria-hidden="true">{{ icon("circle-alert", 20) }}</span><div>
+{% for i in g.missing %}{% set m = g.members[i - 1] %}<b>{{ i }}{{ unit }}目のファイルが見つかりません</b><span class="path">{{ m.root }} / {{ m.rel_path | replace("\\", "/") }}</span>{% endfor %}
+<p>スキャンのあとで移動されたか、削除されたようです。このグループは確定できません。ほかのファイルはそのままです。あとでまとめて直すには、コマンドで pmm scan を実行し直します。</p>
+</div></div>
+{% endif %}
+{% if pair_view %}
+<div class="toolbar"><div class="seg" role="group" aria-label="倍率" id="zoom"><button type="button" data-v="fit" aria-pressed="true">全体</button><button type="button" data-v="100" aria-pressed="false">100%</button><button type="button" data-v="200" aria-pressed="false">200%</button></div><span class="faint">2{{ unit }}は同じ場所を表示し、いっしょに動きます。</span></div>
+{% endif %}
+{% set cols = "92px repeat(" ~ n ~ ", minmax(0, 1fr))" if not g.oversize else "92px 1fr" %}
+<div class="frames{% if g.oversize %} grid-many{% endif %}" id="frames" role="radiogroup" aria-label="残す1{{ unit }}" style="grid-template-columns: {{ cols }}">
+<div></div>
+{% for m in g.members %}{% set keep = m.role == "keep" %}
+<button type="button" class="frame {{ 'keep' if keep else 'retreat' }}" role="radio" aria-checked="{{ 'true' if keep else 'false' }}" tabindex="{{ 0 if keep or (keep_idx == 0 and loop.first) else -1 }}" data-file-id="{{ m.file_id }}" data-role="{{ m.role }}" data-num="{{ loop.index }}" aria-label="{{ loop.index }}{{ unit }}目">
+{% set src = "/thumbs/framegrab/" ~ g.fg.match_id if g.fg and m.file_id == g.fg.video_id else "/thumbs/" ~ m.file_id %}
+{% if pair_view %}<span class="viewport"><img class="pic" src="{{ src }}" alt=""></span>{% else %}{% set ar = shapes[m.file_id] %}<img class="pic" src="{{ src }}" style="width: min({{ 160 if g.oversize else widths[m.file_id] }}px, calc(var(--frame-h) * 0.82 * {{ ar.ratio }})){% if ar.w %}; aspect-ratio: {{ ar.w }} / {{ ar.h }}{% endif %}" alt="">{% endif %}
+{{ keep_mark() }}<span class="keep-tab" aria-hidden="true">残す</span><span class="retreat-tab" aria-hidden="true">退避</span>
+{% if video and m.duration %}<span class="dur num">{{ m.duration | duration }}</span>{% endif %}
+<span class="frame-num" aria-hidden="true">{{ loop.index }}</span>
+</button>
+{% endfor %}
+</div>
+<div class="spec" id="spec" style="grid-template-columns: {{ cols }}">
+<div class="lbl">解像度</div>{% for m in g.members %}<div><span class="big{{ '' if m.role == 'keep' else ' other' }}" data-col="{{ m.file_id }}">{{ res[m.file_id] }}</span>{% if m.detail.effective_pixels %}<span class="note" tabindex="0" data-tip="細部の情報量から見積もった実際の解像度です。ピクセル数を増やしても、細部は増えません。">実質 約 {{ (m.detail.effective_pixels / 1000000) | round(1) }} MP（引き伸ばし）</span>{% endif %}</div>{% endfor %}
+<div class="lbl">サイズ</div>{% for m in g.members %}<div><span class="big{{ '' if m.role == 'keep' else ' other' }}" data-col="{{ m.file_id }}">{{ sizes[m.file_id] }}</span>{% if m.detail.bitrate_ratio %}<span class="note" tabindex="0" data-tip="同じ種類と解像度の動画の中央値と比べた、1画素・1秒あたりのデータ量です。">ビットレートが中央値の約 {{ m.detail.bitrate_ratio | round(1) }} 倍</span>{% endif %}</div>{% endfor %}
+{% if g.fg %}<div class="lbl">一致した所</div>{% for m in g.members %}<div>{% if m.file_id == g.fg.video_id %}<span class="big">{{ g.fg.pts | clock }}</span><span class="muted">一致度 {{ "%.2f" | format(g.fg.ncc) }}　動画 {{ g.fg.video_res }}</span>{% else %}<span class="muted">画像 {{ g.fg.image_res }}</span>{% if g.fg.not_grab %}<span class="note" tabindex="0" data-tip="画像のほうが動画より解像度が高いので、動画から切り抜いたものではなく、元の写真かもしれません。">切り抜きではない可能性</span>{% endif %}{% endif %}</div>{% endfor %}{% endif %}
+<div class="lbl">場所</div>{% for m in g.members %}<div><span><span class="root">{{ m.root }}</span><span class="path muted">{{ m.folder }}</span></span></div>{% endfor %}
+<div class="lbl">ファイル名</div>{% for m in g.members %}<div><span class="path muted">{{ m.name }}</span></div>{% endfor %}
+</div>
+{% if g.cmp.same %}
+<div class="same" style="grid-template-columns: 92px 1fr"><div class="lbl faint">{{ n }}{{ unit }}とも同じ</div><dl>{% for label, value in g.cmp.same %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl></div>
+{% endif %}
+{% if strip | length > 1 %}
+<nav class="strip-wrap" aria-label="このレーンのグループ"><span>このレーンのグループ（{{ strip[0].pos }}〜{{ strip[-1].pos }}件目）</span><div class="strip">
+{% for s in strip %}<a class="strip-thumb" href="/dups?lane={{ lane }}&amp;group={{ s.id }}"{% if s.id == g.id %} aria-current="true"{% endif %} aria-label="{{ s.pos }}件目">{% if s.thumb %}<img src="/thumbs/{{ s.thumb }}" alt="">{% endif %}</a>{% endfor %}
+</div></nav>
+{% endif %}
+</div>
+{% endif %}
+{% endblock %}
+{% block rail %}
+{% if g is not none %}
+<aside class="rail" aria-label="決定">
+<h2 id="decision">{% if keep_idx %}{% if n == 2 %}{{ keep_idx }}{{ unit }}目を残して、{{ 3 - keep_idx }}{{ unit }}目を退避{% else %}{{ keep_idx }}{{ unit }}目を残して、{{ n - 1 }}{{ unit }}を退避{% endif %}{% else %}残す1{{ unit }}を選んでください{% endif %}</h2>
+{% if g.reason %}<p>{{ g.reason }}</p>{% endif %}
+{% if n > 2 %}<p class="note" id="multi-keep">違う{{ "動画" if video else "写真" }}が混ざっているときは <kbd>Shift</kbd>+数字（または <kbd>Shift</kbd>+クリック）で、残す{{ unit }}を足せます。</p>{% endif %}
+<button type="button" class="btn btn-primary block" id="confirm"{% if not keep_idx or g.missing %} disabled{% endif %}>確定して次へ <kbd>Enter</kbd></button>
+<div class="commands">
+{% if pair_view %}<button type="button" data-act="zoom"><kbd>F</kbd><span>倍率を切り替える</span></button>{% endif %}
+<button type="button" data-act="notdup"><kbd>X</kbd><span>重複ではない</span></button>
+<button type="button" data-act="later"><kbd>→</kbd><span>あとで決める<small>決めずに次のグループへ</small></span></button>
+<button type="button" data-act="undo"><kbd>Z</kbd><span>直前の操作を取り消す</span></button>
+</div>
+<p class="note bottom">決めた分は「移動」で確かめてから動かします。このツールは何も削除しません。</p>
+</aside>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ asset('review.js') }}"></script>{% endblock %}

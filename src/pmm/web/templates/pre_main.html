@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Pre の主な人物{% endblock %}
+{% macro tile(f, i) %}<label class="tile pre-tile" data-i="{{ i }}" data-file="{{ f.file_id }}"><img src="/thumbs/{{ f.file_id }}" alt="" loading="lazy"><input type="checkbox" data-check checked tabindex="-1" value="{{ f.file_id }}" aria-label="{{ f.name }}"><span class="mark" aria-hidden="true">違う</span><figcaption><span>{{ f.name }}{{ "（動画）" if f.kind == "video" else "" }}</span><span class="num">{{ f.note }}</span></figcaption></label>{% endmacro %}
+{% block content %}
+{% if notice %}<p class="person-note">{{ notice }}</p>{% endif %}
+{% if never %}
+<h1 class="title">Pre の主な人物の候補はまだありません</h1>
+<p class="lede">コマンドで pmm pre を実行すると、2人以上が写っている Pre のファイルを、写っている人物ごとにまとめ、ここで確かめる候補を作ります。写真や動画は読み直しません。</p>
+{% elif c is none %}
+<section class="lane-done">
+<h1 class="title">主な人物を確かめる Pre のファイルはありません</h1>
+<p class="lede">人物の照合で決めたものが増えたら、pmm pre（または pmm update）で候補を作り直します。</p>
+</section>
+{% else %}
+<div class="pre pre-main" data-candidate="{{ c.id }}" data-run="{{ c.run }}" data-item="{{ c.id }}">
+<div class="head">
+<div>
+<h1 class="title">{{ c.question }}</h1>
+<p class="lede">{% if c.borderline %}主な人物かどうか微妙なファイルです。この人物{% if c.people | length > 1 %}たち{% endif %}が主に写っているなら Enter。{% else %}主に写っている人物で まとめました。違うファイルだけチェックを外します。{% endif %}</p>
+</div>
+<div class="pos"><b class="num">{{ "{:,}".format(pos) }} 件目 / {{ "{:,}".format(total) }}</b><span class="num">残り {{ "{:,}".format(total - pos) }}</span></div>
+</div>
+<section class="pre-known" aria-label="写っている人物">
+{% for p in c.people %}
+<h2>{% if p.new %}<span class="path">{{ p.dir }}</span>{% else %}<span class="root">{{ p.root }}</span> <span class="path">{{ p.dir }}</span>{% endif %}</h2>
+<div class="faces" aria-label="代表の顔">{% for f in p.faces[:8] %}<img class="face" src="/people/face/{{ f }}" alt="" loading="lazy">{% else %}<span class="faint">顔の見本はありません</span>{% endfor %}</div>
+{% endfor %}
+</section>
+<section class="pre-open" aria-label="確かめるファイル">
+<h2>{% if c.borderline %}確かめるファイル{% else %}違うファイルだけチェックを外して Enter{% endif %}</h2>
+<div class="tiles" data-tiles>{% for f in c.files %}{{ tile(f, loop.index0) }}{% endfor %}</div>
+</section>
+</div>
+{% endif %}
+{% endblock %}
+{% block rail %}
+{% if c is not none and not never %}
+<aside class="rail" aria-label="決定">
+<h2>この人物{% if c.people | length > 1 %}たち{% endif %}なら Enter</h2>
+<p>チェックしたファイルをこの人物{% if c.people | length > 1 %}たちの組{% endif %}へ、外したファイルを「違う」にします。違うにしたファイルは、この組では二度と聞きません。</p>
+<button type="button" class="btn btn-primary block" data-act="decide">この人物 <kbd>Enter</kbd></button>
+<div class="commands">
+<button type="button" data-act="none"><kbd>X</kbd><span>どれも違う<small>全部「違う」</small></span></button>
+<button type="button" data-act="later"><kbd>N</kbd><span>あとで決める<small>決めずに次へ</small></span></button>
+<button type="button" data-act="undo"><kbd>Z</kbd><span>直前の判断を取り消す</span></button>
+</div>
+<p class="note bottom"><kbd>←</kbd><kbd>→</kbd> 1枚ずつ　<kbd>Space</kbd> チェックを外す・付ける<br>ここで決めても、ファイルは動きません。</p>
+</aside>
+{% endif %}
+{% endblock %}
+{% block app_class %}{% if c is none or never %} no-rail{% endif %}{% endblock %}
+{% block scripts %}<script src="{{ asset('tiles.js') }}"></script><script src="{{ asset('pre_main.js') }}"></script>{% endblock %}

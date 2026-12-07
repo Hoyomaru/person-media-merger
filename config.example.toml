@@ -1,0 +1,229 @@
+# person-media-merger 設定の見本。config.toml にコピーして使う（config.toml は git に入れない）。
+# ここに書いた値は、[snapshot] を除いてすべて既定値。roots 以外は省略できる。
+# 知らないキーはエラーになる。
+
+# ツールのデータ置き場（DB・特徴ファイル・サムネイル・モデル(models\)・記録）
+data_dir = 'D:\Tools\person-media-merger-data'
+
+# 対象の最上位フォルダ（複数書ける）。ここから外には何もしない。
+# kind: person=人物フォルダ / unsorted=未整理 / genre=ジャンル別
+# retreat_base: 退避先の基準フォルダ。省略するとpathと同じ（同じデータセット内に置くこと）
+[[roots]]
+name = "人物"
+path = '\\nas\media\人物'
+kind = "person"
+# retreat_base = '\\nas\media\人物'
+
+[media]
+# 画像の拡張子（小文字、先頭にドット）
+image_exts = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif", ".tif", ".tiff"]
+# 動画の拡張子
+video_exts = [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".flv", ".ts", ".m2ts", ".mpg", ".mpeg", ".3gp"]
+# 付属ファイルの拡張子（本体と一緒に動かす）
+sidecar_exts = [".srt", ".ass", ".vtt", ".xmp", ".nfo", ".txt", ".json"]
+
+[scan]
+# スキャンと解析の対象にしないフォルダ名（退避済みや特殊フォルダ）
+exclude_dirnames = ["_重複退避", "_フレーム切り抜き退避", ".zfs", "#recycle", '$RECYCLE.BIN', "System Volume Information"]
+
+[analysis]
+# 動画から取り出すフレームの間隔（秒）
+frame_interval_s = 5.0
+# 動画1本あたりの最大フレーム数
+max_frames_per_video = 120
+# 動画の指紋を取る位置（0.0=先頭 1.0=末尾）
+video_fp_points = [0.0, 0.25, 0.5, 0.75, 1.0]
+# 動画の指紋で各位置から読むバイト数
+video_fp_chunk_bytes = 262144
+# NAS読み取りのスレッド数
+io_threads = 8
+# デコードのワーカー数
+decode_workers = 10
+# GPU推論のスレッド数
+gpu_threads = 2
+# GPU推論でfp16を使うか
+use_fp16 = false
+
+[folder]
+# 顔のまとまりとみなす多数派の割合
+cluster_majority = 0.7
+# 「ほぼ1人」とみなす割合
+single_person_ratio = 0.9
+# 判断に必要な、顔のあるファイルの最小件数（未満は判断不可）
+min_faced_files = 3
+# フォルダ情報を事前情報として使う多数派の最小割合
+prior_min_majority = 0.6
+
+[faces]
+# 動画1本・1人あたりの代表の顔の数
+reps_per_person_per_video = 5
+# 画像で「主な人物」とする、最大の顔に対する面積の比
+main_image_area_ratio = 0.5
+# 動画で「主な人物」とする、登場フレームの割合
+main_video_presence = 0.3
+
+[people]
+# 段階1b（人物のまとめ）。使う顔の足切り: 検出の確からしさ・顔の短辺（画素）・横向きの角度・ぼけの下限
+min_det_score = 0.6
+min_face_px = 48
+max_abs_yaw = 60.0
+# ぼけの下限（0 は足切りしない）。pmm people --stats の数字を見てから決める
+min_blur = 0.0
+# フォルダ・動画の中で、同じ人の顔としてまとめる類似度
+cluster_sim = 0.45
+# 「複数人」のフォルダ: 上位2つのまとまりがどちらもこの割合以上
+multi_share = 0.3
+# 1つのフォルダでまとめる顔の上限（品質の高い順）
+max_faces_per_folder = 3000
+# フォルダ（人物）ごとの代表の顔の数
+reps_per_folder = 8
+# 似た代表の顔を探す数と、1つのフォルダから出す組の上限
+knn_k = 50
+partners_per_folder = 10
+# 一致度のしきい値: これ以上は「普通」、review_threshold 以上は「要注意」、それ未満は出さない
+propose_threshold = 0.50
+review_threshold = 0.35
+# まとめて確定の一覧に出す一致度の下限と、フォルダの組で一致していなければならない顔の数
+bulk_min_score = 0.995
+bulk_min_matched = 3
+# 段階1c: 新しい構成の置き場所（ほかの最上位フォルダと同じ共有・同じ書き方で、どの最上位フォルダの中でもない）。
+# 書くと、名前「人物」・種類 person の最上位フォルダとして自動で加わる。空なら 1c の移動は使えない
+# target_dir = '\\nas\media\整理後\人物'
+target_dir = ""
+# 1件だけの人物の行き先: ジャンル別の最上位フォルダの下のこの名前のフォルダ
+genre_unsorted = "未分類"
+# 段階4: 人物不明の置き場（target_dir からの相対パス。空なら置き場はなく、人物不明への移動は使えない）。
+# 中のフォルダは人物のフォルダとはみなさない（1b は読まない）
+unknown_dir = "人物不明"
+
+[pre]
+# 段階2（Pre の整理）。顔をまとまりの平均の顔に寄せる類似度と、まとまりどうしをつなぐ類似度
+group_sim = 0.45
+join_sim = 0.60
+# つないだ結果がこの件数（ファイル）を超えたまとまりは、つながずに元のまとまりのままにする
+max_group = 2000
+# フォルダの顔なし確認を出す、確かめた顔ありファイルのうち最も多い人の割合
+faceless_share = 0.6
+# 顔なし確認で、初めからチェックを入れるシーンの似ている度合い
+scene_check = 0.8
+# 段階3（照合）。Pre の人物ごとに出す人物の候補の数
+match_top = 3
+# B の「Pre のまとまり」。まとまりを最も似たまとまりへつなぎ、1問にする似ている度合いの下限
+ask_join = 0.55
+# 1問に並べるタイル（まとまり）の上限。超える分は次の問いに分ける
+ask_max_tiles = 60
+
+[dup]
+# 画像の知覚ハッシュの最大距離（以下を重複候補とする）
+image_phash_max_distance = 8
+# 動画フレームの知覚ハッシュの最大距離
+video_phash_max_distance = 10
+# 動画の一致判定で許す時刻のずれ（秒）
+video_time_tolerance_s = 3.0
+# 動画が一致とみなすフレームの一致率
+video_match_ratio = 0.8
+# 全体が重複とみなす長さの比
+full_duration_ratio = 0.9
+# 部分一致とみなす最小の一致フレーム数
+partial_min_frames = 10
+# 似たコマ（DINOv2）の検索を GPU で行う（dups と framegrab）。使えないときは自動で CPU。false で常に CPU
+gpu_search = true
+
+[framegrab]
+# 粗い照合で残す候補の数
+coarse_top_k = 5
+# 粗い照合の最小類似度
+coarse_min_sim = 0.5
+# 精密照合の最小インライア数
+fine_min_inliers = 30
+# 精密照合の最小NCC
+fine_min_ncc = 0.9
+# 切り抜きでないとみなす拡大率
+not_grab_scale = 1.25
+
+[move]
+# 残すDB複製の数（直近何回分）
+db_backups_keep = 10
+# 重複の退避先フォルダ名
+retreat_dup_dirname = "_重複退避"
+# フレーム切り抜きの退避先フォルダ名
+retreat_framegrab_dirname = "_フレーム切り抜き退避"
+# 退避先を1か所にまとめるフォルダ。書くと <ここ>\_重複退避\<最上位フォルダの名前>\<元の相対パス> に退避する。
+# 最上位フォルダ（roots）と同じ共有・同じ書き方で書く（Z:\… と \\nas\… は混ぜない）。空なら各 roots の retreat_base
+retreat_dir = ""
+
+# 移動の前に確認するTrueNASスナップショットの設定。
+# 省略または空のままだと、移動は安全側で止まる。
+# host・api_key_file・datasets は見本の値で、既定値は空。自分の環境に書き換える。
+[snapshot]
+# TrueNASのホスト名
+host = "nas"
+# APIキーを書いたファイルのパス（キー自体はここに書かない）
+api_key_file = 'D:\Tools\person-media-merger-data\truenas.key'
+# 確認するデータセット
+datasets = ["tank/media"]
+# スナップショットの有効な古さ（分）
+max_age_minutes = 60
+# 自己署名証明書のCAファイル。空ならOSの証明書で検証する
+ca_file = ""
+# 証明書の SHA-256 指紋（TrueNAS 出荷時の自己署名証明書など）。書くと、その指紋の証明書だけを受け入れ、
+# CA と名前の確認は行わない。ca_file とは同時に使えない。空なら使わない
+cert_sha256 = ""
+
+[web]
+# 確認画面のポート。待ち受けは127.0.0.1に固定（変更不可、hostキーはエラー）
+port = 8765
+
+# 検索画面（手元の画像・動画から同じ人を探す）
+[search]
+# 送れるファイルの大きさの上限（バイト）。超えると断る
+max_upload_bytes = 2147483648
+# 最後の検索からこの秒数使わなければ、顔のモデルを手放す
+idle_unload_s = 600
+# 出す候補の数
+top_k = 20
+# 顔のモデルを GPU で動かす（だめなら CPU）
+use_gpu = true
+
+# 特徴タグ（髪の色・年代・場面などを SigLIP 2 で付け、フォルダ名と画面に出す）
+[tags]
+# 使うモデル（今は siglip2 だけ）
+model = "siglip2"
+# 自分の語彙ファイル（TOML）。同じ id は上書き、enabled = false で外す。空なら標準の語彙だけ
+vocab_file = ""
+# タグの標準のしきい値（0より大きく1より小さい）。語彙で個別に変えられる
+threshold = 0.1
+# 見た目のタグに使う、人物ごとの顔の切り抜きの数（1以上）
+look_reps = 5
+# 見た目のタグは、切り抜きのこの割合以上に当てはまったら付ける（0より大きく1以下）
+look_common = 0.6
+# 場面のタグは、人物のファイルのこの割合以上に当てはまったら付ける（0より大きく1以下）
+scene_min_share = 0.3
+# 動画で場面に数える枠の数（1〜9）
+scene_video_cells = 3
+# フォルダ名に入れるタグの数（0〜6）
+name_tags = 2
+# モデルを GPU で動かす（だめなら CPU）
+use_gpu = true
+
+# Pre の人物さがしの窓（pmm lookup で計算し、pmm watch の窓に出す）。人物別の顔のいちばん近いものとの似ている度合い
+[lookup]
+# この値以上を「一致 高」とする
+high = 0.70
+# この値以上を「一致 中」とする。これより下は候補にしない
+mid = 0.60
+# フォルダで「候補あり」とする、いちばん多い人物のファイルの割合の下限（顔のあるファイルのうち）
+folder_share = 0.3
+
+# シーンのつながり（付け先が決まっていない Pre の単独ファイルに、同じ場面のファイルの付け先を使う）
+[scene]
+# この値以上は確認なしで付く。1 より大きくすると自動は止まる
+auto = 0.95
+# この値以上（auto 未満）は確認で聞く。似ている組を表に入れる下限
+ask = 0.90
+# 確認で、初めにチェックを入れる値
+check = 0.93
+
+# 移動で空になったフォルダの片付け。この名前のファイル（大文字小文字は区別しない）だけが残るフォルダも、聞いてから消す
+[cleanup]
+junk_names = ["Thumbs.db", "desktop.ini", ".DS_Store"]

@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}Pre を人物ごとに{% endblock %}
+{% block app_class %} no-rail{% endblock %}
+{% macro where(path) %}{% set x = path | place %}{{ x.root }}{% if x.folder %} / {{ x.folder }}{% endif %}{% if x.name %} / {{ x.name }}{% endif %}{% endmacro %}
+{% macro face(fid, label) %}{% if fid is not none %}<img class="bp-face" src="/people/face/{{ fid }}" alt="{{ label }}" width="64" height="64" loading="lazy">{% else %}<span class="bp-face bp-none" role="img" aria-label="{{ label }}（顔なし）"></span>{% endif %}{% endmacro %}
+{% block content %}
+<div class="bp" data-token="{{ token }}">
+{% if due %}<div class="problem" role="alert">{{ icon("triangle-alert") }}<div><b>{{ due }}</b><p>この画面は人物さがしの結果から作っています。</p></div></div>{% endif %}
+{% if view not in ("plan", "skipped") and (plan_total[0] or running) %}<p class="bp-planbar"><span class="num">予定: {{ "{:,}".format(plan_total[0]) }} フォルダ・{{ "{:,}".format(plan_total[1]) }} 件{% if running %}（移しています…）{% endif %}</span> <a class="btn btn-secondary" href="/pre/by-person/plan">予定を見る・移す</a></p>{% endif %}
+{% if view == "list" %}
+<h1 class="title">人物ごとにまとめて移す</h1>
+<p class="lede">Pre のフォルダを、一番の候補の人物ごとにまとめました。人物を選ぶと、その人のフォルダを確実・高・中の順に並べます。違うものを外して予定に入れ、予定の画面からまとめて人物別へ移せます。移すのは、その人の顔か同じファイルがあるファイルだけです。顔のないファイルや別の人のファイルは Pre に残します。候補のないフォルダや、何人も混ざっているフォルダはここに出ません（人物さがしの窓で、メニューの 6）。</p>
+<p class="bp-links">{% for k, n in all_kinds.items() %}{% if n %}<a href="/pre/by-person/kind?k={{ k | urlencode }}">全員の{{ k }}フォルダ（{{ "{:,}".format(n) }}）</a> {% endif %}{% endfor %}{% if n_skipped %}<a href="/pre/by-person/skipped">見送ったフォルダ（{{ "{:,}".format(n_skipped) }}）</a>{% endif %}</p>
+{% set words = {"確実": ("確実", "/pre/by-person/sure?t=%E7%A2%BA%E5%AE%9F"), "高": ("高", "/pre/by-person/sure?t=%E9%AB%98"), "中": ("中（人物の画面で）", ""), "予定": ("予定に入れた", "/pre/by-person/plan"), "残る": ("移しても残る（顔なし・別の人）", ""), "見送り": ("見送った", "/pre/by-person/skipped"), "移した残り": ("移したあとの残り", "/pre/leftovers"), "候補なし": ("ここに出ない（窓で、メニューの 6）", "")} %}
+<section class="bp-left" aria-label="Pre の残りの内訳"><h2>Pre の残り {{ "{:,}".format(pre_files) }} 件の内訳</h2>
+<dl>{% for w, (nf, n) in breakdown.items() %}{% set label, href = words[w] %}<div{% if not n %} class="muted"{% endif %}><dt>{% if href and n %}<a href="{{ href }}">{{ label }}</a>{% else %}{{ label }}{% endif %}</dt><dd class="num">{{ "{:,}".format(n) }} 件<span class="muted">・{{ "{:,}".format(nf) }} フォルダ</span></dd></div>{% endfor %}</dl></section>
+{% if sure_left["確実"] or sure_left["高"] %}<p class="bp-go">{% for x, n in sure_left.items() %}{% if n %}<a class="btn {{ 'btn-primary' if x == '確実' else 'btn-secondary' }}" href="/pre/by-person/sure?t={{ x | urlencode }}">全員の{{ x }}をまとめて見る（{{ "{:,}".format(n) }} フォルダ）</a> {% endif %}{% endfor %}<span class="muted">人物ごとに開かずに、一度に予定に入れられます。</span></p>{% endif %}
+<p class="lede num">この画面で移せる {{ "{:,}".format(total[0]) }} フォルダ・{{ "{:,}".format(total[1]) }} 件（Pre の写真・動画 {{ "{:,}".format(pre_files) }} 件）。エクスプローラーで動かした分は、次の追加分の取り込み（メニューの 8）まで残って見えます。</p>
+{% if groups %}
+<table class="bp-list">
+<thead><tr><th scope="col">人物</th>{% for t in tiers %}<th scope="col" class="num">{{ t }}</th>{% endfor %}<th scope="col" class="num">件数</th><th scope="col" class="num">混在</th><th scope="col" class="num">顔なし入り</th><th scope="col" class="num">予定</th></tr></thead>
+<tbody>
+{% for g in groups %}<tr>
+<td><a href="/pre/by-person/person?root={{ g.person[0] | urlencode }}&amp;dir={{ g.person[1] | urlencode }}">{{ g.name }}</a>{% if g.kind_word %} <span class="muted">（{{ g.kind_word }}）</span>{% endif %}</td>
+{% for t in tiers %}{% set c = g.count(t) %}<td class="num">{% if c[0] %}{{ t }} {{ c[0] }}{% else %}<span class="muted">–</span>{% endif %}</td>{% endfor %}
+<td class="num">{{ "{:,}".format(g.count("確実")[1] + g.count("高")[1] + g.count("中")[1]) }}</td>
+{% for k, n in kinds[g.person].items() %}<td class="num">{% if n %}<a href="/pre/by-person/person?root={{ g.person[0] | urlencode }}&amp;dir={{ g.person[1] | urlencode }}&amp;kind={{ k | urlencode }}">{{ n }}</a>{% else %}<span class="muted">–</span>{% endif %}</td>{% endfor %}
+{% set np = g.rows | selectattr("key", "in", plan) | list | length %}<td class="num">{% if np %}{{ np }} フォルダ{% else %}<span class="muted">–</span>{% endif %}</td>
+</tr>{% endfor %}
+</tbody></table>
+{% else %}<p class="muted">まとめて移せるフォルダはありません。</p>{% endif %}
+{% elif view == "gone" %}
+<p><a href="/pre/by-person">← 人物の一覧</a></p>
+<h1 class="title">この人物の Pre のフォルダはもうありません</h1>
+<p class="lede">まとめて移せるフォルダが残っていません。人物の一覧から次の人を選んでください。</p>
+{% elif view == "skipped" %}
+<p><a href="/pre/by-person">← 人物の一覧</a></p>
+<h1 class="title">見送ったフォルダ（{{ items | length }}）</h1>
+<p class="lede">人物の画面で見送ったフォルダです。人物の画面には出しません。見送ったあとにファイルが増えた・減ったフォルダは、見直せるように人物の画面にまた出ます（ここには出ません）。「戻す」で人物の画面に戻します。</p>
+{% if items %}<ul class="bp-rows bp-skipped">
+{% for x in items %}<li>
+<span class="bp-what"><span class="path" title="{{ x.path }}">{{ where(x.path) }}</span>
+<span class="muted num">{{ x.name }}・{{ x.tier }}・{{ x.n }} 件・{{ x.at }} に見送り</span></span>
+<button type="button" class="btn btn-secondary" data-open="{{ x.path }}">開く</button>
+<button type="button" class="btn btn-secondary" data-unskip data-root="{{ x.key[0] }}" data-rel="{{ x.key[1] }}">戻す</button>
+</li>{% endfor %}
+</ul>{% else %}<p class="muted">見送ったフォルダはありません。</p>{% endif %}
+{% elif view == "kind" %}
+<p><a href="/pre/by-person">← 人物の一覧</a></p>
+<h1 class="title">全員の{{ kind }}フォルダ（{{ "{:,}".format(items | length) }}）</h1>
+<p class="lede">{% if kind == "混在" %}一番の候補の人のほかに、別の人の顔のファイルが入っているフォルダです。人物の画面で移すと、別の人のファイルは Pre に残ります。分けるなら人物さがしの窓（メニューの 6）で。{% else %}一番の候補の人のファイルのほかに、顔なし・似た人なし・未解析のファイルだけが入っているフォルダです。中を確かめて同じ人のものなら、人物の画面の「全部移す」で一緒に移せます。{% endif %}</p>
+<p class="bp-links">{% for k in kinds %}{% if k != kind %}<a href="/pre/by-person/kind?k={{ k | urlencode }}">全員の{{ k }}フォルダへ</a>{% endif %}{% endfor %}</p>
+<p class="bp-follow"><label><input type="checkbox" data-follow> 横のエクスプローラーで追う</label> <span class="muted">入れると、マウスを乗せた行のフォルダを、横に置いたエクスプローラーの窓で開きます。</span></p>
+{% if items %}<ul class="bp-rows bp-kind-list" data-follow-area>
+{% for x in items %}<li>
+<span class="bp-what"><span class="path" title="{{ x.row.path }}">{{ where(x.row.path) }}</span>
+<span class="muted num">{{ x.name }}・{{ x.row.tier }}・{{ x.row.take | length }} 件を移す・{{ x.row.fids | length - x.row.take | length }} 件は Pre に残す（{{ x.stays | join('・') }}）</span></span>
+<button type="button" class="btn btn-secondary" data-open="{{ x.row.path }}">開く</button>
+<a class="btn btn-secondary" href="/pre/by-person/person?root={{ x.person[0] | urlencode }}&amp;dir={{ x.person[1] | urlencode }}&amp;kind={{ kind | urlencode }}">{{ x.name }} の画面</a>
+</li>{% endfor %}
+</ul>{% else %}<p class="muted">{{ kind }}のフォルダはありません。</p>{% endif %}
+{% elif view == "sure" %}
+<p><a href="/pre/by-person">← 人物の一覧</a></p>
+<h1 class="title">全員の{{ tier }}（{{ "{:,}".format(sure_n[0]) }} フォルダ・{{ "{:,}".format(sure_n[1]) }} 件）</h1>
+<p class="lede">まだ予定に入れていない{{ tier }}のフォルダを、人物をまたいで並べました。チェックしたものを一度に、それぞれの人の予定に入れます。「全部移す」は、顔なしや別の人の顔の残すファイルも一緒に移します。中を見てから入れてください。{% if tier == "確実" %}混在のフォルダは最初はチェックを外しています。{% else %}高は最初はどれもチェックを外しています。確かめたものに入れてください。{% endif %}中は人物の画面で見てください。</p>
+<p class="bp-filter" role="group" aria-label="段階">{% for x, n in sure_tiers.items() %}<a class="btn btn-secondary" href="/pre/by-person/sure?t={{ x | urlencode }}" aria-pressed="{{ 'true' if x == tier else 'false' }}"{% if x == tier %} aria-current="page"{% endif %}>{{ x }}（{{ n }}）</a> {% endfor %}</p>
+<p class="bp-follow"><label><input type="checkbox" data-follow> 横のエクスプローラーで追う</label> <span class="muted">入れると、マウスを乗せた行のフォルダを、横に置いたエクスプローラーの窓で開きます。</span></p>
+{% if people %}
+<form class="bp-sure" data-follow-area>
+{% for p in people %}{% set g = p.group %}
+<section class="pcard bp-tier" aria-label="{{ g.name }}" data-root="{{ g.person[0] }}" data-dir="{{ g.person[1] }}">
+<div class="bp-tier-head"><h2>{{ g.name }}（{{ p.rows | length }} フォルダ）</h2>
+<a class="btn btn-secondary" href="/pre/by-person/person?root={{ g.person[0] | urlencode }}&amp;dir={{ g.person[1] | urlencode }}">{{ g.name }} の画面</a></div>
+<ul class="bp-rows">
+{% for x in p.rows %}{% set r = x.row %}<li data-kind="{{ x.kind }}">
+<label class="bp-row"><input type="checkbox" data-pick data-root="{{ r.key[0] }}" data-rel="{{ r.key[1] }}" data-tier="{{ r.tier }}" data-mark="{{ r.mark }}" data-n="{{ r.take | length }}"{% if tier == "確実" and x.kind != "混在" %} checked{% endif %}>
+{% if x.kind %}<span class="bp-kind{% if x.kind == '混在' %} bp-mixed{% endif %}">{{ x.kind }}</span>{% endif %}
+<span class="bp-what"><span class="path" title="{{ r.path }}">{{ where(r.path) }}</span>
+<span class="muted num">{{ r.take | length }} 件を移す{% if r.fids | length > r.take | length %}・{{ r.fids | length - r.take | length }} 件は Pre に残す（{{ x.stays | join('・') }}）{% endif %}{% if r.cand.n_same %}・同じファイル {{ r.cand.n_same }}{% endif %}{% if r.cand.level %}・一致 {{ r.cand.level }}{% endif %}{% if r.second %}・2番目: {{ r.second }}{% endif %}{% if r.close %}・2位と近い{% endif %}</span></span></label>
+{% set rest = r.fids | length - r.take | length %}{% if rest %}<label class="bp-whole"><input type="checkbox" data-whole data-n="{{ r.fids | length }}"> 全部移す（残す {{ rest }} 件も）</label>{% endif %}
+<button type="button" class="btn btn-secondary" data-open="{{ r.path }}">開く</button>
+<button type="button" class="btn btn-secondary" data-skip data-root="{{ r.key[0] }}" data-rel="{{ r.key[1] }}" data-mark="{{ r.mark }}"{% if running %} disabled{% endif %}>見送る</button>
+<details class="bp-files"><summary>中を見る（{{ r.fids | length }} 件）</summary>
+<ul class="bp-grid">{% for fid, word, take in x.words %}<li class="{{ 'bp-take' if take else 'bp-stay' }}"><img src="/thumbs/{{ fid }}" alt="" width="120" height="120" loading="lazy"><span>{% if not take %}残す・{% endif %}{{ word }}</span></li>{% endfor %}</ul>
+</details>
+</li>{% endfor %}
+</ul>
+</section>
+{% endfor %}
+<p class="bp-go"><button type="submit" class="btn btn-primary" data-go>予定に入れる</button> <button type="button" class="btn btn-secondary" data-skip-rest{% if running %} disabled{% endif %}>チェックのないものを見送る</button></p>
+</form>
+{% else %}<p class="muted">予定に入れていない{{ tier }}のフォルダはありません。</p>{% endif %}
+{% elif view == "plan" %}
+<p><a href="/pre/by-person">← 人物の一覧</a></p>
+<h1 class="title">予定（{{ "{:,}".format(plan_total[0]) }} フォルダ・{{ "{:,}".format(plan_total[1]) }} 件）</h1>
+<p class="lede">人物の画面で予定に入れたフォルダです。「まとめて移す」で、人物ごとに順に移します。移す前に、予定に入れたときから変わったフォルダ（ファイルが増えた・減った、一番の候補が変わった）は移さず数だけ出します。止まったときや取り消すときは、移動の履歴から 1 回分ずつできます。</p>
+<p class="note bp-progress" id="bp-progress" role="status" aria-live="polite" data-running="{{ '1' if running else '' }}"></p>
+<div class="bp-plan" data-plan>
+{% if people %}
+<p class="bp-go"><button type="button" class="btn btn-primary" data-run{% if running %} disabled{% endif %}>まとめて移す（{{ "{:,}".format(plan_total[1]) }} 件）</button></p>
+{% for p in people %}
+<section class="pcard bp-tier" aria-label="{{ p.name }}">
+<div class="bp-tier-head"><h2>{{ p.name }}（{{ p.rows | length }} フォルダ・{{ "{:,}".format(p.n) }} 件）</h2>
+<span class="muted path">{% if p.dest %}{{ where(p.dest) }}{% else %}移す先が分かりません{% endif %}</span></div>
+<ul class="bp-rows">
+{% for x in p.rows %}<li>
+<span class="bp-what"><span class="path" title="{{ x.path }}">{{ where(x.path) }}</span>
+<span class="muted num">{{ x.row.n }} 件・{{ x.row.tier }}{% if x.row.whole %}・全部移す{% endif %}</span></span>
+<button type="button" class="btn btn-secondary" data-open="{{ x.path }}">開く</button>
+<button type="button" class="btn btn-secondary" data-unplan data-root="{{ x.row.folder[0] }}" data-rel="{{ x.row.folder[1] }}"{% if running %} disabled{% endif %}>予定から外す</button>
+</li>{% endfor %}
+</ul>
+</section>
+{% endfor %}
+{% elif not running %}<p class="muted">予定はありません。人物の画面で、移すフォルダを予定に入れてください。</p>{% endif %}
+</div>
+{% else %}
+<p><a href="/pre/by-person">← 人物の一覧</a></p>
+<h1 class="title">{{ group.name }} へ移す{% if group.kind_word %} <span class="muted">（{{ group.kind_word }}）</span>{% endif %}</h1>
+<p class="lede">移す先: <span class="path">{% if group.dest %}{{ where(group.dest) }}{% else %}（分かりません）{% endif %}</span>{% if group.dest %} <button type="button" class="btn btn-secondary" data-open="{{ group.dest }}">人物別を開く</button>{% endif %}</p>
+<p class="bp-follow"><label><input type="checkbox" data-follow> 横のエクスプローラーで追う</label> <span class="muted">入れると、マウスを乗せた行のフォルダを、横に置いたエクスプローラーの窓で開きます（最初の 1 回は窓を新しく開きます）。</span></p>
+{% if refs %}<div class="bp-refs" aria-label="{{ group.name }} の顔">{% for f in refs %}{{ face(f, group.name ~ " の顔") }}{% endfor %}</div>{% endif %}
+<p class="bp-filter" role="group" aria-label="印で絞り込む">{% for k, word in [("all", "すべて"), ("混在", "混在"), ("顔なし入り", "顔なし入り"), ("", "印なし")] %}{% set n = group.rows | length if k == "all" else kind_n[k] %}<button type="button" class="btn btn-secondary" data-kind-filter="{{ k }}" aria-pressed="{{ 'true' if k == 'all' else 'false' }}"{% if not n %} disabled{% endif %}>{{ word }}（{{ n }}）</button> {% endfor %}<span class="muted" data-filter-note hidden>絞り込んでいる間は、予定に入れる・見送るも見えている行だけです。</span></p>
+<form class="bp-form" data-follow-area data-root="{{ group.person[0] }}" data-dir="{{ group.person[1] }}" data-name="{{ group.name }}">
+{% for t in tiers %}{% set rows = group.rows | selectattr("tier", "equalto", t) | list %}{% if rows %}
+<section class="pcard bp-tier" aria-label="{{ t }}">
+<div class="bp-tier-head"><h2>{{ t }}（{{ rows | length }} フォルダ・{{ "{:,}".format(group.count(t)[1]) }} 件）</h2>
+<span><button type="button" class="btn btn-secondary" data-all="{{ t }}">全部入れる</button> <button type="button" class="btn btn-secondary" data-none="{{ t }}">全部外す</button></span></div>
+<ul class="bp-rows">
+{% for r in rows %}{% set pl = plan.get(r.key) %}<li data-kind="{{ kinds[r.key] }}"{% if pl %} class="bp-in-plan"{% endif %}>
+<label class="bp-row">{% if pl %}<span class="bp-planned">予定済み</span>{% else %}<input type="checkbox" data-pick data-root="{{ r.key[0] }}" data-rel="{{ r.key[1] }}" data-tier="{{ r.tier }}" data-mark="{{ r.mark }}" data-n="{{ r.take | length }}"{% if r.tier != "中" and not r.close and kinds[r.key] != "混在" %} checked{% endif %}>{% endif %}
+{{ face(shown.get(r.cand.pre_face), "Pre 側の顔") }}{{ face(shown.get(r.cand.ref_face), group.name ~ " 側の顔") }}
+<span class="bp-what"><span class="path" title="{{ r.path }}">{{ where(r.path) }}</span>{% if kinds[r.key] %} <span class="bp-kind{{ ' bp-mixed' if kinds[r.key] == '混在' else '' }}">{{ kinds[r.key] }}</span>{% endif %}
+<span class="muted num">{{ r.take | length }} 件を移す{% if r.fids | length > r.take | length %}・{{ r.fids | length - r.take | length }} 件は Pre に残す（{{ stays[r.key] | join('・') }}）{% endif %}{% if r.cand.n_same %}・同じファイル {{ r.cand.n_same }}{% endif %}{% if r.cand.level %}・一致 {{ r.cand.level }}{% endif %}{% if r.second %}・2番目: {{ r.second }}{% endif %}{% if r.close and r.tier == "高" %}・2位と近い{% endif %}</span></span></label>
+{% set rest = r.fids | length - r.take | length %}{% if pl %}<span class="muted">{% if pl.person != group.person %}別の人の予定{% elif pl.whole %}全部移す{% endif %}</span><button type="button" class="btn btn-secondary" data-unplan data-root="{{ r.key[0] }}" data-rel="{{ r.key[1] }}"{% if running %} disabled{% endif %}>予定から外す</button>{% elif rest %}<label class="bp-whole"><input type="checkbox" data-whole data-n="{{ r.fids | length }}"> 全部移す（残す {{ rest }} 件も）</label>{% endif %}
+<button type="button" class="btn btn-secondary" data-open="{{ r.path }}">開く</button>
+{% if not pl %}<button type="button" class="btn btn-secondary" data-skip data-root="{{ r.key[0] }}" data-rel="{{ r.key[1] }}" data-mark="{{ r.mark }}"{% if running %} disabled{% endif %}>見送る</button>{% endif %}
+<details class="bp-files"><summary>中を見る（{{ r.fids | length }} 件）</summary>
+<ul class="bp-grid">{% for fid, word, take in words[r.key] %}<li class="{{ 'bp-take' if take else 'bp-stay' }}"><img src="/thumbs/{{ fid }}" alt="" width="120" height="120" loading="lazy"><span>{% if not take %}残す・{% endif %}{{ word }}</span></li>{% endfor %}</ul>
+</details>
+</li>{% endfor %}
+</ul>
+</section>
+{% endif %}{% endfor %}
+<p class="bp-go">{% if group.dest %}<button type="submit" class="btn btn-primary" data-go>{{ group.name }} の予定に入れる</button> <button type="button" class="btn btn-secondary" data-skip-rest{% if running %} disabled{% endif %}>チェックのないものを見送る</button>{% else %}<span class="muted">移す先が分からないので、ここからは移せません。</span>{% endif %}</p>
+</form>
+{% endif %}
+<p class="note" id="bp-result" role="status" aria-live="polite"></p>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('pre_people.js') }}"></script>{% endblock %}

@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}{{ "Pre の顔なし" if mode == "faceless" else "Pre のまとまり" }}{% endblock %}
+{% macro tile(f, i, checked, note) %}<label class="tile pre-tile" data-i="{{ i }}" data-file="{{ f.file_id }}"><img src="/thumbs/{{ f.file_id }}" alt="" loading="lazy"><input type="checkbox" data-check{% if checked %} checked{% endif %} tabindex="-1" value="{{ f.file_id }}" aria-label="{{ f.name }}"><span class="mark" aria-hidden="true">{{ "未定" if mode == "faceless" else "違う" }}</span><figcaption><span>{{ f.name }}{{ "（動画）" if f.kind == "video" else "" }}</span><span class="num">{{ note }}</span></figcaption></label>{% endmacro %}
+{% block content %}
+{% if mode == "faceless" %}
+{% if q is none %}
+<section class="lane-done">
+<h1 class="title">顔なしの確認はありません</h1>
+<p class="lede">Pre のまとまりを承認すると、そのファイルが多いフォルダの顔なしファイルをここでフォルダごとに確かめます。</p>
+</section>
+{% else %}
+<div class="pre" data-mode="faceless" data-root="{{ q.root }}" data-rel-dir="{{ q.rel_dir }}" data-anchor="{{ q.anchor }}" data-item="{{ q.key }}" data-pos="{{ pos - 1 }}">
+<div class="head">
+<div>
+<h1 class="title">このフォルダの顔なし {{ "{:,}".format(q.faceless | length) }} 件も、この人へ？</h1>
+<p class="lede"><span class="root">{{ q.root }}</span> <span class="path">{{ q.rel_dir or "（最上位）" }}</span>　顔ありファイルの {{ (q.share * 100) | round | int }}% がこの人</p>
+</div>
+<div class="pos"><b class="num">{{ "{:,}".format(pos) }} 件目 / {{ "{:,}".format(total) }}</b><span class="num">残り {{ "{:,}".format(total - pos) }}</span></div>
+</div>
+<section class="pre-known" aria-label="このフォルダのこの人のファイル">
+<h2>このフォルダのこの人のファイル</h2>
+<div class="samples">{% for f in q.faced %}<img class="sample" src="/thumbs/{{ f }}" alt="" loading="lazy">{% endfor %}</div>
+</section>
+<section class="pre-open" aria-label="顔なしのファイル">
+<h2>顔なしのファイル（シーンの似ている順。チェックしたものをこの人へ）</h2>
+<div class="tiles" data-tiles>{% for f in q.faceless %}{{ tile(f, loop.index0, f.checked, "シーン " ~ ("%.2f" | format(f.scene)) if f.scene is not none else "シーンなし") }}{% endfor %}</div>
+</section>
+</div>
+{% endif %}
+{% elif never %}
+<h1 class="title">Pre の候補はまだありません</h1>
+<p class="lede">コマンドで pmm pre を実行すると、Pre の顔をフォルダをまたいでまとめ、ここで確かめる候補を作ります。写真や動画は読み直しません。</p>
+{% elif old %}
+<section class="lane-done">
+<h1 class="title">Pre の候補の形が変わりました</h1>
+<p class="lede">まとまりをまとめて聞く形になりました。pmm pre をもう一度実行してください。これまでの判断はそのまま使います。</p>
+</section>
+{% elif c is none %}
+<section class="lane-done">
+<h1 class="title">Pre のまとまりはありません</h1>
+<p class="lede">確かめる候補は残っていません。ファイルが増えたら pmm pre（または pmm update）で候補を作り直します。</p>
+</section>
+{% else %}
+<div class="pre" data-mode="groups" data-question="{{ c.id }}" data-run="{{ c.run }}" data-item="{{ c.id }}" data-pos="{{ pos - 1 }}">
+<div class="head">
+<div>
+<h1 class="title">{% if c.approved %}この {{ "{:,}".format(c.n_files) }} 件も、すでに決めた人と同じ？{% else %}このまとまりは同じ人？{% endif %}</h1>
+<p class="lede num">{{ "{:,}".format(c.n_files) }} 件・まとまり {{ "{:,}".format(c.tiles | length) }}</p>
+</div>
+<div class="pos"><b class="num">{{ "{:,}".format(pos) }} 件目 / {{ "{:,}".format(total) }}</b><span class="num">残り {{ "{:,}".format(total - pos) }}</span></div>
+</div>
+{% if c.samples %}
+<section class="pre-known" aria-label="{{ 'すでに決めたファイル' if c.approved else '相手のまとまり' }}">
+<h2>{% if c.approved %}すでにこの人と決めたファイル {{ "{:,}".format(c.n_approved) }} 件{% else %}この人（いちばん上のまとまり）{% endif %}</h2>
+<div class="samples">{% for f in c.samples %}<img class="sample" src="/thumbs/{{ f }}" alt="" loading="lazy">{% endfor %}</div>
+</section>
+{% endif %}
+<section class="pre-open" aria-label="確かめるまとまり">
+<h2>違うまとまりだけチェックを外して Enter（1枚が1つのまとまり。似ている順）</h2>
+<div class="tiles" data-tiles>{% for t in c.tiles %}<label class="tile pre-tile" data-i="{{ loop.index0 }}" data-tile="{{ t.candidate_id }}" data-n="{{ t.n_open }}"><img src="/thumbs/{{ t.rep_file_id }}" alt="" loading="lazy"><input type="checkbox" data-check checked tabindex="-1" value="{{ t.candidate_id }}" aria-label="{{ loop.index }} 枚目のまとまり {{ t.n_open }} 件"><span class="mark" aria-hidden="true">違う</span><figcaption><span class="num">{{ "{:,}".format(t.n_open) }} 件</span><span class="num">{{ "{:,}".format(t.folders) }} フォルダ</span></figcaption></label>{% endfor %}</div>
+</section>
+</div>
+{% endif %}
+{% endblock %}
+{% block rail %}
+{% set shown = (mode == "faceless" and q is not none) or (mode != "faceless" and c is not none and not never) %}
+{% if shown %}
+<aside class="rail" aria-label="決定">
+{% if mode == "faceless" %}
+<h2>チェックしたものをこの人へ</h2>
+<p>チェックを外したものは未定のまま残ります。このフォルダのこの人については、二度と聞きません。</p>
+<button type="button" class="btn btn-primary block" data-act="decide">この人へ <kbd>Enter</kbd></button>
+<div class="commands">
+<button type="button" data-act="none"><kbd>X</kbd><span>どれも違う<small>何も付けず、確認だけ済ませる</small></span></button>
+{% else %}
+<h2>同じ人なら Enter</h2>
+<p>チェックしたまとまりのファイルを同じ人に、外したまとまりのファイルを「違う」にします。違うにしたまとまりは、この人とは二度と聞きません。</p>
+<button type="button" class="btn btn-primary block" data-act="decide">同じ人 <kbd>Enter</kbd></button>
+<div class="commands">
+<button type="button" data-act="none"><kbd>X</kbd><span>このまとまりは同じ人ではない<small>全部「違う」</small></span></button>
+{% endif %}
+<button type="button" data-act="later"><kbd>N</kbd><span>あとで決める<small>決めずに次へ</small></span></button>
+<button type="button" data-act="undo"><kbd>Z</kbd><span>直前の判断を取り消す</span></button>
+</div>
+<p class="note bottom"><kbd>←</kbd><kbd>→</kbd> 1枚ずつ　<kbd>Space</kbd> チェックを外す・付ける<br>ここで決めても、ファイルは動きません。</p>
+</aside>
+{% endif %}
+{% endblock %}
+{% block app_class %}{% if not ((mode == "faceless" and q is not none) or (mode != "faceless" and c is not none and not never)) %} no-rail{% endif %}{% endblock %}
+{% block scripts %}<script src="{{ asset('tiles.js') }}"></script><script src="{{ asset('pre.js') }}"></script>{% endblock %}

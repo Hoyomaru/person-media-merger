@@ -1,0 +1,88 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "person-media-merger"
+version = "0.2.0"
+description = "Person media merger: consolidate person-media folders (local, non-commercial use)"
+requires-python = ">=3.14,<3.15"
+# Installed with `uv sync` (scripts/setup_env.ps1), pinned in uv.lock. Add one with `uv add <name>` (`--dev` for tests/lint).
+dependencies = [
+    "onnxruntime-gpu>=1.27",
+    "nvidia-cuda-runtime",
+    "nvidia-cublas",
+    "nvidia-cudnn-cu13",
+    "nvidia-cufft",
+    "insightface==2.1",
+    "av",
+    "opencv-python-headless",
+    "numpy",
+    "pillow",
+    "tokenizers",
+    "pillow-heif",
+    "imagehash",
+    "faiss-cpu",
+    "fastapi",
+    "uvicorn",
+    "jinja2",
+    "websockets",
+    "rich",  # menu screen (src/pmm/menu only)
+    "pywin32",  # the lookup window reads Explorer windows (src/pmm/lookup/explorer.py only)
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "httpx2",  # fastapi.testclient.TestClient (starlette prefers httpx2 over httpx)
+    "ruff",  # lint (scripts/check.ps1; settings below)
+]
+
+[project.scripts]
+pmm = "pmm.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pmm = ["schema.sql", "tags/*.toml", "web/templates/*.html", "web/static/*"]
+
+[tool.uv]
+# insightface depends on the CPU onnxruntime and the GUI opencv-python; they would replace onnxruntime-gpu / the
+# headless OpenCV (same import names). Never install them (tests/test_uv_lock.py checks the lock).
+exclude-dependencies = ["onnxruntime", "opencv-python"]
+# older uv versions ignore exclude-dependencies (with only a warning); stop them instead
+required-version = ">=0.13.12"
+
+# Lint: ruff is in the lock; scripts\check.ps1 runs it with the tests (and the pre-push hook runs that). Smallest rule set first.
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+# F/E9/B: errors and likely bugs. BLE001/S110: a blind except or a swallowed one must say why (noqa with a reason).
+# UP: today's Python. RET/ASYNC/PLW2901: small slips. RUF100: a noqa that guards nothing. (PERF only asked for
+# comprehensions in place of readable loops: left out.)
+select = ["F", "E9", "B", "BLE001", "S110", "UP", "RET", "ASYNC", "PLW2901", "RUF100"]
+# B905: every zip() says whether its inputs must be the same length (2026-12-04: checked one by one)
+
+[tool.ruff.lint.per-file-ignores]
+# pytest fixtures are imported from the fixture modules and then taken as arguments: that is not a redefinition
+"tests/**" = ["F811"]
+# check() is defined in the page loop and called in the same iteration
+"scripts/ui_check.py" = ["B023"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# a misspelt marker is an error, not a test that silently runs (or a -m that silently selects nothing)
+addopts = ["--strict-markers"]
+# a test stuck for 10 minutes prints every thread's stack (the pre-push check would otherwise just hang)
+faulthandler_timeout = 600
+pythonpath = ["."]
+filterwarnings = [
+    "ignore:`estimate` is deprecated:FutureWarning:insightface",
+]
+markers = [
+    "gpu: needs a CUDA GPU and the ONNX models (PMM_MODELS_DIR)",
+    "twodrives: needs both C: and D: drives",
+]

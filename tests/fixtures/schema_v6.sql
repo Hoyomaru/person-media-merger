@@ -1,0 +1,222 @@
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS files (
+    id INTEGER PRIMARY KEY,
+    root TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('image','video','sidecar','other')),
+    parent_id INTEGER NULL REFERENCES files(id),
+    size INTEGER,
+    mtime_ns INTEGER,
+    fp TEXT NULL,
+    full_hash TEXT NULL,
+    width INTEGER,
+    height INTEGER,
+    duration REAL,
+    codec TEXT,
+    keyframe_interval_s REAL,
+    frame_interval_s REAL,
+    analysis_state TEXT NOT NULL DEFAULT 'pending' CHECK (analysis_state IN ('pending','done','error')),
+    analysis_error TEXT,
+    model_failures INTEGER NOT NULL DEFAULT 0,
+    detail_q TEXT NULL,
+    detail_fp TEXT NULL,
+    audio_bps INTEGER NULL,
+    present INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (root, rel_path)
+);
+CREATE INDEX IF NOT EXISTS idx_files_fp ON files(fp);
+CREATE INDEX IF NOT EXISTS idx_files_full_hash ON files(full_hash);
+CREATE INDEX IF NOT EXISTS idx_files_parent ON files(parent_id);
+CREATE INDEX IF NOT EXISTS idx_files_state ON files(analysis_state);
+
+CREATE TABLE IF NOT EXISTS frames (
+    id INTEGER PRIMARY KEY,
+    file_id INTEGER NOT NULL REFERENCES files(id),
+    idx INTEGER NOT NULL,
+    pts REAL NULL,
+    phash INTEGER,
+    dino_shard INTEGER,
+    dino_row INTEGER,
+    UNIQUE (file_id, idx)
+);
+CREATE INDEX IF NOT EXISTS idx_frames_file ON frames(file_id);
+
+CREATE TABLE IF NOT EXISTS faces (
+    id INTEGER PRIMARY KEY,
+    file_id INTEGER NOT NULL REFERENCES files(id),
+    frame_id INTEGER NOT NULL REFERENCES frames(id),
+    x1 REAL, y1 REAL, x2 REAL, y2 REAL,
+    det_score REAL,
+    face_px REAL,
+    blur REAL,
+    yaw REAL, pitch REAL, roll REAL,
+    emb_shard INTEGER,
+    emb_row INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_faces_file ON faces(file_id);
+CREATE INDEX IF NOT EXISTS idx_faces_frame ON faces(frame_id);
+
+CREATE TABLE IF NOT EXISTS feature_shards (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('dino','face')),
+    path TEXT NOT NULL,
+    dim INTEGER,
+    committed_rows INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS dup_groups (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('exact','visual','video','partial','framegrab')),
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','decided','dismissed'))
+);
+
+CREATE TABLE IF NOT EXISTS dup_members (
+    group_id INTEGER NOT NULL REFERENCES dup_groups(id),
+    file_id INTEGER NOT NULL REFERENCES files(id),
+    role TEXT CHECK (role IN ('keep','retreat','undecided')),
+    detail TEXT,
+    PRIMARY KEY (group_id, file_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dup_members_file ON dup_members(file_id);
+
+CREATE TABLE IF NOT EXISTS framegrab_matches (
+    id INTEGER PRIMARY KEY,
+    image_id INTEGER NOT NULL REFERENCES files(id),
+    video_id INTEGER NOT NULL REFERENCES files(id),
+    pts REAL,
+    coarse_sim REAL,
+    ncc REAL,
+    inliers INTEGER,
+    scale REAL,
+    not_grab INTEGER,
+    frame_thumb TEXT,
+    group_id INTEGER NULL REFERENCES dup_groups(id)
+);
+CREATE INDEX IF NOT EXISTS idx_fgm_image ON framegrab_matches(image_id);
+CREATE INDEX IF NOT EXISTS idx_fgm_video ON framegrab_matches(video_id);
+
+CREATE TABLE IF NOT EXISTS framegrab_checked (
+    image_id INTEGER PRIMARY KEY REFERENCES files(id),
+    fp TEXT,
+    checked_at TEXT,
+    matched INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS video_pair_checks (
+    a_id INTEGER NOT NULL REFERENCES files(id),
+    b_id INTEGER NOT NULL REFERENCES files(id),
+    a_fp TEXT,
+    b_fp TEXT,
+    matched INTEGER NOT NULL,
+    cand_offset_s REAL,
+    max_dist INTEGER,
+    offset_s REAL,
+    checked INTEGER,
+    passed INTEGER,
+    checked_at TEXT,
+    PRIMARY KEY (a_id, b_id)
+);
+
+CREATE TABLE IF NOT EXISTS batches (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('dup_retreat','framegrab_retreat')),
+    created_at TEXT,
+    state TEXT NOT NULL CHECK (state IN ('planned','running','done','undone','partially_undone')),
+    snapshot_name TEXT,
+    db_backup TEXT,
+    runner TEXT NULL,
+    runner_since TEXT NULL
+);
+
+CREATE TABLE IF NOT EXISTS move_ops (
+    id INTEGER PRIMARY KEY,
+    batch_id INTEGER NOT NULL REFERENCES batches(id),
+    seq INTEGER NOT NULL,
+    file_id INTEGER NOT NULL REFERENCES files(id),
+    src TEXT,
+    dst TEXT,
+    fp TEXT,
+    state TEXT NOT NULL CHECK (state IN ('planned','running','done','skipped','ambiguous','undone','undo_skipped')),
+    reason TEXT,
+    undo_dst TEXT,
+    updated_at TEXT,
+    keep_file_id INTEGER NULL REFERENCES files(id)
+);
+CREATE INDEX IF NOT EXISTS idx_move_ops_batch ON move_ops(batch_id, seq);
+
+CREATE TABLE IF NOT EXISTS created_dirs (
+    id INTEGER PRIMARY KEY,
+    batch_id INTEGER NOT NULL REFERENCES batches(id),
+    path TEXT,
+    depth INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS people_runs (
+    id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    settings_json TEXT NOT NULL,
+    stats_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS people_folders (
+    id INTEGER PRIMARY KEY,
+    root TEXT NOT NULL,
+    rel_dir TEXT NOT NULL,
+    n_files INTEGER,
+    n_faced INTEGER,
+    n_faceless INTEGER,
+    est_kind TEXT NOT NULL CHECK (est_kind IN ('single','multi','mixed','few','none')),
+    UNIQUE (root, rel_dir)
+);
+
+CREATE TABLE IF NOT EXISTS people_reps (
+    folder_id INTEGER NOT NULL REFERENCES people_folders(id),
+    face_id INTEGER NOT NULL,  -- no REFERENCES: 1a deletes a file's faces when analysing it again
+    PRIMARY KEY (folder_id, face_id)
+);
+
+CREATE TABLE IF NOT EXISTS people_members (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id),
+    folder_id INTEGER NOT NULL REFERENCES people_folders(id),
+    has_face INTEGER NOT NULL,
+    in_majority INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_people_members_folder ON people_members(folder_id);
+
+CREATE TABLE IF NOT EXISTS people_proposals (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES people_runs(id),
+    lane TEXT NOT NULL CHECK (lane IN ('pairs','files','mix','kinds')),
+    sub TEXT NOT NULL CHECK (sub IN ('normal','attention')),
+    a_folder_id INTEGER NOT NULL REFERENCES people_folders(id),
+    b_folder_id INTEGER NULL REFERENCES people_folders(id),
+    file_id INTEGER NULL REFERENCES files(id),
+    score REAL,
+    n_matched INTEGER,
+    n_reps INTEGER,
+    person_level INTEGER NOT NULL DEFAULT 0,
+    matches TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_people_proposals_lane ON people_proposals(lane, sub, id);
+
+CREATE TABLE IF NOT EXISTS people_decisions (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('pair','file','mix','kind')),
+    a_root TEXT NOT NULL,
+    a_dir TEXT NOT NULL,
+    b_root TEXT NOT NULL DEFAULT '',
+    b_dir TEXT NOT NULL DEFAULT '',
+    file_id INTEGER NOT NULL DEFAULT 0,
+    file_fp TEXT,
+    verdict TEXT NOT NULL,
+    score REAL,
+    person_level INTEGER NOT NULL DEFAULT 0,
+    decided_at TEXT NOT NULL,
+    UNIQUE (kind, a_root, a_dir, b_root, b_dir, file_id)
+);
+
+INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '6');

@@ -1,0 +1,21 @@
+# Browser tests of the review app (tools/ui/tests), run against the demo (scripts/ui_demo.py: made-up data only).
+# Playwright stays out of the app's own environment: this folder is its own uv project with its own lock and .venv.
+#   pwsh -File scripts\ui_test.ps1        (makes tools\ui\.venv from uv.lock, then runs the tests)
+[project]
+name = "pmm-ui-tests"
+version = "0"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "pytest",
+    "pytest-playwright",
+]
+
+[tool.uv]
+package = false  # tests only, nothing to install
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "-p", "no:cacheprovider"]
+faulthandler_timeout = 300
+# pytest-base-url (pulled in by pytest-playwright) defines a fixture the old way; not ours to fix
+filterwarnings = ["ignore::pytest.PytestRemovedIn10Warning"]

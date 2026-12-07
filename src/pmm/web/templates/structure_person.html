@@ -1,0 +1,37 @@
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}{{ name }}{% endblock %}
+{% block app_class %} no-rail{% endblock %}
+{% block content %}
+<div class="people-list-head"><div>
+<h1 class="title">{{ name }}</h1>
+<p class="lede">分類: {{ category }}</p>
+</div><div class="pos"><a class="btn btn-secondary" href="/structure{% if p.category_id %}?cat={{ p.category_id }}{% endif %}">割り当てへもどる</a></div></div>
+<section class="pcard">
+<form id="memo-form" data-person="{{ p.id }}" class="new-cat"><label for="memo">メモ（フォルダ名の「P{{ "%05d" | format(p.number) }}_」のあと）</label><input id="memo" name="memo" value="{{ p.memo }}" autocomplete="off"><button type="submit" class="btn btn-secondary">変える</button></form>
+{% if suffixes %}<p class="muted">候補: {% for s in suffixes %}<button type="button" class="link" data-suffix="{{ s }}">{{ s }}</button>{% if not loop.last %}、{% endif %}{% endfor %}</p>{% endif %}
+<p class="counts num">多数派 {{ counts.get("majority", 0) }}・顔なし {{ counts.get("faceless", 0) }}・フォルダのまま {{ counts.get("folder", 0) }}・1件ずつで加わった {{ counts.get("file", 0) }}・主な人物 {{ counts.get("main", 0) }}{% if counts.get("single") %}・1件だけの人物として {{ counts.get("single") }}{% endif %}</p>{% if p.single %}<p class="muted">1件だけの人物です。ジャンル別の「未分類」に置いています。2件目が加わると、分類を決めて人物のフォルダへ移せます。</p>{% endif %}
+{% if row %}<div class="faces">{% for f in row.faces %}<img class="face" src="/people/face/{{ f }}" alt="">{% endfor %}</div>
+<ul class="folders">{% for w in row.where %}<li class="path muted">{{ w }}</li>{% endfor %}</ul>{% endif %}
+{% if samples %}<div class="samples">{% for f in samples %}<img class="sample" src="/thumbs/{{ f }}" alt="" loading="lazy">{% endfor %}</div>{% endif %}
+{% if not tags.single %}
+<section class="ptags" aria-labelledby="tags-h" data-person="{{ p.id }}">
+<h2 id="tags-h">タグ</h2>
+{% if not tags.run %}<p class="note">タグをまだ計算していません。<code>pmm tags</code> を実行してください。</p>
+{% else %}
+<div class="tagrow"><span class="lbl">見た目</span>{% for t in tags.look %}<span class="tag" data-tag="{{ t.id }}">{{ t.name }} <small class="num faint">{{ t.pct }}%</small><button type="button" class="tag-x" data-hide="{{ t.id }}" aria-label="「{{ t.name }}」を消す">{{ icon("x", 12) }}</button></span>{% else %}<span class="muted">なし</span>{% endfor %}</div>
+<div class="tagrow"><span class="lbl">場面</span>{% for t in tags.scene %}<span class="tag scene" data-tag="{{ t.id }}">{{ t.name }} <span class="num">{{ t.label }}</span><button type="button" class="tag-x" data-hide="{{ t.id }}" aria-label="「{{ t.name }}」を消す">{{ icon("x", 12) }}</button></span>{% else %}<span class="muted">なし</span>{% endfor %}</div>
+{% if tags.hidden %}<div class="tagrow"><span class="lbl">消したタグ</span>{% for t in tags.hidden %}<button type="button" class="tag-hidden" data-unhide="{{ t.id }}" title="押すと戻します（次の pmm tags で付きます）">{{ t.name }}</button>{% endfor %}</div>{% endif %}
+<div class="namebox">
+<h3>名前のタグ</h3>
+<p>{% for t in tags.name_tags %}<span class="tag">{{ t.name }}<button type="button" class="tag-x" data-drop="{{ t.id }}" aria-label="「{{ t.name }}」を名前のタグから外す">外す</button></span>{% else %}<span class="muted">なし</span>{% endfor %}</p>
+<p class="path">{{ name }}</p>
+{% if tags.differs %}<p class="warn">今のタグとちがいます。今のタグに合わせると、フォルダ名の見本は <span class="path">{{ tags.live_name }}</span> になります。</p>{% endif %}
+<p><button type="button" class="btn btn-secondary" id="align-name"{% if not tags.differs %} disabled{% endif %}>今のタグに合わせる</button></p>
+</div>
+{% endif %}
+</section>
+{% endif %}
+<p class="note">移動したあとでメモを変えると、次の「人物の移動」でフォルダの名前を付け替えます（記録が残り、元に戻せます）。</p>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('structure.js') }}"></script>{% endblock %}

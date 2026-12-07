@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}移したあとの残り{% endblock %}
+{% block app_class %} no-rail{% endblock %}
+{% macro where(path) %}{% set x = path | place %}{{ x.root }}{% if x.folder %} / {{ x.folder }}{% endif %}{% if x.name %} / {{ x.name }}{% endif %}{% endmacro %}
+{% block content %}
+<div class="bp lo" data-token="{{ token }}">
+{% if due %}<div class="problem" role="alert">{{ icon("triangle-alert") }}<div><b>{{ due }}</b><p>この画面は人物さがしの結果から作っています。</p></div></div>{% endif %}
+<p><a href="/pre/by-person">← 人物ごとにまとめて移す</a></p>
+{% if view == "skipped" %}
+<h1 class="title">見送った残り（{{ rows | length }}）</h1>
+<p class="lede">「移したあとの残り」で見送ったフォルダです。見送ったあとにファイルが増えた・減ったフォルダは、もう一度見られるように残りの画面にまた出ます（ここには出ません）。「戻す」で残りの画面に戻します。</p>
+{% if rows %}<ul class="bp-rows">
+{% for r in rows %}<li>
+<span class="bp-what"><span class="path" title="{{ r.path }}">{{ where(r.path) }}</span>
+<span class="muted num">残り {{ r.files | length }} 件・移った先 {{ r.dests | map(attribute="name") | join("、") }}</span></span>
+<button type="button" class="btn btn-secondary" data-open="{{ r.path }}">開く</button>
+<button type="button" class="btn btn-secondary" data-unskip data-root="{{ r.key[0] }}" data-rel="{{ r.key[1] }}">戻す</button>
+</li>{% endfor %}
+</ul>{% else %}<p class="muted">見送った残りはありません。</p>{% endif %}
+{% else %}
+<h1 class="title">移したあとの残り</h1>
+<p class="lede">人物別へ移したあと、元の Pre のフォルダに残った顔なし・未解析・似た人なしのファイルです。同じフォルダのほかのファイルが移った先へ、まとめて移せます。顔なし・未解析は初めからチェックを入れ、似た人なし（顔はあるが誰にも似ていない）は外しています。サムネイルを見て、違うものを外してください。移したものは移動の履歴から取り消せます。</p>
+<p class="lede num">{{ "{:,}".format(total[0]) }} フォルダ・{{ "{:,}".format(total[1]) }} 件{% if n_skipped %} <a href="/pre/leftovers/skipped">見送ったフォルダ（{{ "{:,}".format(n_skipped) }}）</a>{% endif %}</p>
+<p class="note" id="lo-progress" role="status" aria-live="polite" data-running="{{ '1' if running else '' }}"></p>
+{% if rows %}
+<form class="lo-form">
+{% for r in rows %}{% set i = loop.index %}
+<fieldset class="lo-row pcard" data-root="{{ r.key[0] }}" data-rel="{{ r.key[1] }}" data-mark="{{ r.mark }}">
+<legend class="lo-head"><label><input type="checkbox" data-folder{% if r.checked %} checked{% endif %}{% if running %} disabled{% endif %}> <span class="path" title="{{ r.path }}">{{ where(r.path) }}</span></label></legend>
+<div class="lo-dests" role="radiogroup" aria-label="{{ where(r.path) }} の移す先">
+{% for d in r.dests %}<label><input type="radio" name="dest-{{ i }}" value="{{ d.path }}" data-dest{% if loop.first %} checked{% endif %}{% if running %} disabled{% endif %}> {{ icon("chevron-right") }}<b>{{ d.name }}</b> <span class="muted num" title="{{ d.path }}">このフォルダから {{ d.n }} 件が移った先・{{ d.last | when }}</span></label>
+{% endfor %}</div>
+{% if r.others %}<p class="muted">Pre に残すもの: {{ r.others | join("・") }}（人物ごとの画面か、人物さがしの窓で）</p>{% endif %}
+<ul class="bp-grid lo-files">
+{% for f in r.files %}<li class="{{ 'bp-take' if f.pick else 'bp-stay' }}"><label>{% if f.word == "未解析" %}<span class="lo-nothumb" role="img" aria-label="サムネイルなし（未解析）"></span>{% else %}<img src="/thumbs/{{ f.fid }}" alt="" width="120" height="120" loading="lazy">{% endif %}<span><input type="checkbox" data-file value="{{ f.fid }}"{% if f.pick %} checked{% endif %}{% if running %} disabled{% endif %}> {{ f.word }}</span></label></li>
+{% endfor %}</ul>
+<p class="lo-actions"><button type="button" class="btn btn-secondary" data-open="{{ r.path }}">開く</button>
+<button type="button" class="btn btn-secondary" data-skip{% if running %} disabled{% endif %}>見送る</button></p>
+</fieldset>
+{% endfor %}
+<p class="bp-go lo-go"><button type="submit" class="btn btn-primary" data-go{% if running %} disabled{% endif %}>チェックしたものを移す</button></p>
+</form>
+{% elif not running %}<p class="muted">移したあとの残りはありません。人物ごとの画面や人物さがしの窓で移すと、元のフォルダに残った顔なしのファイルがここに出ます。</p>{% endif %}
+{% endif %}
+<p class="note" id="bp-result" role="status" aria-live="polite"></p>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('pre_leftovers.js') }}"></script>{% endblock %}

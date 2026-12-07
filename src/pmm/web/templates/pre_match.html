@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Pre の照合{% endblock %}
+{% block content %}
+{% if never %}
+<h1 class="title">Pre の照合はまだありません</h1>
+<p class="lede">コマンドで pmm pre を実行すると、Pre のまとまりごとに似ている人物を探し、ここで確かめる候補を作ります。写真や動画は読み直しません。</p>
+{% elif m is none %}
+<section class="lane-done">
+<h1 class="title">人物を待つ Pre の人物はありません</h1>
+<p class="lede">「Pre のまとまり」で同じ人と決めたものが増えたら、pmm pre（または pmm update）で照合の候補を作り直します。</p>
+</section>
+{% else %}
+<div class="pre pre-match" data-head="{{ m.head }}" data-run="{{ m.run }}" data-k="{{ m.k }}" data-pos="{{ pos - 1 }}"{% if m.c %} data-person="{{ m.c.key }}" data-person-root="{{ m.c.root }}" data-person-dir="{{ m.c.dir }}"{% endif %}>
+<div class="head">
+<div>
+{% if m.c %}
+<h1 class="title">同じ人？</h1>
+<p class="lede num">{% if m.c.score is not none %}一致度 {{ "%.2f" | format(m.c.score) }}（一致した顔 {{ m.c.n_matched }} / {{ m.c.n_reps }}）{% else %}顔で比べられません{% endif %}　候補 {{ m.k + 1 }} / {{ m.n_options }}</p>
+{% else %}
+<h1 class="title">新しい人物にしますか？</h1>
+<p class="lede">{% if m.n_options %}候補の人物はここまでです。{% else %}似ている人物は見つかりませんでした。{% endif %}どの人物とも違うなら M で新しい人物にします。</p>
+{% endif %}
+</div>
+<div class="pos"><nav class="seg view-switch" aria-label="表示の形式"><a href="/pre/match" aria-current="page">1件ずつ</a><a href="/pre/match/bulk">まとめて</a></nav><b class="num">{{ "{:,}".format(pos) }} 件目 / {{ "{:,}".format(total) }}</b><span class="num">残り {{ "{:,}".format(total - pos) }}</span></div>
+</div>
+<div class="pgrid{% if not m.c %} one{% endif %}">
+<section class="pcard" aria-label="Pre の人物">
+<h2 class="where">Pre の人物</h2>
+<p class="counts num">{{ "{:,}".format(m.n) }} 件{% if m.n > m.members | length %}（見本 {{ m.members | length }} 件）{% endif %}</p>
+<div class="samples">{% for f in m.members %}<img class="sample" src="/thumbs/{{ f }}" alt="" loading="lazy">{% endfor %}</div>
+</section>
+{% if m.c %}
+<div class="vs" aria-hidden="true">⇔</div>
+{% set c = m.c.card %}
+<section class="pcard" aria-label="候補の人物">
+<h2 class="where">{% if c.new %}<span class="path">{{ c.dir }}</span>{% else %}<span class="root">{{ c.root }}</span><span class="path">{{ c.dir }}</span>{% endif %}</h2>
+{% if m.c.via_dup %}<p class="person-note">重複で この人につながっています</p>{% endif %}
+{% if m.c.via_scene %}<p class="person-note">シーンが似ている</p>{% endif %}
+{% if c.folders | length > 1 %}<ul class="folders">{% for f in c.folders %}<li{% if f.this %} class="this"{% endif %}><span class="root">{{ f.root }}</span><span class="path muted">{{ f.dir }}</span></li>{% endfor %}</ul>{% endif %}
+<p class="counts num">{% if c.new %}{{ "{:,}".format(c.files) }} 件{% else %}写真 {{ "{:,}".format(c.photos) }}・動画 {{ "{:,}".format(c.videos) }}{% endif %}</p>
+<div class="faces" aria-label="代表の顔">{% for f in c.faces %}<img class="face" src="/people/face/{{ f }}" alt="" loading="lazy">{% else %}<span class="faint">顔の見本はありません</span>{% endfor %}</div>
+{% if c.samples %}<div class="samples">{% for f in c.samples %}<img class="sample" src="/thumbs/{{ f }}" alt="" loading="lazy">{% endfor %}</div>{% endif %}
+</section>
+{% endif %}
+</div>
+</div>
+{% endif %}
+{% endblock %}
+{% block rail %}
+{% if m is not none and not never %}
+<aside class="rail" aria-label="決定">
+{% if m.c %}
+<h2>同じ人なら Enter</h2>
+<p>この Pre の人物のファイルを、右の人物へ付けます。違うなら X で次の候補の人物を出します。</p>
+<button type="button" class="btn btn-primary block" data-act="same">同じ人 <kbd>Enter</kbd></button>
+<div class="commands">
+<button type="button" data-act="different"><kbd>X</kbd><span>違う<small>この人物とは二度と聞きません</small></span></button>
+<button type="button" data-act="next"><kbd>N</kbd><span>次の候補の人物を見る<small>何も記録しません</small></span></button>
+<button type="button" data-act="new"><kbd>M</kbd><span>新しい人物</span></button>
+{% else %}
+<h2>新しい人物なら M</h2>
+<p>この Pre の人物から新しい人物を作ります。ほかの Pre の人物の候補にも出ます。</p>
+<button type="button" class="btn btn-primary block" data-act="new">新しい人物 <kbd>M</kbd></button>
+<div class="commands">
+{% if m.n_options %}<button type="button" data-act="first"><kbd>N</kbd><span>候補の人物をもう一度見る</span></button>{% endif %}
+{% endif %}
+<button type="button" data-act="later"><kbd>→</kbd><span>あとで決める<small>決めずに次へ</small></span></button>
+<button type="button" data-act="undo"><kbd>Z</kbd><span>直前の判断を取り消す</span></button>
+</div>
+<p class="note bottom">ここで決めても、ファイルは動きません。</p>
+</aside>
+{% endif %}
+{% endblock %}
+{% block app_class %}{% if m is none or never %} no-rail{% endif %}{% endblock %}
+{% block scripts %}<script src="{{ asset('pre_match.js') }}"></script>{% endblock %}

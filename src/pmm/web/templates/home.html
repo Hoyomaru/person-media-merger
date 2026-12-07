@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}ホーム{% endblock %}
+{% block app_class %} no-rail{% endblock %}
+{% block content %}
+<div class="home">
+{# spec 2026-11-23-next-step 5.3: the one next step, then the five stages of the lumps work. Counts only, never a name. #}
+<section class="next-step" aria-label="次にやること">
+<h1 class="title">次にやること</h1>
+<p class="lede">{{ step.why }}</p>
+{% if step.kind == "screen" %}
+<div class="resume"><a class="btn btn-primary" id="next" href="{{ step.target }}">{{ screen or "開く" }}へ <kbd>Enter</kbd></a></div>
+{% elif step.kind == "menu" %}
+<p class="menu-step">「{{ item.label }}」が要ります。メニュー（menu.cmd）で <b class="num">{{ item.key }}</b> を選んでください<small>コマンドで打つときは pmm {{ step.target }} --config config.toml</small></p>
+{% endif %}
+</section>
+<h2>進み具合</h2>
+<ol class="progress">
+{% for r in rows %}<li class="stage{% if r.state == 'いまここ' %} now{% elif r.state == '済み' %} done{% endif %}"><a href="{{ r.url }}"><b>{{ r.stage }}</b><span class="state">{{ r.state }}</span><span class="detail num">{{ r.detail }}</span></a></li>
+{% endfor %}</ol>
+{% if acc %}<p class="acc-line{% if acc.warn %} acc-warn{% endif %}">人物さがしの当たり方 <b class="num">{{ "%.1f" | format(acc.rate) }}%</b>{% if acc.change_text %}（前回から {{ acc.change_text }}）{% endif %}・人物 <span class="num">{{ "{:,}".format(acc.n_people) }}</span>{% if acc.warn %}　下がりました。フォルダに別の人が混ざっていないか確かめてください{% endif %}　<a href="/lookup/accuracy">組の一覧</a></p>{% endif %}
+<h2>移動</h2>
+<table class="ledger">
+{% if unmoved.groups %}<tr><td class="when">まだ移動していない</td><td class="what"><b>{{ "{:,}".format(unmoved.groups) }} グループ。退避するのは {{ "{:,}".format(unmoved.files) }} ファイル（{{ unmoved.bytes | human_size }}）</b><span>事前確認とスナップショットのあとで移動します</span></td><td class="act"><a class="btn btn-secondary" href="/moves/preview?kind=dup_retreat">事前確認へ</a></td></tr>{% endif %}
+{% for b in ledger %}
+<tr data-ledger="{{ b.state }}"><td class="when">{{ b.created_at | when }}</td><td class="what"><b>{{ "{:,}".format(b.files) }} ファイル（{{ b.kind | batch_kind }}）</b><span>{{ b.state | batch_state }}{% if b.state == "running" %}。続きから移動できます{% endif %}</span></td><td class="act">{% if b.state in ("done", "partially_undone") %}<a class="btn btn-secondary" href="/moves/{{ b.id }}">元に戻す</a>{% elif b.state in ("planned", "running") %}<a class="btn btn-secondary" href="/moves/{{ b.id }}">続ける</a>{% endif %}</td></tr>
+{% else %}
+{% if not unmoved.groups %}<tr><td class="when"></td><td class="what"><span>まだ移動していません。</span></td><td></td></tr>{% endif %}
+{% endfor %}
+</table>
+<p class="later">移動で空になったフォルダは <a href="/moves/empty-folders">空になったフォルダ</a> で片付けられます。</p>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('home.js') }}"></script>{% endblock %}

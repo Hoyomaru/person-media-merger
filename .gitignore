@@ -1,0 +1,17 @@
+.venv/
+config.toml
+*.sqlite
+__pycache__/
+.pytest_cache/
+*.egg-info/
+config-*.toml
+.impeccable/mocks/
+.impeccable/review/
+.impeccable/questions/
+.claude/launch.json
+.pmm-menu.json
+.pmm-nightly.json
+.superpowers/
+.impeccable/config.json
+# old working copies of Claude Code sessions
+.claude/worktrees/

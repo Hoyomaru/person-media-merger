@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}検索{% endblock %}
+{% block app_class %} no-rail{% endblock %}
+{% block content %}
+<div class="people-list-head"><div>
+<h1 class="title">検索</h1>
+<p class="lede">手元の画像か動画から、同じ人がもういるかを調べます。渡したファイルは調べ終わるとすぐ消し、どこにも残しません。NAS は読みません（比べるのは保存済みの顔の特徴だけ）。</p>
+</div><div class="pos"><span class="model-state" id="model-state" role="status" data-model="{{ status.model }}">{{ {"none": "モデル: 最初の検索で読み込みます", "loading": "モデル: 準備中", "gpu": "モデル: GPU で準備済み", "cpu": "モデル: CPU で動いています（遅め）"}[status.model] }}</span></div></div>
+{% if status.error %}<div class="problem" id="model-error" role="alert"><div><b>{{ status.error }}</b></div></div>{% endif %}
+<label class="drop" id="drop" for="pick" data-limit="{{ limit_bytes }}" data-limit-text="{{ limit }}">
+<input type="file" id="pick" class="visually-hidden" accept="image/*,video/*">
+<b>画像か動画をここへドロップ</b><span class="muted">またはクリックして選ぶ（1つ、{{ limit }} まで）</span>
+</label>
+<p class="search-busy" id="busy" role="status" hidden></p>
+<section id="results" class="search-results" hidden aria-live="polite">
+<div class="same" id="same" hidden></div>
+<div id="faces-wrap" hidden><h2>見つかった顔</h2><div class="seg face-pick" id="face-pick" role="group" aria-label="どの顔で探すか"></div></div>
+<h2 id="cands-title">候補（一致度の順）</h2>
+<p class="lede" id="none-msg" hidden></p>
+<ul class="cands" id="cands"></ul>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('search.js') }}"></script>{% endblock %}

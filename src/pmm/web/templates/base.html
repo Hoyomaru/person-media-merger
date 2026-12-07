@@ -1,0 +1,64 @@
+{% from "_icons.html" import icon %}<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="pmm-token" content="{{ token }}">
+<title>{% block title %}写真の整理{% endblock %} — pmm</title>
+<link rel="stylesheet" href="{{ asset('pmm.css') }}">
+</head>
+<body>
+{% set section = section | default("") %}
+{% set lane = lane | default(None) %}
+{# no counts yet = blanks that nav.js fills from /nav/counts; a blank is never shown as 0 (0 means nothing is left) #}
+{% set nav = nav | default({"pending": True, "open": {}, "open_total": None, "unmoved": None, "lanes": {}, "people": None}) %}
+{% set pending = nav.pending | default(False) %}
+<div class="app{% block app_class %}{% endblock %}">
+{% set scene_n = nav.scene | default(none) %}
+<nav class="sidebar" aria-label="画面"{% if pending or (scene_n is none and nav is defined) %} data-nav-pending{% endif %}>
+<div class="brand"><b>写真の整理</b></div>
+<a class="nav" href="/"{% if section == "home" %} aria-current="page"{% endif %}>{{ icon("house") }}ホーム</a>
+<a class="nav" href="/dups?lane=normal">{{ icon("copy") }}確認<span class="count" data-nav="lanes-total">{% if not pending %}{{ "{:,}".format(nav.lanes.values() | sum) }}{% endif %}</span></a>
+{% for key, label in [("sure", "確実"), ("normal", "普通"), ("attention", "要注意")] %}
+<a class="nav sub" href="/dups?lane={{ key }}"{% if lane == key %} aria-current="page"{% endif %}>{{ label }}<span class="count" data-lane-count="{{ key }}">{% if not pending %}{{ nav.lanes[key] }}{% endif %}</span></a>
+{% endfor %}
+<a class="nav" href="/moves/preview?kind=dup_retreat"{% if section == "moves" and view | default("") != "history" %} aria-current="page"{% endif %}>{{ icon("folder-output") }}移動{% if pending %}<span class="count" data-nav="unmoved" hidden></span>{% elif nav.unmoved %}<span class="count" data-nav="unmoved">{{ "{:,}".format(nav.unmoved) }}</span>{% endif %}</a>
+<a class="nav" href="/moves"{% if section == "moves" and view | default("") == "history" %} aria-current="page"{% endif %}>{{ icon("history") }}履歴</a>
+{% set people_lane = people_lane | default(None) %}
+<a class="nav" href="/people?lane=pairs">{{ icon("users") }}人物{% if nav.people %}<span class="count" data-nav="people-total">{{ "{:,}".format(nav.people.values() | sum) }}</span>{% elif pending %}<span class="count" data-nav="people-total" hidden></span>{% endif %}</a>
+{% for key, label in [("pairs", "フォルダの組"), ("files", "1件ずつのファイル"), ("mix", "混入の疑い"), ("kinds", "フォルダの種類")] %}
+<a class="nav sub" href="/people?lane={{ key }}"{% if section == "people" and people_lane == key %} aria-current="page"{% endif %}>{{ label }}{% if nav.people %}<span class="count" data-people-count="{{ key }}">{{ "{:,}".format(nav.people[key]) }}</span>{% elif pending %}<span class="count" data-people-count="{{ key }}" hidden></span>{% endif %}</a>
+{% endfor %}
+<a class="nav sub" href="/people/decisions"{% if section == "people-decisions" %} aria-current="page"{% endif %}>判断の一覧</a>
+<a class="nav sub" href="/lumps"{% if section == "lumps" %} aria-current="page"{% endif %}>見る・直す</a>
+<a class="nav sub" href="/pre/by-person"{% if section == "pre-by-person" %} aria-current="page"{% endif %}>人物ごとにまとめて移す</a>
+<a class="nav sub" href="/pre/leftovers"{% if section == "pre-leftovers" %} aria-current="page"{% endif %}>移したあとの残り</a>
+{# spec 2026-11-27-current-flow: Pre is sorted with the lookup window; the old Pre screens are listed only while one is open #}
+{% if section in ("pre", "pre-faceless", "pre-match", "pre-main", "pre-scene") %}
+<a class="nav sub" href="/pre"{% if section == "pre" %} aria-current="page"{% endif %}>Pre のまとまり</a>
+<a class="nav sub" href="/pre/faceless"{% if section == "pre-faceless" %} aria-current="page"{% endif %}>Pre の顔なし</a>
+<a class="nav sub" href="/pre/match"{% if section == "pre-match" %} aria-current="page"{% endif %}>Pre の照合</a>
+<a class="nav sub" href="/pre/main"{% if section == "pre-main" %} aria-current="page"{% endif %}>Pre の主な人物</a>
+<a class="nav sub" href="/pre/scene"{% if section == "pre-scene" %} aria-current="page"{% endif %}>Pre のシーン<span class="count" data-nav="scene"{% if scene_n is none %} hidden{% endif %}>{% if scene_n is not none %}{{ "{:,}".format(scene_n) }}{% endif %}</span></a>
+{% endif %}
+{% if structure %}
+<a class="nav" href="/structure">{{ icon("folder-output") }}新しい構成</a>
+<a class="nav sub" href="/structure"{% if section == "structure" %} aria-current="page"{% endif %}>割り当て</a>
+<a class="nav sub" href="/structure/main"{% if section == "structure-main" %} aria-current="page"{% endif %}>主な人物</a>
+<a class="nav sub" href="/moves/preview?kind=person_move"{% if section == "moves-person" %} aria-current="page"{% endif %}>人物の移動</a>
+{% endif %}
+<a class="nav" href="/search"{% if section == "search" %} aria-current="page"{% endif %}>{{ icon("search") }}検索</a>
+{% if pending or nav.unmoved %}<div class="foot" data-nav="unmoved-foot"{% if pending %} hidden{% endif %}>未移動 <span data-nav="unmoved-n">{% if not pending %}{{ "{:,}".format(nav.unmoved) }}{% endif %}</span> 組<small>移動までは決定を変えられます</small></div>{% endif %}
+</nav>
+<main class="main">
+{% block content %}{% endblock %}
+</main>
+{% block rail %}{% endblock %}
+</div>
+<script src="{{ asset('app.js') }}"></script>
+<script src="{{ asset('parts.js') }}"></script>
+<script src="{{ asset('keys.js') }}"></script>
+<script src="{{ asset('nav.js') }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>
