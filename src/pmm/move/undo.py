@@ -36,6 +36,10 @@ class UndoReport:
 
 _Stop = Stop  # shared with the executor (move/verify.py)
 
+# Ops an undo tries: those still done, and those an earlier undo could not put back (the owner may have cleared the
+# cause since: a folder made again, a name freed). Each check is made again, so one that still fails is skipped again.
+_TRIED = ("done", "undo_skipped")
+
 
 class _NotNow(Exception):
     """This op cannot go back right now (the file is held open, access is refused, its media is waiting): it stays
@@ -50,26 +54,40 @@ class _Ambiguous(Exception):
     """Disk state does not say whether the file was moved back: stop, a human must look."""
 
 
+def undoable(conn: sqlite3.Connection, batch_id: int, state: str) -> bool:
+    """Whether the batch can be undone (again): done or partially undone, or undone while some of its files or folders
+    could not be put back (an undo before 2026-12-08 marked such a batch undone)."""
+    if state in ("done", "partially_undone"):
+        return True
+    return state == "undone" and conn.execute(
+        "SELECT 1 FROM move_ops WHERE batch_id=? AND state='undo_skipped' UNION ALL"
+        " SELECT 1 FROM dir_ops WHERE batch_id=? AND state='undo_skipped'", (batch_id, batch_id)).fetchone() is not None
+
+
 def undo_blockers(conn: sqlite3.Connection, batch_id: int) -> list[int]:
     """Newer, still-live batches that touch any file this batch moved. Ops that did nothing
-    ('skipped', 'undone') do not count: they no longer hold the file anywhere."""
+    ('skipped', 'undone') do not count: they no longer hold the file anywhere. Nor do ops an undo could not put back
+    ('undo_skipped'): the file is not where this batch left it, so this batch only skips it (dst_missing) and nothing
+    moves; were they counted, one file the owner edited would hold every older batch for good."""
     rows = conn.execute(
         """SELECT DISTINCT b.id FROM batches b JOIN move_ops n ON n.batch_id = b.id
            WHERE b.id > ? AND b.state IN ('done','running','partially_undone')
-             AND n.state NOT IN ('skipped','undone')
+             AND n.state NOT IN ('skipped','undone','undo_skipped')
              AND n.file_id IN (SELECT file_id FROM move_ops WHERE batch_id = ?)
            ORDER BY b.id""",
         (batch_id, batch_id),
     ).fetchall()
     out = {r[0] for r in rows}
-    # stage 1c: a newer folder rename that moved a folder this batch filled (or renamed) must go back first
+    # stage 1c: a newer folder rename that moved a folder this batch filled (or renamed) must go back first; what an
+    # earlier undo could not put back counts too, as this undo tries it again
     folders = {os.path.normcase(os.path.dirname(r[0])) for r in conn.execute(
-        "SELECT dst FROM move_ops WHERE batch_id=? AND state='done'", (batch_id,)) if r[0]}
-    folders |= {os.path.normcase(r[0]) for r in conn.execute(
-        "SELECT dst FROM dir_ops WHERE batch_id=? AND state='done'", (batch_id,))}
-    renamed = [os.path.normcase(r[0]) + os.sep for r in conn.execute(
-        "SELECT dst FROM dir_ops WHERE batch_id=? AND state='done'", (batch_id,))]
-    if renamed:  # a newer move that put files into, or took files out of, a folder this batch renamed
+        "SELECT dst FROM move_ops WHERE batch_id=? AND state IN ('done','undo_skipped')", (batch_id,)) if r[0]}
+    dir_dsts = [r[0] for r in conn.execute(
+        "SELECT dst FROM dir_ops WHERE batch_id=? AND state IN ('done','undo_skipped')", (batch_id,))]
+    folders |= {os.path.normcase(d) for d in dir_dsts}
+    renamed = [os.path.normcase(d) + os.sep for d in dir_dsts]
+    if renamed:  # a newer move that put files into, or took files out of, a folder this batch renamed (undo_skipped
+        # counts here: renaming the folder back would carry that file along, away from its recorded place)
         for bid, src, dst in conn.execute(
                 "SELECT o.batch_id, o.src, o.dst FROM move_ops o JOIN batches b ON b.id=o.batch_id WHERE o.batch_id > ?"
                 " AND b.state IN ('done','running','partially_undone') AND o.state NOT IN ('skipped','undone','planned')",
@@ -97,7 +115,7 @@ def undo_batch(
 
 def _undo_claimed(conn: sqlite3.Connection, settings: Settings, batch_id: int, mover: Mover) -> UndoReport:
     batch = conn.execute("SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()  # state as of the claim
-    if batch["state"] not in ("done", "partially_undone"):
+    if not undoable(conn, batch_id, batch["state"]):
         raise ValueError(f"batch {batch_id} is {batch['state']}, not undoable")
     blockers = undo_blockers(conn, batch_id)
     if blockers:
@@ -106,7 +124,7 @@ def _undo_claimed(conn: sqlite3.Connection, settings: Settings, batch_id: int, m
     report = UndoReport()
     journal = Journal(conn, journal_path(settings, batch_id), settings)
     ops = conn.execute(
-        "SELECT * FROM move_ops WHERE batch_id=? AND state='done' ORDER BY seq DESC", (batch_id,)
+        "SELECT * FROM move_ops WHERE batch_id=? AND state IN ('done','undo_skipped') ORDER BY seq DESC", (batch_id,)
     ).fetchall()
     stopped = False
     parent_of = _sidecar_parents(conn, ops)
@@ -145,9 +163,11 @@ def _undo_claimed(conn: sqlite3.Connection, settings: Settings, batch_id: int, m
             stopped = True
     if not stopped:
         _remove_created_dirs(conn, batch_id, report)
+    # undone only when everything went back; what could not go back keeps it partially undone (or done, when
+    # nothing went back at all), so the batch still offers an undo once the owner has cleared the cause
     remaining = conn.execute(
-        "SELECT (SELECT COUNT(*) FROM move_ops WHERE batch_id=? AND state='done')"
-        " + (SELECT COUNT(*) FROM dir_ops WHERE batch_id=? AND state='done')", (batch_id, batch_id)
+        "SELECT (SELECT COUNT(*) FROM move_ops WHERE batch_id=? AND state IN ('done','undo_skipped'))"
+        " + (SELECT COUNT(*) FROM dir_ops WHERE batch_id=? AND state IN ('done','undo_skipped'))", (batch_id, batch_id)
     ).fetchone()[0]
     if remaining == 0:
         new_state = "undone"
@@ -155,8 +175,9 @@ def _undo_claimed(conn: sqlite3.Connection, settings: Settings, batch_id: int, m
                       " SELECT 1 FROM dir_ops WHERE batch_id=? AND state='undone'", (batch_id, batch_id)).fetchone():
         new_state = "partially_undone"
     else:
-        new_state = batch["state"]
-    conn.execute("UPDATE batches SET state=? WHERE id=? AND state IN ('done','partially_undone')", (new_state, batch_id))
+        new_state = "done"
+    conn.execute("UPDATE batches SET state=? WHERE id=? AND state IN ('done','partially_undone','undone')",
+                 (new_state, batch_id))
     conn.commit()
     return report
 
@@ -209,7 +230,7 @@ def _remove_created_dirs(conn: sqlite3.Connection, batch_id: int, report: UndoRe
 
 
 def _skip(journal: Journal, op_id: int, reason: str) -> str:
-    journal.set_state(op_id, "undo_skipped", reason, expect=("done",))
+    journal.set_state(op_id, "undo_skipped", reason, expect=_TRIED)
     return reason
 
 
@@ -269,7 +290,7 @@ def _undo_op(
                     raise _Ambiguous  # the file seems to exist twice
                 # someone else's file sits at the recorded target: the record is stale
             elif same:
-                journal.set_state(op_id, "undone", "recovered", expect=("done",))
+                journal.set_state(op_id, "undone", "recovered", expect=_TRIED)
                 return "undone"
             else:
                 raise _Ambiguous
@@ -308,7 +329,7 @@ def _undo_op(
     else:
         wanted = os.path.basename(op["src"])
     def ok() -> str:
-        journal.set_state(op_id, "undone", expect=("done",))
+        journal.set_state(op_id, "undone", expect=_TRIED)
         return "undone"
 
     def list_failed(e: OSError) -> str:
@@ -329,7 +350,7 @@ def _after_failure(journal: Journal, settings: Settings, op: sqlite3.Row, target
     """The mover failed or raised: whether the rename happened is decided by the disk, not by the code."""
     verdict = _moved_back(op, target, settings)
     if verdict is True:
-        journal.set_state(op["id"], "undone", "recovered", expect=("done",))
+        journal.set_state(op["id"], "undone", "recovered", expect=_TRIED)
         return "undone"
     if verdict is False:  # nothing moved (held open, access refused): stays done, tried again by the next undo
         journal.set_undo_dst(op["id"], None)

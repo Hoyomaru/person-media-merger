@@ -24,7 +24,7 @@ from pmm.move.person_plan import PlanBlocked, held_for_person
 from pmm.move.planner import PlannedOp, plan_retreat
 from pmm.move.relocate import split
 from pmm.move.snapshot import SnapshotRequired
-from pmm.move.undo import UndoBlocked, undo_batch, undo_blockers
+from pmm.move.undo import UndoBlocked, undo_batch, undo_blockers, undoable
 from pmm.move.verify import sidecar_name
 
 
@@ -282,7 +282,7 @@ def undo_lookup_move(conn: sqlite3.Connection, settings: Settings, batch_ids: li
         row = conn.execute("SELECT state FROM batches WHERE id=?", (bid,)).fetchone()
         if row is None:
             raise ValueError(f"unknown batch {bid}")
-        if row["state"] not in ("done", "partially_undone"):
+        if not undoable(conn, bid, row["state"]):
             raise ValueError(f"batch {bid} is {row['state']}, not undoable")
         blockers = [b for b in undo_blockers(conn, bid) if b not in batch_ids]  # its own click's go first
         if blockers:

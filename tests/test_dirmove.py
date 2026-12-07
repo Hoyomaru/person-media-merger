@@ -288,3 +288,24 @@ def test_an_undo_that_died_right_after_the_rename_is_settled_by_the_next_one(env
     assert (env.target / "A" / "P00001_佐藤" / "f0.jpg").is_file()
     assert row(env, ids[0]) == ("人物", os.path.join("A", "P00001_佐藤", "f0.jpg"))
     assert env.conn.execute("SELECT state FROM dir_ops WHERE batch_id=?", (bid,)).fetchone()[0] == "undone"
+
+
+def test_a_rename_the_undo_skipped_is_tried_again(env):
+    """The old name was taken when the undo ran; once the owner has cleared it, the next undo puts the folder back."""
+    ids, cat, pid = moved(env)
+    set_memo(env.conn, pid, "高橋")
+    bid = plan_person_move(env.conn, env.settings, [cat])
+    execute_batch(env.conn, env.settings, bid, FakeSnapshot())
+    (env.target / "A" / "P00001_佐藤").mkdir()  # something else took the old name
+    rep = undo_batch(env.conn, env.settings, bid)
+    assert rep.dir_skipped and rep.dir_skipped[0][1] == "src_taken"
+    state = lambda: env.conn.execute("SELECT state FROM batches WHERE id=?", (bid,)).fetchone()[0]
+    assert state() != "undone"
+
+    (env.target / "A" / "P00001_佐藤").rmdir()
+    rep = undo_batch(env.conn, env.settings, bid)
+    assert rep.dir_skipped == []
+    assert (env.target / "A" / "P00001_佐藤" / "f0.jpg").is_file()
+    assert row(env, ids[0]) == ("人物", os.path.join("A", "P00001_佐藤", "f0.jpg"))
+    assert env.conn.execute("SELECT state FROM dir_ops WHERE batch_id=?", (bid,)).fetchone()[0] == "undone"
+    assert state() == "undone"
