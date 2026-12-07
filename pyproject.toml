@@ -36,6 +36,7 @@ dev = [
     "pytest",
     "httpx2",  # fastapi.testclient.TestClient (starlette prefers httpx2 over httpx)
     "ruff",  # lint (scripts/check.ps1; settings below)
+    "pytest-xdist",  # runs the tests in parallel (scripts/check.ps1)
 ]
 
 [project.scripts]
