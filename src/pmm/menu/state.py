@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from pmm import db
 from pmm.db import db_path, version_problem
 
 TAG_MODEL_FILES = ("vision_model.onnx", "text_model.onnx", "tokenizer.json")
@@ -98,9 +99,12 @@ def read_state(settings) -> MenuState:
         return MenuState(problem=f"データベースを読めません（{e}）")
     try:
         found = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-        problem = version_problem(found[0] if found else None)
+        version = found[0] if found else None
+        problem = version_problem(version)
         if problem:
             return MenuState(problem=problem)
+        if version != db.SCHEMA_VERSION:  # the menu only reads: the next command upgrades it
+            return MenuState(problem=f"データベースの版が {version} です。どれかのコマンドを一度動かすと版 {db.SCHEMA_VERSION} に上がります")
         return read_conn(conn, settings)
     except sqlite3.OperationalError as e:
         if "locked" in str(e) or "busy" in str(e):

@@ -3,18 +3,41 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = "24"  # bump whenever schema.sql changes; must match the INSERT at its end
-OLDEST_VERSION = "24"  # the oldest database this tool opens
+# How to change the schema (schema.sql always describes the newest version; nothing reads it to upgrade):
+#   1. Save the current schema as tests/fixtures/schema_v{SCHEMA_VERSION}.sql
+#      (git show HEAD:src/pmm/schema.sql > tests/fixtures/schema_v24.sql, say).
+#   2. Change schema.sql.
+#   3. Bump SCHEMA_VERSION, and record the new schema.sql hash in tests/test_db_schema.py (its test says which).
+#   4. Add a Step to _STEPS with its own SQL, from the old version to the new one. tests/test_db_schema.py upgrades
+#      the saved schema with it and checks the result has the same tables, columns, indexes and triggers as a new
+#      database.
+SCHEMA_VERSION = "24"
+OLDEST_VERSION = "24"  # the oldest database this tool opens: _STEPS go from here to SCHEMA_VERSION
 _OLD_PMM = "a1d5282"  # the last commit that still upgrades databases of versions 2 to 23 to version 24
+
+
+@dataclass(frozen=True)
+class Step:
+    """One upgrade: a database at `version` becomes the next version. `run` holds its own SQL. `fk_off`: foreign
+    keys are off around a step that rebuilds a table others reference (only possible outside a transaction); it
+    checks them itself before it ends."""
+    version: str
+    run: Callable[[sqlite3.Connection], None]
+    fk_off: bool = False
+
+
+_STEPS: tuple[Step, ...] = ()
 
 
 def version_problem(found: str | None) -> str | None:
     """Why a database at version `found` cannot be opened by this tool (in Japanese, for the owner), or None when
-    it can. Shared by open_db and the menu, which only reads."""
+    it can (as it is, or after open_db upgrades it). Shared by open_db and the menu, which only reads."""
     if found == SCHEMA_VERSION:
         return None
     try:
@@ -28,7 +51,11 @@ def version_problem(found: str | None) -> str | None:
     if n > int(SCHEMA_VERSION):
         return (f"データベースの版が {found} で、このツールの版 {SCHEMA_VERSION} より新しい pmm で作られています"
                 "（データベースは変えていません）。新しい版の pmm で開いてください。")
-    return f"データベースの版が {found} で、このツールの版 {SCHEMA_VERSION} と合いません（データベースは変えていません）。"
+    return None
+
+
+def _step_from(version: str) -> Step | None:
+    return next((s for s in _STEPS if s.version == version), None)
 
 
 def nav_version(conn: sqlite3.Connection) -> int:
@@ -82,14 +109,52 @@ def open_db(path: Path, *, any_thread: bool = False) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=5000")  # the web server reads while `pmm analyze` may write
     if not _initialized(conn):  # an initialized DB is not written to again: readers stay readers
         schema = resources.files("pmm").joinpath("schema.sql").read_text(encoding="utf-8")
-        conn.executescript(schema)
-        conn.commit()
+        # one transaction, so a database either has the whole schema and its version or nothing
+        conn.executescript(f"BEGIN IMMEDIATE;\n{schema}\n"
+                           f"INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '{SCHEMA_VERSION}');\nCOMMIT;")
     found = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
     problem = version_problem(found)
     if problem:  # nothing was written: the database stays as it was
         conn.close()
         raise SchemaMismatch(f"データベース {path}: {problem}")
+    if found != SCHEMA_VERSION:
+        _upgrade(conn, path, found)
     return conn
+
+
+def _upgrade(conn: sqlite3.Connection, path: Path, found: str) -> None:
+    """Run the steps from `found` up to SCHEMA_VERSION, one transaction each, after a copy of the database."""
+    # keep everything here: pruning is left to the batch backups, which know the configured count
+    backup_db(conn, path.parent / "backups", f"before-migrate-{found}", keep=10**6)
+    while found != SCHEMA_VERSION:
+        step = _step_from(found)
+        if step is None:  # a hole in _STEPS: tests/test_db_schema.py stops this before it ships
+            conn.close()
+            raise SchemaMismatch(f"データベース {path}: 版 {found} から上げる手順がありません。")
+        if step.fk_off:
+            conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # read again under the write lock: another process may have upgraded meanwhile
+            now = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
+            if now != found:
+                conn.rollback()
+                found = now
+                continue
+            step.run(conn)
+            found = str(int(found) + 1)
+            conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (found,))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            conn.close()
+            raise
+        finally:
+            if step.fk_off:
+                try:
+                    conn.execute("PRAGMA foreign_keys=ON")
+                except sqlite3.ProgrammingError:  # closed after a failure
+                    pass
 
 
 def _initialized(conn: sqlite3.Connection) -> bool:
