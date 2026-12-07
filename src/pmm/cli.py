@@ -68,11 +68,13 @@ def build_parser() -> argparse.ArgumentParser:
     tags.add_argument("--cpu", action="store_true", help="CPU だけで行う")
     serve = sub.add_parser("serve", help="確認画面を開く（この PC からだけ開けるサーバーを起動します）")
     serve.add_argument("--config", required=True, metavar="PATH", help="config.toml の場所")
+    serve.add_argument("--no-browser", action="store_true",
+                       help="ブラウザを自動で開かない（開くアドレスは画面に表示します）")
     sub.add_parser("menu", help="番号でコマンドを選ぶ（プロジェクトのフォルダで実行。menu.cmd がそうします）")
     return parser
 
 
-def _cmd_serve(config_path: str) -> int:
+def _cmd_serve(config_path: str, open_browser: bool = True) -> int:
     import secrets
     import threading
     import webbrowser
@@ -88,11 +90,15 @@ def _cmd_serve(config_path: str) -> int:
     open_db(path).close()  # make sure the schema exists before serving
     app = create_app(settings, lambda: open_db(path, any_thread=True), token)
     url = f"http://127.0.0.1:{settings.web.port}/open?t={token}"
-    # Deliberate fallback if the browser does not open: printed once to the user's own console.
-    print(f"ブラウザが開かないときは、このアドレスを開いてください: {url}", flush=True)
-    timer = threading.Timer(0.5, lambda: webbrowser.open(url))
-    timer.daemon = True
-    timer.start()
+    # Printed once to the user's own console: the fallback if the browser does not open, and the only way in
+    # with --no-browser.
+    if open_browser:
+        print(f"ブラウザが開かないときは、このアドレスを開いてください: {url}", flush=True)
+        timer = threading.Timer(0.5, lambda: webbrowser.open(url))
+        timer.daemon = True
+        timer.start()
+    else:
+        print(f"確認画面のアドレス（ブラウザで開いてください）: {url}", flush=True)
     from datetime import date
 
     from pmm.runlog import KEEP_DAYS, log_dir, prune, serve_log_config
@@ -712,7 +718,7 @@ def _dispatch(args) -> int:
     if args.command == "resolve-op":
         return _cmd_resolve_op(args.config, args.op, args.as_state)
     if args.command == "serve":
-        return _cmd_serve(args.config)
+        return _cmd_serve(args.config, open_browser=not args.no_browser)
     if args.command == "menu":
         from pathlib import Path
 

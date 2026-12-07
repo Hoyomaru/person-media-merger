@@ -183,6 +183,6 @@ def test_cli_config_error_is_still_one_line_and_no_log(tmp_path: Path, capsys):
 
 
 def test_cli_does_not_log_serve(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(cli, "_cmd_serve", lambda _c: 0)
+    monkeypatch.setattr(cli, "_cmd_serve", lambda _c, **_kw: 0)
     assert cli.main(["serve", "--config", str(_config(tmp_path))]) == 0
     assert not runlog.log_dir(tmp_path / "data").exists()
