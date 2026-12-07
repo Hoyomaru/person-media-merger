@@ -149,6 +149,27 @@ def test_removes_deepest_first_and_records(env):
     assert [(r[0], r[1], Path(r[2]), r[3]) for r in rows(env)] == [(NOW, "Pre", y, "[]"), (NOW, "Pre", x, "[]")]
 
 
+def test_each_folder_is_recorded_before_the_next_is_removed(env, monkeypatch):
+    # a run cut short (the power, the process) must still know the folders it removed: an undo makes them again
+    import sqlite3
+
+    import pmm.cleanup as cleanup
+
+    env.moved("Pre", "X\\a.jpg")
+    env.moved("Pre", "Z\\b.jpg")
+    seen: list[int] = []
+    real = cleanup._remove
+
+    def look_first(path, *a):
+        other = sqlite3.connect(env.base / "data" / "pmm.sqlite")  # what a later run would find
+        seen.append(other.execute("SELECT count(*) FROM cleaned_dirs").fetchone()[0])
+        other.close()
+        return real(path, *a)
+    monkeypatch.setattr(cleanup, "_remove", look_first)
+    clean(env.conn, env.settings, [(str(env.path("Pre", "X")), False), (str(env.path("Pre", "Z")), False)], NOW)
+    assert seen == [0, 1]
+
+
 def test_picking_the_parent_records_the_folders_inside_too(env):
     env.moved("Pre", "X\\Y\\a.jpg")
     clean(env.conn, env.settings, [(str(env.path("Pre", "X")), False)], NOW)
