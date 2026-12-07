@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import pytest
 
-from pmm.lumps.assemble import assemble, lump_of, pre_unplaced, unplaced
+from pmm.lumps.assemble import assemble, lump_of, unplaced
 from pmm.lumps.pre_fresh import refresh_pre
 from pmm.people.pre_people import record_match
 from pmm.web.people_lanes import open_proposals
-from tests.structure_fixtures import NOW, StructureEnv
+from tests.structure_fixtures import NOW, StructureEnv, pre_unplaced
 
 
 @pytest.fixture

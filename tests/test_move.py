@@ -15,7 +15,7 @@ from pmm.config import Root, Settings, default_settings
 from pmm.db import open_db
 from pmm.fs.fingerprint import full_hash, video_fp
 from pmm.fs.winmove import MoveResult, move_no_replace
-from pmm.move.executor import execute_batch, recover_running
+from pmm.move.executor import _recover, execute_batch
 from pmm.move.journal import Journal
 from pmm.move.planner import plan_retreat
 from pmm.move.snapshot import SnapshotRequired, SnapshotStatus
@@ -343,7 +343,7 @@ def test_recover_running_table(env: Env):
     # 4: src gone, dst there with a different fp -> ambiguous
     os.remove(ops[4]["src"])
     Path(ops[4]["dst"]).write_bytes(b"different")
-    amb = recover_running(env.conn, batch, env.settings)
+    amb = _recover(env.conn, batch, env.settings)[1]  # the first step of execute_batch
     states = [o["state"] for o in env.ops(batch)]
     assert states == ["planned", "done", "ambiguous", "ambiguous", "ambiguous"]
     assert amb == [ops[2]["id"], ops[3]["id"], ops[4]["id"]]

@@ -570,12 +570,6 @@ def unplaced(conn: sqlite3.Connection, settings: Settings) -> list[int]:
     return [fid for fid, _ in _person_root_files(conn, settings) if fid not in placed]
 
 
-def pre_unplaced(conn: sqlite3.Connection, settings: Settings) -> list[int]:
-    """Pre files that are in no lump (empty right after a full assemble)."""
-    placed = {r[0] for r in conn.execute("SELECT file_id FROM lump_files")}
-    return [fid for fid, _ in pre_files(conn, settings) if fid not in placed]
-
-
 def lump_of(conn: sqlite3.Connection, file_id: int) -> dict | None:
     cur = conn.execute("SELECT l.* FROM lump_files f JOIN lumps l ON l.id=f.lump_id WHERE f.file_id=?", (file_id,))
     row = cur.fetchone()

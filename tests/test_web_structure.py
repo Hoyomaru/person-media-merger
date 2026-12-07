@@ -74,13 +74,6 @@ def test_memo_edit_and_bad_memo(env, web):
     assert page.status_code == 200 and "P00001_金髪" in page.text
 
 
-def test_merge_endpoint(env, web):
-    a = fix(env.conn, ("person", "C"), NOW)
-    b = fix(env.conn, ("person", "E"), NOW)
-    r = web.post("/structure/merge", {"a": b, "b": a})
-    assert r.status_code == 200 and r.json()["kept"] == a
-
-
 def test_main_lane_choose(env, web):
     a = fix(env.conn, ("person", "A"), NOW)
     c = fix(env.conn, ("person", "C"), NOW)

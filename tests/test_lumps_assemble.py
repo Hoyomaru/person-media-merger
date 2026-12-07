@@ -279,7 +279,7 @@ def test_partial_assemble_reads_slash_paths_and_the_top_folder(env):
 
 
 # ---------------------------------------------------------------- stage 2: Pre lumps from the owner's answers
-from pmm.lumps.assemble import pre_unplaced
+from tests.structure_fixtures import pre_unplaced
 from pmm.lumps.browse import undecided
 
 

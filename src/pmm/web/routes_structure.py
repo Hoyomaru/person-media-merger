@@ -12,7 +12,7 @@ from pmm.people.pre_people import is_new_key
 from pmm.structure import tree as T
 from pmm.structure.members import choose_main
 from pmm.structure.names import person_folder_name, suffix_candidates
-from pmm.structure.persons import (assign, assign_keys, candidates, merge, new_person_files, new_person_label, resolve,
+from pmm.structure.persons import (assign, assign_keys, candidates, new_person_files, new_person_label, resolve,
                                     set_memo)
 from pmm.tags import naming
 from pmm.tags.hidden import hidden_of, hide, unhide, unit_folders
@@ -434,21 +434,6 @@ def align_name_tags(request: Request, conn: Conn, body: AlignBody):
     naming.align(conn, ids, request.app.state.settings.tags.name_tags)
     conn.commit()
     return {"aligned": len(ids)}
-
-
-class MergeBody(BaseModel):
-    a: int
-    b: int
-
-
-@router.post("/structure/merge")
-def merge_people(request: Request, conn: Conn, body: MergeBody):
-    from pmm.web.lumps_fresh import fixed_people_folders, refresh_folders
-
-    touched = fixed_people_folders(conn, [body.a, body.b])
-    kept = merge(conn, body.a, body.b)
-    refresh_folders(conn, request.app.state.settings, touched | fixed_people_folders(conn, [kept]))
-    return {"kept": kept}
 
 
 @router.get("/structure/main")

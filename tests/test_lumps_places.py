@@ -6,13 +6,13 @@ from dataclasses import replace
 import pytest
 
 from pmm.config import PeopleSettings
-from pmm.lumps.assemble import assemble, lump_of, pre_unplaced, unplaced
+from pmm.lumps.assemble import assemble, lump_of, unplaced
 from pmm.lumps.places import in_unknown_place, unknown_place
 from pmm.lumps.pre_fresh import refresh_pre
 from pmm.people.pre_people import record_match
 from pmm.structure.members import refresh
 from pmm.structure.persons import candidates, fix
-from tests.structure_fixtures import NOW, StructureEnv
+from tests.structure_fixtures import NOW, StructureEnv, pre_unplaced
 
 
 @pytest.fixture

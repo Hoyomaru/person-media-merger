@@ -58,16 +58,6 @@ def people_folders(conn: sqlite3.Connection, persons: Persons, keys: set[FolderK
     return out
 
 
-def fixed_people_folders(conn: sqlite3.Connection, person_ids: list[int]) -> set[FolderKey]:
-    """people_folders() for numbered people (a 1c merge)."""
-    from pmm.structure.persons import resolve
-
-    persons = Persons.load(conn)
-    keys = {persons.person_of((r[0], r[1])) for pid in person_ids for r in conn.execute(
-        "SELECT root, rel_dir FROM person_folders WHERE person_id=?", (resolve(conn, pid),))}
-    return people_folders(conn, persons, keys)
-
-
 def refresh_folders(conn: sqlite3.Connection, settings: Settings, folders: set[FolderKey]) -> None:
     """Work out the lumps of these folders again (person-root folders only). The face features are opened, read
     only, when one of them is a folder the owner set to several people / a mix. The Pre lumps sent to the people

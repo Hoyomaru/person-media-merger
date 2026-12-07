@@ -242,10 +242,6 @@ class Progress:
     def _ended(self, line: str) -> None: ...
 
 
-class NullProgress(Progress):
-    """Shows nothing (tests, and callers that print their own lines)."""
-
-
 def _console_title(text: str) -> None:
     if sys.platform != "win32":
         return

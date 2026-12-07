@@ -5,7 +5,12 @@ import imagehash
 import numpy as np
 
 from pmm.analysis import features
-from pmm.analysis.features import face_quality, hamming, phash64
+from pmm.analysis.features import face_quality, phash64
+
+
+def hamming(a: int, b: int) -> int:
+    """Bits that differ between two signed 64-bit hashes (as the database keeps them)."""
+    return bin((a ^ b) & (2**64 - 1)).count("1")
 
 
 def _scene(seed: int = 1, size=(240, 320)) -> np.ndarray:

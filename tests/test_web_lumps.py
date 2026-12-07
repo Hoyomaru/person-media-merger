@@ -206,16 +206,6 @@ def test_page_finds_the_place_again_after_a_change(env, web):  # I5
     assert 'data-place="undecided|person|A"' in html and 'class="cur"' in html.split('data-place="undecided|person|A"')[1][:40]
 
 
-def test_structure_merge_refreshes_the_lumps(env, web):  # I6
-    env.folder("person", "A", [1] * 4)
-    c = env.folder("person", "C", [5] * 4)
-    env.build()
-    pa, pc = fix(env.conn, ("person", "A"), NOW), fix(env.conn, ("person", "C"), NOW)
-    web.get("/lumps")
-    assert web.post("/structure/merge", {"a": pa, "b": pc}).status_code == 200
-    assert (lump_of(env.conn, c[0])["person_root"], lump_of(env.conn, c[0])["person_dir"]) == ("person", "A")
-
-
 def test_rail_offers_the_whole_folder_to_unknown(env, web):  # I4
     env.folder("person", "A", [1] * 2)
     env.build()
