@@ -1,5 +1,5 @@
 ﻿#Requires -Version 7
-# The checks to pass before pushing: ruff, then the tests that need neither the GPU nor both drives (about 5 min).
+# The checks to pass before pushing: ruff, then the tests that need neither the GPU nor both drives (about 1-2 min).
 #   pwsh -File scripts\check.ps1
 # The pre-push hook (.githooks/pre-push, turned on by scripts\setup_env.ps1) runs this and stops the push if it fails.
 # To push once without it (e.g. a docs-only fix while the NAS is away): git push --no-verify
@@ -13,8 +13,13 @@ Write-Host "== ruff" -ForegroundColor Cyan
 & $py -m ruff check src tests scripts tools
 if ($LASTEXITCODE -ne 0) { Write-Host "ruff の指摘があります（上を見てください）" -ForegroundColor Red; exit 1 }
 
-Write-Host "== pytest（gpu・twodrives 以外）" -ForegroundColor Cyan
-& $py -m pytest -m "not gpu and not twodrives" -q -p no:cacheprovider --durations=10  # the slowest ten, to watch
+Write-Host "== pytest（gpu・twodrives 以外、8 並列）" -ForegroundColor Cyan
+# 8 workers (pytest-xdist): about 70 s instead of 285 s one by one; 8-14 workers all take about the same, more is slower.
+# worksteal: an idle worker takes tests from a busy one, so the slow video tests do not pile up on one worker.
+# One thread per worker for the numeric libraries: each would otherwise start a thread per CPU in every worker
+# (with -n auto on 20 CPUs the workers ran out of threads: "can't start new thread").
+foreach ($v in "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS") { Set-Item "env:$v" "1" }
+& $py -m pytest -m "not gpu and not twodrives" -q -p no:cacheprovider -n 8 --dist worksteal --durations=10  # the slowest ten, to watch
 if ($LASTEXITCODE -ne 0) { Write-Host "テストが通りません（上を見てください）" -ForegroundColor Red; exit 1 }
 
 Write-Host ("== 全部通りました（{0:N0} 秒）" -f $sw.Elapsed.TotalSeconds) -ForegroundColor Green

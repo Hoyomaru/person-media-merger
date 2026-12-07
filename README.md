@@ -80,7 +80,7 @@ powershell -ExecutionPolicy Bypass -File scripts\register_nightly.ps1 -Time 03:0
 - 画面の確認：`scripts\ui_demo.py` が、作り物のデータだけで確認画面を起動します（実際の写真・動画や `config.toml` は使いません）。
 - lint：ruff（dev の部品として入っています。設定は `pyproject.toml`）。`.venv\Scripts\python -m ruff check src tests scripts tools`
 - 画面の動きを確かめる：`pwsh -File scripts\ui_test.ps1`（Playwright で、デモに対して Z の取り消し・Enter の一度きり・見た行の確定・エラー表示・各画面のコンソールエラーを確かめます。約 2 分。Playwright はアプリの環境に入れず、`tools\ui` の別の uv プロジェクトに入っています）
-- まとめて確かめる：`pwsh -File scripts\check.ps1`（ruff と、`gpu`・`twodrives` 以外のテスト。約 5 分）
+- まとめて確かめる：`pwsh -File scripts\check.ps1`（ruff と、`gpu`・`twodrives` 以外のテストを 8 並列で。約 1〜2 分）
 - push の前に自動で：`scripts\setup_env.ps1` が git の pre-push フック（`.githooks/pre-push`）を有効にし、push のたびに `check.ps1` が走ります。通らなければ push しません。どうしても今だけ飛ばすときは `git push --no-verify`
 
 ## ライセンス
