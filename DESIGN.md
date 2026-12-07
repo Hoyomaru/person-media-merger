@@ -19,7 +19,7 @@ colors:
   keep: "#e5483b"
   warn: "#f0a830"
   error: "#ff6b5e"
-  ring: "rgba(138, 180, 255, 0.55)"
+  ring: "#8ab4ff"
   tooltip: "#ececec"
   tooltip-text: "#1d1d1d"
   toast: "#3a3a3a"
@@ -99,6 +99,7 @@ Dark only (the light/dark switch is gone: the grey is chosen for judging photos)
 - **Action blue `#2f5fb3`**: the primary button only (white text 6.3:1). Kept quieter than the ring.
 - **Vermilion `#e5483b`**: the keep ring and the 残す tab only.
 - **Amber `#f0a830`**: notes to check (enlarged, bit rate). **Red `#ff6b5e`**: error icons only.
+- **Focus ring `#8ab4ff`** (3px, solid): 5.9:1 on raised, 5.1:1 on raised-hover, 6.8:1 on the mat (non-text parts need 3:1). It was a see-through blue that fell to 2.9:1 on raised.
 
 ## Typography
 
@@ -118,7 +119,7 @@ Keys 4px, buttons and segmented controls 6px, toasts and tooltips 8px, photos 0.
 
 ## Components
 
-Primary / secondary / ghost buttons, key label, segmented control, checkbox (on / off / mixed), table row (hover, focused, excluded), photo choice (radio: keep / retreat, number badge), tooltip (hover and focus, Esc), toast (with undo), skeleton. Every part has its hover, focus, disabled and busy states; see the parts page in the mocks.
+Primary / secondary / ghost buttons, key label, segmented control, checkbox (on / off / mixed), table row (hover, focused, excluded), photo choice (radio: keep / retreat, number badge), tooltip (hover and focus, Esc), toast (with undo), skeleton, skip link (本文へ移る: the first Tab stop of every page, shown only when focused), missing picture (a plain raised square where a thumbnail could not load, on every screen, never the browser's broken-image mark). Every part has its hover, focus, disabled and busy states; see the parts page in the mocks.
 
 List view (every lane, beside one group at a time; the certain lane also keeps its bulk table): a **view switch** (segmented links 1件ずつ / 一覧 / まとめて, remembered per lane in a cookie, L cycles) and a **results table** after Video Duplicate Finder: one line per copy, a header line per group (number, title, what differs, state, the suggestion's reason). Columns: keep/retreat mark (a radio; clicking the line chooses it), thumbnail (small / medium / large, remembered in this browser), resolution, size, length and format, place and file name. Values that differ inside a group are bold and bright, equal ones quiet. The kept line has the vermilion tab and a vermilion inset frame on its thumbnail (no ring: it would spill into the next column). Groups over nine copies show eight lines and open the rest on request. Only groups the owner has seen (wholly on screen once) are confirmed. Static files are linked with a content hash (`?v=`), so a browser never keeps an old stylesheet.
 

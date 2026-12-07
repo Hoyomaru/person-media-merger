@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="{{ asset('pmm.css') }}">
 </head>
 <body>
+<a class="skip-link" href="#main">本文へ移る</a>
 {% set section = section | default("") %}
 {% set lane = lane | default(None) %}
 {# no counts yet = blanks that nav.js fills from /nav/counts; a blank is never shown as 0 (0 means nothing is left) #}
@@ -50,7 +51,7 @@
 <a class="nav" href="/search"{% if section == "search" %} aria-current="page"{% endif %}>{{ icon("search") }}検索</a>
 {% if pending or nav.unmoved %}<div class="foot" data-nav="unmoved-foot"{% if pending %} hidden{% endif %}>未移動 <span data-nav="unmoved-n">{% if not pending %}{{ "{:,}".format(nav.unmoved) }}{% endif %}</span> 組<small>移動までは決定を変えられます</small></div>{% endif %}
 </nav>
-<main class="main">
+<main class="main" id="main" tabindex="-1">
 {% block content %}{% endblock %}
 </main>
 {% block rail %}{% endblock %}

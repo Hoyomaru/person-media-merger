@@ -91,9 +91,6 @@
     if (row && ev.target.matches("input[data-file]")) ev.target.closest("li").className = ev.target.checked ? "bp-take" : "bp-stay";
     label();
   });
-  form.addEventListener("error", (ev) => {  // no thumbnail yet (not analysed): an empty square, not a broken image
-    if (ev.target.tagName === "IMG") ev.target.classList.add("bp-missing");
-  }, true);
 
   form.querySelectorAll("[data-skip]").forEach((b) => b.addEventListener("click", async () => {
     const row = b.closest("fieldset.lo-row");

@@ -16,7 +16,7 @@
   --keep: #e5483b;         /* grease pencil: keep marks only */
   --warn: #f0a830;
   --err: #ff6b5e;
-  --ring: rgba(138, 180, 255, 0.55);
+  --ring: #8ab4ff;           /* focus ring: 5.9:1 on raised, 5.1:1 on raised-hover (DESIGN.md) */
   --text-disabled: #ababab; /* DESIGN.md disabled-text */
   --picked: #2a3344;       /* a chosen row or chip: the action blue, dimmed */
   --picked-hover: #303b50;
@@ -33,6 +33,11 @@ body { background: var(--mat); color: var(--text); font: 14px/1.5 var(--sans); f
 ::-webkit-scrollbar-thumb { background: #4a4a4a; border: 3px solid var(--mat); border-radius: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
 :focus { outline: none; }
+/* skip link: off screen until the keyboard reaches it, the first stop of every page */
+.skip-link { position: absolute; left: 8px; top: -100px; z-index: 100; padding: 8px 12px; border-radius: var(--r-ctl);
+  background: var(--raised); color: var(--text); }
+.skip-link:focus-visible { top: 8px; }
+.main:focus-visible { box-shadow: none; }  /* the skip link moves focus here: no ring round the whole page */
 /* Transparent outline keeps a visible ring in Windows forced-colors mode. */
 :focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: 0 0 0 3px var(--ring); }
 @media (forced-colors: active) { :focus-visible { outline-color: Highlight; } }
@@ -622,7 +627,6 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .bp-grid li { display: flex; flex-direction: column; gap: 4px; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
 .bp-grid img { width: 100%; height: auto; aspect-ratio: 1; object-fit: contain; background: var(--raised); border-radius: 6px; }
 .bp-grid .bp-stay img { outline: 2px dashed var(--line); outline-offset: -2px; opacity: .75; }
-.bp-grid img.bp-missing { visibility: hidden; }
 .bp-follow label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .bp-follow input { width: 18px; height: 18px; }
 .bp-rows > li.bp-followed { outline: 2px solid var(--line-strong); outline-offset: 2px; border-radius: 6px; }
