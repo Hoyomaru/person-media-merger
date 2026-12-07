@@ -158,6 +158,24 @@ def test_cli_binds_loopback_only(tmp_path, monkeypatch):
     assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8123/open?t=")
 
 
+def test_cli_no_browser_prints_url_only(tmp_path, monkeypatch, capsys):
+    from pmm import cli
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        f'data_dir = "{tmp_path.as_posix()}"\n[[roots]]\nname = "a"\npath = "{tmp_path.as_posix()}"\nkind = "person"\n'
+        "[web]\nport = 8123\n",
+        encoding="utf-8",
+    )
+    opened = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
+    assert cli.main(["serve", "--config", str(cfg), "--no-browser"]) == 0
+    time.sleep(1.0)  # longer than the 0.5 s timer that would open it
+    assert opened == []
+    assert "http://127.0.0.1:8123/open?t=" in capsys.readouterr().out
+
+
 def test_cli_disables_access_log(tmp_path, monkeypatch):
     from pmm import cli
 

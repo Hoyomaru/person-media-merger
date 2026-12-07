@@ -32,3 +32,4 @@ pwsh -File scripts\ui_test.ps1    # 画面を変えたとき：Playwright でデ
 - テスト用の動画は `%TEMP%\pmm-test-clips` に残して使い回す（消しても作り直すだけ）。
 - テストにドライブ文字を決め打ちしない（`twodrives` のテストを除く）。
 - コメントの「設計書 〇章」は公開していない設計書を指す。
+- 画面を確かめるために `pmm serve` を起動するときは `--no-browser` を付ける（付けないと持ち主のブラウザで 127.0.0.1:8765 が勝手に開く）。本物の `config.toml` では起動せず、デモは `scripts\ui_demo.py` を使う。
