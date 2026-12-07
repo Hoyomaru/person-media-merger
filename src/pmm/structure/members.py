@@ -15,7 +15,6 @@ from pmm.people.source import load_faces
 from pmm.structure.persons import candidates, person_of_folder, resolve
 
 BORDER = 0.1  # a ratio this close to the line is asked, not decided
-MAIN_KINDS = ("mixed", "multi")
 
 
 def judge(faces: list[tuple[int, float, int | None]], kind: str, fs: FacesSettings):

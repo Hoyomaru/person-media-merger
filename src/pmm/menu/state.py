@@ -262,8 +262,6 @@ def state_rows(st: MenuState, tag_model_present: bool) -> list[tuple[str, str]]:
 
 LOOKUP_WORDS = {"none": "人物さがしをまだ作っていません",
                 "stale": "解析のあとに人物さがしを作り直していません（作り直すとよい）"}
-PRE_WORDS = {"none": "問いをまだ作っていません", "old": "前の形のままです（作り直すとよい）",
-             "stale": "解析のあとに作り直していません（作り直すとよい）"}
 
 
 DIFF_FIELDS = [

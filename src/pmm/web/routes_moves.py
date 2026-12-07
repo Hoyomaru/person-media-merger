@@ -21,7 +21,6 @@ from pmm.web.nav import make_place, nav_counts
 
 router = APIRouter()
 
-SKIP_STATES = ("skipped", "undo_skipped")
 BUSY_MESSAGE = "このバッチは実行中です"
 
 
