@@ -20,8 +20,6 @@ router = APIRouter()
 
 SAMPLES = 6
 
-OLD_RUN = "pmm pre をもう一度実行してください"
-
 # questions in the order they are asked (pre-tiles 5.2), with a file still open against the question's anchor: no
 # "same" yet, no "different" to that anchor
 _QUEUE = (
