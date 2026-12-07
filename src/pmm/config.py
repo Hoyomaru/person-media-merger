@@ -14,6 +14,26 @@ ROOT_KINDS = ("person", "unsorted", "genre")
 DEFAULT_DATA_DIR = r"D:\Tools\person-media-merger-data"
 
 
+def _is_full_path(path: str) -> bool:
+    r"""C:\... or \\server\share\...: a relative path would mean another place depending on where pmm was started."""
+    return bool(ntpath.splitdrive(path)[0]) and ntpath.isabs(path)
+
+
+def _limits(section: str, obj: Any, counts: tuple[str, ...] = (), ratios: tuple[str, ...] = (),
+            sims: tuple[str, ...] = ()) -> None:
+    """Counts are 1 or more, shares 0 to 1, similarities (cosine, NCC) -1 to 1: a value outside does not fail where
+    it is used, it quietly gives nothing (no candidates, no folders) or everything."""
+    for key in counts:
+        if getattr(obj, key) < 1:
+            raise ValueError(f"[{section}] {key} は 1 以上にしてください: {getattr(obj, key)!r}")
+    for key in ratios:
+        if not 0 <= getattr(obj, key) <= 1:
+            raise ValueError(f"[{section}] {key} は 0〜1 にしてください: {getattr(obj, key)!r}")
+    for key in sims:
+        if not -1 <= getattr(obj, key) <= 1:
+            raise ValueError(f"[{section}] {key} は -1〜1 にしてください: {getattr(obj, key)!r}")
+
+
 @dataclass(frozen=True)
 class Root:
     name: str
@@ -28,6 +48,10 @@ class Root:
             raise ValueError(f"[[roots]] の kind {self.kind!r} は使えません。{'・'.join(ROOT_KINDS)} のどれかにしてください")
         if not self.retreat_base:
             object.__setattr__(self, "retreat_base", self.path)
+        for key in ("path", "retreat_base"):
+            if not _is_full_path(getattr(self, key)):
+                raise ValueError(f"[[roots]] {self.name!r} の {key} は C:\\... や \\\\サーバー\\共有\\... の形の完全なパスにしてください: "
+                                 f"{getattr(self, key)!r}")
 
 
 @dataclass(frozen=True)
@@ -78,12 +102,18 @@ class FolderSettings:
     min_faced_files: int = 3
     prior_min_majority: float = 0.6
 
+    def __post_init__(self) -> None:
+        _limits("folder", self, ("min_faced_files",), ("cluster_majority", "single_person_ratio", "prior_min_majority"))
+
 
 @dataclass(frozen=True)
 class FacesSettings:
     reps_per_person_per_video: int = 5
     main_image_area_ratio: float = 0.5
     main_video_presence: float = 0.3
+
+    def __post_init__(self) -> None:
+        _limits("faces", self, ("reps_per_person_per_video",), ("main_image_area_ratio", "main_video_presence"))
 
 
 @dataclass(frozen=True)
@@ -111,6 +141,11 @@ class PeopleSettings:
     unknown_dir: str = "人物不明"
 
     def __post_init__(self) -> None:
+        _limits("people", self, ("max_faces_per_folder", "reps_per_folder", "knn_k", "partners_per_folder"),
+                ("min_det_score", "multi_share"), ("cluster_sim", "propose_threshold", "review_threshold"))
+        if self.review_threshold > self.propose_threshold:  # below review, nothing is shown; between them, asked
+            raise ValueError(f"[people] review_threshold は propose_threshold 以下にしてください: review={self.review_threshold}、"
+                             f"propose={self.propose_threshold}")
         parts = [x for x in self.unknown_dir.replace("/", "\\").split("\\") if x]
         if self.unknown_dir and (":" in self.unknown_dir or self.unknown_dir[:1] in ("\\", "/") or ".." in parts
                                  or not parts):
@@ -129,6 +164,10 @@ class PreSettings:
     # spec 2026-11-23-pre-tiles 5.1: each group joins its most alike group into one question at least this alike
     ask_join: float = 0.55
     ask_max_tiles: int = 60  # at most this many tiles in one question, the rest go to further questions
+
+    def __post_init__(self) -> None:
+        _limits("pre", self, ("max_group", "match_top", "ask_max_tiles"), ("faceless_share",),
+                ("group_sim", "join_sim", "scene_check", "ask_join"))
 
 
 @dataclass(frozen=True)
@@ -165,7 +204,7 @@ class CleanupSettings:
     offered, and are removed with it when the owner says so."""
     junk_names: tuple[str, ...] = ("Thumbs.db", "desktop.ini", ".DS_Store")
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # names with a photo, video or sidecar extension: Settings refuses them
         for n in self.junk_names:
             if not n or "\\" in n or "/" in n or n.strip(".") == "":
                 raise ValueError(f"[cleanup] junk_names にはファイル名だけを書いてください: {n!r}")
@@ -181,6 +220,9 @@ class DupSettings:
     partial_min_frames: int = 10
     gpu_search: bool = True  # DINOv2 nearest-frame search on the GPU (falls back to the CPU); framegrab too
 
+    def __post_init__(self) -> None:
+        _limits("dup", self, ratios=("video_match_ratio", "full_duration_ratio"))
+
 
 @dataclass(frozen=True)
 class FramegrabSettings:
@@ -189,6 +231,9 @@ class FramegrabSettings:
     fine_min_inliers: int = 30
     fine_min_ncc: float = 0.9
     not_grab_scale: float = 1.25
+
+    def __post_init__(self) -> None:
+        _limits("framegrab", self, ("coarse_top_k",), sims=("coarse_min_sim", "fine_min_ncc"))
 
 
 @dataclass(frozen=True)
@@ -203,6 +248,15 @@ class MoveSettings:
     def __post_init__(self) -> None:
         if self.db_backups_keep < 1:  # used to fail only when a move batch ran, after the plan was made
             raise ValueError(f"[move] db_backups_keep は 1 以上にしてください: {self.db_backups_keep!r}")
+        # each is one folder name under a root (or retreat_dir): a path or "..", and retreats land outside it
+        for key in ("retreat_dup_dirname", "retreat_framegrab_dirname"):
+            name = getattr(self, key)
+            if not name.strip(" .") or name != name.rstrip(" .") or set(name) & _BAD_NAME_CHARS:
+                raise ValueError(f"[move] {key} はフォルダの名前だけを書いてください（空・. ・..・末尾の空白や点と \\ / : * ? \" < > | は使えません）: "
+                                 f"{name!r}")
+        if name_key(self.retreat_dup_dirname) == name_key(self.retreat_framegrab_dirname):
+            raise ValueError("[move] retreat_dup_dirname と retreat_framegrab_dirname は別の名前にしてください: "
+                             f"{self.retreat_dup_dirname!r}")
 
 
 @dataclass(frozen=True)
@@ -245,6 +299,9 @@ class SearchSettings:
     idle_unload_s: int = 600  # the face model is let go after this long without a search
     top_k: int = 20
     use_gpu: bool = True
+
+    def __post_init__(self) -> None:
+        _limits("search", self, ("max_upload_bytes", "top_k"))
 
 
 @dataclass(frozen=True)
@@ -298,6 +355,7 @@ class Settings:
     cleanup: CleanupSettings = field(default_factory=CleanupSettings)
 
     def __post_init__(self) -> None:
+        _check_junk_names(self.cleanup.junk_names, self.media)
         _check_roots(self.roots)
         _check_retreat_dir(self.roots, self.move.retreat_dir)
         self._add_target_root()
@@ -331,6 +389,16 @@ class Settings:
     @property
     def models_dir(self) -> Path:
         return self.data_dir / "models"
+
+
+def _check_junk_names(names: tuple[str, ...], media: MediaSettings) -> None:
+    """The cleanup removes files with these names: never a photo, video or sidecar ("cover.jpg" would go with its
+    folder, and nothing records it)."""
+    kept = {*media.image_exts, *media.video_exts, *media.sidecar_exts}
+    for n in names:
+        ext = ntpath.splitext(n.rstrip(" ."))[1].lower()  # Windows drops trailing dots and spaces from a name
+        if ext in kept:
+            raise ValueError(f"[cleanup] junk_names に写真・動画・サイドカーの拡張子（{ext}）の名前は書けません: {n!r}")
 
 
 def _path_key(path: str) -> str:

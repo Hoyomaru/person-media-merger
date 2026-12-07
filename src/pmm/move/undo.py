@@ -109,6 +109,9 @@ def undo_batch(
 ) -> UndoReport:
     if conn.execute("SELECT 1 FROM batches WHERE id=?", (batch_id,)).fetchone() is None:
         raise ValueError(f"unknown batch {batch_id}")
+    from pmm.fpsettings import check_fp_settings
+
+    check_fp_settings(conn, settings)  # FingerprintSettingsChanged: every video would read as changed
     with claim_batch(conn, settings, batch_id, "undo"):  # BatchBusy: nothing touched
         return _undo_claimed(conn, settings, batch_id, mover)
 

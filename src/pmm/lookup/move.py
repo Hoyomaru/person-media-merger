@@ -232,7 +232,10 @@ def run_lookup_move(conn: sqlite3.Connection, settings: Settings, file_ids: list
     """One click: check the snapshot and that no move is running (else SnapshotRequired / BatchBusy, nothing
     written), plan, set the duplicates aside (their own dup_retreat batch), move the rest into dest_dir (a
     person_move batch), then remove what the move emptied in `folders` (and below). PlanBlocked when nothing
-    would move."""
+    would move. FingerprintSettingsChanged (nothing written) when the fingerprint settings are not the database's."""
+    from pmm.fpsettings import check_fp_settings
+
+    check_fp_settings(conn, settings)  # before the duplicates' batch: the click is all or nothing
     status = snapshot.check()
     if not status.ok:
         raise SnapshotRequired(status.message)

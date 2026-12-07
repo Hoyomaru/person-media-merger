@@ -694,9 +694,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _dispatch_reported(args) -> int:
+    from pmm.fpsettings import FingerprintSettingsChanged
+
     try:
         return _dispatch(args)
-    except SchemaMismatch as e:
+    except (SchemaMismatch, FingerprintSettingsChanged) as e:
         print(e, file=sys.stderr)
         return 2
     except ConfigError as e:

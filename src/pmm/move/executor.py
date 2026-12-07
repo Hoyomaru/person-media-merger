@@ -123,6 +123,9 @@ def execute_batch(
 ) -> BatchReport:
     if conn.execute("SELECT 1 FROM batches WHERE id=?", (batch_id,)).fetchone() is None:
         raise ValueError(f"unknown batch {batch_id}")
+    from pmm.fpsettings import check_fp_settings
+
+    check_fp_settings(conn, settings)  # FingerprintSettingsChanged: every video would read as changed
     status = snapshot.check()
     if not status.ok:
         raise SnapshotRequired(status.message)  # nothing touched: no backup, no state change

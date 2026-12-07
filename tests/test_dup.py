@@ -144,9 +144,9 @@ def test_unrelated_videos_not_grouped(env):
 
 def test_suggest_keep_prefers_resolution_then_size_then_person_root():
     roots = {
-        "P": Root("P", "/p", "person"),
-        "G": Root("G", "/g", "genre"),
-        "U": Root("U", "/u", "unsorted"),
+        "P": Root("P", r"\\nas\p", "person"),
+        "G": Root("G", r"\\nas\g", "genre"),
+        "U": Root("U", r"\\nas\u", "unsorted"),
     }
 
     def m(id, w=100, h=100, size=10, root="U", mtime_ns=5):
@@ -469,7 +469,7 @@ def _q(value):
 
 
 def test_enlarged_copy_counts_at_its_source_size_and_the_original_is_kept():
-    roots = {"U": Root("U", "/u", "unsorted")}
+    roots = {"U": Root("U", r"\\nas\u", "unsorted")}
     common = {"root": "U", "mtime_ns": 5, "fp": "f", "detail_fp": "f"}
     orig = {"id": 1, "width": 1920, "height": 1080, "size": 74, "detail_q": _q(0.67), **common}
     up4k = {"id": 2, "width": 3840, "height": 2160, "size": 113, "detail_q": _q(0.10), **common}
@@ -534,7 +534,7 @@ def test_unreadable_image_is_remembered_but_nas_trouble_is_retried(tmp_path, env
 
 
 def test_video_data_per_pixel_is_counted_per_second():
-    roots = {"U": Root("U", "/u", "unsorted")}
+    roots = {"U": Root("U", r"\\nas\u", "unsorted")}
     a = {"id": 1, "width": 100, "height": 100, "size": 100, "duration": 10.0, "root": "U", "mtime_ns": 5}
     b = {"id": 2, "width": 100, "height": 100, "size": 105, "duration": 10.9, "root": "U", "mtime_ns": 5}
     assert suggest_keep([a, b], roots) == 1  # b is larger only because it is longer
@@ -588,7 +588,7 @@ def test_only_clear_bitrate_outliers_are_reported(env):
 
 
 def test_keep_prefers_a_normal_bitrate_over_an_outlier_of_the_same_resolution():
-    roots = {"U": Root("U", "/u", "unsorted")}
+    roots = {"U": Root("U", r"\\nas\u", "unsorted")}
     normal = {"id": 1, "width": 1920, "height": 1080, "size": 100, "duration": 60.0, "root": "U", "mtime_ns": 5}
     bloated = dict(normal, id=2, size=900)
     assert suggest_keep([normal, bloated], roots) == 2  # without the outlier list: more data wins
@@ -631,7 +631,7 @@ def test_outlier_label_reaches_the_group_detail(env):
 def test_keep_reason_follows_the_choice():
     from pmm.dup.keep import explain_keep
 
-    roots = {"P": Root("P", "/p", "person"), "U": Root("U", "/u", "unsorted")}
+    roots = {"P": Root("P", r"\\nas\p", "person"), "U": Root("U", r"\\nas\u", "unsorted")}
     common = {"mtime_ns": 5, "fp": "f", "detail_fp": "f", "duration": None}
     big = {"id": 1, "width": 1920, "height": 1080, "size": 900, "root": "U", **common}
     small = {"id": 2, "width": 640, "height": 360, "size": 100, "root": "U", **common}

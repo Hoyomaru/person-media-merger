@@ -154,6 +154,7 @@ class Watcher:
     def do_move(self, job: MoveJob, mover=None):
         """On any thread (it may take a while on the NAS): the move itself. The MoveResult, or a MoveOutcome saying
         why nothing moved. Touches only the database and the files, never Explorer or the window."""
+        from pmm.fpsettings import FingerprintSettingsChanged
         from pmm.lookup.move import run_lookup_move
         from pmm.move.claim import BatchBusy
         from pmm.move.person_plan import PlanBlocked
@@ -171,7 +172,7 @@ class Watcher:
             return MoveOutcome(snapshot_words(self.settings), None, False)
         except BatchBusy:
             return MoveOutcome(BUSY_WORDS, None, False)
-        except PlanBlocked as e:
+        except (PlanBlocked, FingerprintSettingsChanged) as e:
             return MoveOutcome(str(e), None, False)
         finally:
             conn.close()
