@@ -9,6 +9,13 @@ from starlette.responses import PlainTextResponse, Response
 COOKIE_NAME = "pmm_session"
 TOKEN_HEADER = "x-pmm-token"
 _SAFE_METHODS = frozenset({"GET", "HEAD"})
+# Only this app's own scripts, pictures and requests: a file name or folder name shown on a page can never run as
+# a script or load something from elsewhere. Inline style attributes stay allowed (the pages size pictures with
+# them); data: pictures are the grey square of a picture that cannot be read and the face crops of the search.
+_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+).encode("ascii")
 
 
 def _eq(a: str, b: str) -> bool:
@@ -85,7 +92,9 @@ class SecurityMiddleware:
                 if is_html and b"cache-control" not in names:
                     hdrs.append((b"cache-control", b"no-store"))
                 hdrs.append((b"x-frame-options", b"DENY"))
-                hdrs.append((b"content-security-policy", b"frame-ancestors 'none'"))
+                hdrs.append((b"content-security-policy", _CSP))
+                hdrs.append((b"x-content-type-options", b"nosniff"))  # a file is never read as a script by its content
+                hdrs.append((b"referrer-policy", b"no-referrer"))  # the address (and the /open?t= token) stays here
                 message = {**message, "headers": hdrs}
             await send(message)
 

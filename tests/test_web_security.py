@@ -93,7 +93,11 @@ def test_authed_get_ok_with_security_headers(authed):
     assert r.status_code == 200
     assert r.headers["cache-control"] == "no-store"
     assert r.headers["x-frame-options"] == "DENY"
-    assert r.headers["content-security-policy"] == "frame-ancestors 'none'"
+    csp = r.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in csp and "script-src 'self';" in csp and "object-src 'none'" in csp
+    assert "unsafe-eval" not in csp and "script-src 'self' 'unsafe-inline'" not in csp
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["referrer-policy"] == "no-referrer"
     assert authed.get("/static/app.js", headers=OK_HOST).status_code == 200
     r404 = authed.get("/nope", headers=OK_HOST)
     assert r404.status_code == 404
