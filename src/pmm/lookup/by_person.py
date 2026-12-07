@@ -13,6 +13,7 @@ from pmm.fs.winmove import move_no_replace
 from pmm.lookup.index import LookupIndex
 from pmm.lookup.move import MoveResult, PlanBlocked, run_lookup_move
 from pmm.lookup.view import Cand, _path, judge
+from pmm.move.executor import OneBackup
 
 TIERS = ("確実", "高", "中")
 SURE_GAP = 0.10  # 確実 by faces: the person's files lead the next other person by this much (median), 2026-11-29
@@ -250,7 +251,7 @@ def still_same(index: LookupIndex, person: tuple[str, str], picks: list[Pick],
 
 
 def move_group(conn: sqlite3.Connection, settings: Settings, index: LookupIndex, person: tuple[str, str],
-               picks: list[Pick], snapshot, mover=move_no_replace) -> GroupMove:
+               picks: list[Pick], snapshot, mover=move_no_replace, backup: OneBackup | None = None) -> GroupMove:
     """One click: the files of the picked folders still the same, into the person's folder, by one
     run_lookup_move (SnapshotRequired / BatchBusy as it raises them). Nothing left: GroupMove(None, changed), no
     batch."""
@@ -262,7 +263,8 @@ def move_group(conn: sqlite3.Connection, settings: Settings, index: LookupIndex,
         raise ValueError("移す先の人物別フォルダが分かりません")
     fids = [f for r in rows for f in r.take]
     try:
-        result = run_lookup_move(conn, settings, fids, p.dest, [r.path for r in rows], snapshot, mover)
+        result = run_lookup_move(conn, settings, fids, p.dest, [r.path for r in rows], snapshot, mover,
+                                 backup=backup)
     except PlanBlocked:
         return GroupMove(None, changed)
     return GroupMove(result, changed)
@@ -330,12 +332,13 @@ def run_plan(conn: sqlite3.Connection, settings: Settings, index: LookupIndex, s
     stays in Pre and is counted). A person's rows leave the plan once their move ran (its batch is in the
     history). SnapshotRequired / BatchBusy before a person's move: raised, that person and the rest stay in the
     plan. A move that stopped (the NAS not answering): the run stops there. `after(batch id)` runs after each
-    batch (the lumps); `progress(PlanRun)` after each person."""
+    batch (the lumps); `progress(PlanRun)` after each person. The whole run keeps one copy of the database."""
     rows = planned(conn)
     people: dict[tuple[str, str], list[PlanRow]] = {}
     for r in rows.values():
         people.setdefault(r.person, []).append(r)
     run = PlanRun(people_total=len(people))
+    backup = OneBackup()
     for person, mine in people.items():
         p = index.people.get(person)
         run.current = p.name if p else person[1]
@@ -343,7 +346,7 @@ def run_plan(conn: sqlite3.Connection, settings: Settings, index: LookupIndex, s
             progress(run)
         try:
             got = move_group(conn, settings, index, person, [Pick(r.folder, r.tier, r.mark, r.whole) for r in mine],
-                             snapshot, mover)
+                             snapshot, mover, backup)
         except ValueError:  # the person's folder is not known any more: nothing of theirs can move
             got = GroupMove(None, len(mine))
         remove_from_plan(conn, [r.folder for r in mine])
