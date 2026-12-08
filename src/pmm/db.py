@@ -17,7 +17,7 @@ from pathlib import Path
 #   4. Add a Step to _STEPS with its own SQL, from the old version to the new one. tests/test_db_schema.py upgrades
 #      the saved schema with it and checks the result has the same tables, columns, indexes and triggers as a new
 #      database.
-SCHEMA_VERSION = "24"
+SCHEMA_VERSION = "25"
 OLDEST_VERSION = "24"  # the oldest database this tool opens: _STEPS go from here to SCHEMA_VERSION
 _OLD_PMM = "a1d5282"  # the last commit that still upgrades databases of versions 2 to 23 to version 24
 
@@ -32,7 +32,13 @@ class Step:
     fk_off: bool = False
 
 
-_STEPS: tuple[Step, ...] = ()
+def _to_25(conn: sqlite3.Connection) -> None:
+    """Indexes for the lookups by file (undo_blockers) and by folder (relocate's placed)."""
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_move_ops_file ON move_ops(file_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_placed_path ON placed(path)")
+
+
+_STEPS: tuple[Step, ...] = (Step("24", _to_25),)
 
 
 def version_problem(found: str | None) -> str | None:

@@ -150,6 +150,8 @@ CREATE TABLE IF NOT EXISTS move_ops (
 );
 CREATE INDEX IF NOT EXISTS idx_move_ops_batch ON move_ops(batch_id, seq);
 CREATE INDEX IF NOT EXISTS idx_move_ops_batch_file ON move_ops(batch_id, file_id);
+-- the batches that moved a file (undo_blockers: which later batches touched this batch's files)
+CREATE INDEX IF NOT EXISTS idx_move_ops_file ON move_ops(file_id);
 
 CREATE TABLE IF NOT EXISTS created_dirs (
     id INTEGER PRIMARY KEY,
@@ -290,6 +292,7 @@ CREATE TABLE IF NOT EXISTS placed (
     path TEXT NOT NULL,
     batch_id INTEGER NOT NULL REFERENCES batches(id)
 );
+CREATE INDEX IF NOT EXISTS idx_placed_path ON placed(path);  -- relocate looks a folder up once per moved file
 
 CREATE TABLE IF NOT EXISTS dir_ops (
     id INTEGER PRIMARY KEY,

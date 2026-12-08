@@ -11,7 +11,7 @@ from pmm.db import SCHEMA_VERSION, SchemaMismatch, Step, open_db
 from pmm.menu.state import read_state
 
 # schema.sql's SHA-256 (line ends as LF) at SCHEMA_VERSION. When schema.sql changes, the version goes up with it.
-SCHEMA_SHA256 = ("24", "a908e9da724747b8f7a18ab546d012796ea21564fd4a2f0344a82620ce29cf66")
+SCHEMA_SHA256 = ("25", "fedcc8d68d3dda2af592d6be0c1982301bde0d2381e385a54a88cdff089936ca")
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -74,6 +74,26 @@ def test_step_makes_the_same_database_as_a_new_one(tmp_path, step):
     finally:
         upgraded.close()
         fresh.close()
+
+
+def test_lookups_by_file_and_by_folder_use_an_index(tmp_path):
+    """undo_blockers looks up the batches of each file this batch moved; relocate looks up a folder in placed once
+    per moved file. Without their indexes both read the whole table every time."""
+    from pmm.move.undo import undo_blockers
+
+    conn = open_db(tmp_path / "pmm.sqlite")
+    try:
+        seen: list[str] = []
+        conn.set_trace_callback(seen.append)
+        undo_blockers(conn, 1)
+        conn.set_trace_callback(None)
+        sql = next(q for q in seen if "FROM batches b JOIN move_ops n" in q)
+        plan = " / ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql))
+        assert "SEARCH n USING INDEX idx_move_ops_file" in plan, plan
+        plan = " / ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN SELECT 1 FROM placed WHERE path=?", ("x",)))
+        assert "idx_placed_path" in plan, plan
+    finally:
+        conn.close()
 
 
 # The upgrade itself, with a made-up version above today's (no real step exists yet).
