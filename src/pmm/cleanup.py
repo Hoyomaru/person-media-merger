@@ -234,24 +234,21 @@ def clean(conn: sqlite3.Connection, settings: Settings, picks: list[tuple[str, b
             out["skipped"].append({"path": path, "reason": "junk_not_allowed"})
         else:
             todo.append((f, bool(junk_ok)))
-    rows: list[tuple] = []
-    try:
-        for f, junk_ok in sorted(todo, key=lambda t: -_key(t[0].path).count("\\")):  # deepest first
-            done: list[tuple[str, list[str]]] = []
-            try:
-                _remove(f.path, scope, junk_ok, done, out["files"])
-            except _Kept:
-                out["skipped"].append({"path": f.path, "reason": "changed"})
-            except OSError as e:
-                out["skipped"].append({"path": f.path, "reason": "changed" if e.errno in (39, 41, 145) else
-                                       f"error:{e.errno}"})
-            for folder, names in done:
-                rows.append((now, f.root, folder, json.dumps(names, ensure_ascii=False)))
-                out["removed"].append(folder)
-    finally:
-        if rows:
-            conn.executemany("INSERT INTO cleaned_dirs(run, root, path, removed_files) VALUES (?,?,?,?)", rows)
-            conn.commit()
+    for f, junk_ok in sorted(todo, key=lambda t: -_key(t[0].path).count("\\")):  # deepest first
+        done: list[tuple[str, list[str]]] = []
+        try:
+            _remove(f.path, scope, junk_ok, done, out["files"])
+        except _Kept:
+            out["skipped"].append({"path": f.path, "reason": "changed"})
+        except OSError as e:
+            out["skipped"].append({"path": f.path, "reason": "changed" if e.errno in (39, 41, 145) else
+                                   f"error:{e.errno}"})
+        finally:  # each picked folder's removals are recorded before the next is touched: a run cut short (the
+            if done:  # power, the process) still knows every folder it removed, so an undo can make it again
+                conn.executemany("INSERT INTO cleaned_dirs(run, root, path, removed_files) VALUES (?,?,?,?)",
+                                 [(now, f.root, folder, json.dumps(names, ensure_ascii=False)) for folder, names in done])
+                conn.commit()
+                out["removed"] += [folder for folder, _ in done]
     return out
 
 

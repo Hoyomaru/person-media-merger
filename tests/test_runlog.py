@@ -54,6 +54,56 @@ def test_bar_redraws_keep_only_the_last_state(tmp_path: Path):
     assert "10%" not in text and "50%" not in text
 
 
+def test_a_bar_without_newlines_keeps_only_its_last_state_in_memory():
+    got: list[str] = []
+    sink = runlog._LineSink(got.append)
+    for i in range(10_000):
+        sink.feed(f"\r[analyze] {i}")
+    assert len(sink._buf) < 40  # not every redraw of hours of progress
+    sink.feed("\n")
+    assert got == ["[analyze] 9999"]
+
+
+class _FailingLog(io.StringIO):
+    """A log file that stops taking writes (the disk filled, the share went away) after the first line."""
+
+    def __init__(self):
+        super().__init__()
+        self.lines = 0
+
+    def write(self, text):
+        self.lines += 1
+        if self.lines > 1:
+            raise OSError(28, "No space left on device")
+        return super().write(text)
+
+    def close(self):
+        if not self.closed:
+            super().close()
+            raise OSError(28, "No space left on device")
+
+
+def test_a_log_that_stops_taking_writes_never_fails_the_command(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setattr(runlog, "open", lambda *a, **k: _FailingLog(), raising=False)
+
+    def body():
+        print("途中まで")
+        return 0
+
+    assert runlog.run_logged(tmp_path, "pmm scan", body) == 0
+    assert "途中まで" in capsys.readouterr().out
+
+
+def test_a_log_that_stops_taking_writes_does_not_hide_the_crash(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(runlog, "open", lambda *a, **k: _FailingLog(), raising=False)
+
+    def body():
+        raise PermissionError(13, "the NAS said no")
+
+    with pytest.raises(PermissionError):  # the command's own error, not the log's
+        runlog.run_logged(tmp_path, "pmm scan", body)
+
+
 def test_isatty_answers_for_the_console(tmp_path: Path, monkeypatch):
     class Tty(io.StringIO):
         def isatty(self):

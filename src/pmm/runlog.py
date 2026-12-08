@@ -80,6 +80,8 @@ class _LineSink:
         while "\n" in self._buf:
             line, self._buf = self._buf.split("\n", 1)
             self._emit(line)
+        if "\r" in self._buf:  # a bar redrawn for hours without a newline: keep only its last state, not every redraw
+            self._buf = self._buf.rsplit("\r", 1)[-1]
 
     def flush_rest(self) -> None:
         if self._buf:
@@ -199,15 +201,19 @@ def run_logged(data_dir: Path | None, label: str, body: Callable[[], int],
 
     lock = threading.RLock()
 
-    def write_line(line: str) -> None:
+    def put(text: str) -> None:
         with lock:
-            f.write(f"{now():%H:%M:%S} {line}\n")
-            f.flush()
+            try:
+                f.write(text)
+                f.flush()
+            except (OSError, ValueError):  # the disk filled, the share went away: the record is a help, never a
+                pass  # reason to fail the command or to hide what the command itself raised
+
+    def write_line(line: str) -> None:
+        put(f"{now():%H:%M:%S} {line}\n")
 
     def mark(text: str) -> None:
-        with lock:
-            f.write(f"==== {now():%Y-%m-%d %H:%M:%S} {text}\n")
-            f.flush()
+        put(f"==== {now():%Y-%m-%d %H:%M:%S} {text}\n")
 
     mark(f"{label} 開始（pid {os.getpid()}）")
     out_sink, err_sink = _LineSink(write_line), _LineSink(lambda line: write_line(f"[stderr] {line}"))
@@ -247,4 +253,7 @@ def run_logged(data_dir: Path | None, label: str, body: Callable[[], int],
             root.removeHandler(h)
         sys.stdout, sys.stderr = old_out, old_err
         with lock:
-            f.close()
+            try:
+                f.close()
+            except OSError:
+                pass

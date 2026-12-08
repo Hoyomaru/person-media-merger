@@ -32,6 +32,22 @@ class BatchReport:
 _Stop = Stop  # shared with undo (move/verify.py)
 
 
+class OneBackup:
+    """One copy of the database for one action of the owner (a click that runs a duplicates' batch and a move, a
+    plan run of many people): taken when the first batch of it starts and shared by the rest, so the copy from before
+    the action is not pruned away by the action's own batches (db_backups_keep)."""
+
+    def __init__(self) -> None:
+        self.path: Path | None = None
+
+    def take(self, conn: sqlite3.Connection, settings: Settings, batch_id: int) -> Path:
+        if self.path is None:
+            self.path = backup_db(
+                conn, Path(settings.data_dir) / "backups", f"batch-{batch_id}", settings.move.db_backups_keep
+            )
+        return self.path
+
+
 def journal_path(settings: Settings, batch_id: int) -> Path:
     return Path(settings.data_dir) / "journal" / f"batch-{batch_id}.jsonl"
 
@@ -115,7 +131,10 @@ def execute_batch(
     batch_id: int,
     snapshot: SnapshotCheckerProtocol,
     mover: Mover = move_no_replace,
+    backup: OneBackup | None = None,
 ) -> BatchReport:
+    """Run a batch. `backup`: the action's one copy of the database (taken here if it was not yet); none given, the
+    batch takes its own."""
     if conn.execute("SELECT 1 FROM batches WHERE id=?", (batch_id,)).fetchone() is None:
         raise ValueError(f"unknown batch {batch_id}")
     from pmm.fpsettings import check_fp_settings
@@ -125,11 +144,11 @@ def execute_batch(
     if not status.ok:
         raise SnapshotRequired(status.message)  # nothing touched: no backup, no state change
     with claim_batch(conn, settings, batch_id, "execute"):  # BatchBusy: nothing touched
-        return _execute_claimed(conn, settings, batch_id, status, mover)
+        return _execute_claimed(conn, settings, batch_id, status, mover, backup or OneBackup())
 
 
 def _execute_claimed(
-    conn: sqlite3.Connection, settings: Settings, batch_id: int, status, mover: Mover
+    conn: sqlite3.Connection, settings: Settings, batch_id: int, status, mover: Mover, backup: OneBackup
 ) -> BatchReport:
     batch = conn.execute("SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()  # state as of the claim
     if batch["state"] not in ("planned", "running"):
@@ -153,12 +172,9 @@ def _execute_claimed(
             report.errors += [(i, "dir_ambiguous") for i in unsure]  # kept apart from move op ids
             return report
 
-    backup = backup_db(
-        conn, Path(settings.data_dir) / "backups", f"batch-{batch_id}", settings.move.db_backups_keep
-    )
     conn.execute(
         "UPDATE batches SET db_backup=?, snapshot_name=?, state='running' WHERE id=?",
-        (str(backup), status.newest_name, batch_id),
+        (str(backup.take(conn, settings, batch_id)), status.newest_name, batch_id),
     )
     conn.commit()
 

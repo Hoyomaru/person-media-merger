@@ -56,6 +56,18 @@ def test_run_moves_every_person_and_empties_the_plan(env):
     assert [s.people_done for s in seen][-1] == 2
 
 
+def test_run_keeps_one_copy_of_the_database(env):
+    # one per batch would prune the copy from before the run away (db_backups_keep) when many people move
+    pre(env, r"a\1.jpg")
+    pre(env, r"q\1.jpg", person=Q)
+    plan_all(env)
+    plan_all(env, person=Q)
+    rep = run_plan(env.conn, env.settings, ix(env), FakeSnapshot())
+    copies = {env.conn.execute("SELECT db_backup FROM batches WHERE id=?", (b,)).fetchone()[0] for b in rep.batch_ids}
+    assert len(rep.batch_ids) == 2 and len(copies) == 1 and None not in copies
+    assert len(os.listdir(env.settings.data_dir / "backups")) == 1
+
+
 def test_folder_changed_since_planned_stays_and_leaves_the_plan(env):
     pre(env, r"a\1.jpg")
     pre(env, r"a\2.jpg")

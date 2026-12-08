@@ -5,78 +5,26 @@
 (function () {
   const root = document.querySelector(".bp");
   if (!root) return;
-  const said = document.getElementById("bp-result");  // what the last step did (an error is a toast)
+  // what the last step did, kept across the reload (an error is a toast; undo is in the move history)
+  const say = pmmKeptSay("pmm_bp_said", document.getElementById("bp-result"));
 
-  root.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", async () => {
-    try { await pmmPost("/pre/by-person/open", { path: b.dataset.open }); }
-    catch (e) { pmmError(e, "開けませんでした"); }
-  }));
-
-  try {  // what the last move said, kept across the reload (undo is in the move history)
-    const last = JSON.parse(sessionStorage.getItem("pmm_bp_said") || "null");
-    sessionStorage.removeItem("pmm_bp_said");
-    if (last) said.textContent = last.text;
-  } catch (_) { /* no storage: the result is not shown again */ }
-
-  const say = (text, to) => {
-    try { sessionStorage.setItem("pmm_bp_said", JSON.stringify({ text })); } catch (_) { /* no storage */ }
-    if (to) location.href = to; else location.reload();
-  };
-
-  root.querySelectorAll("[data-unplan]").forEach((b) => b.addEventListener("click", async () => {
-    b.disabled = true;
-    try {
-      await pmmPost("/pre/by-person/plan/remove", { folders: [{ root: b.dataset.root, rel: b.dataset.rel }] });
-      location.reload();
-    } catch (e) { pmmError(e); b.disabled = false; }
-  }));
-
-  root.querySelectorAll("[data-unskip]").forEach((b) => b.addEventListener("click", async () => {
-    b.disabled = true;
-    try {
-      await pmmPost("/pre/by-person/unskip", { folders: [{ root: b.dataset.root, rel: b.dataset.rel }] });
-      location.reload();
-    } catch (e) { pmmError(e); b.disabled = false; }
-  }));
+  pmmOpenButtons(root);
+  const folderOf = (b) => ({ folders: [{ root: b.dataset.root, rel: b.dataset.rel }] });
+  pmmPostThenReload(root, "[data-unplan]", "/pre/by-person/plan/remove", folderOf);
+  pmmPostThenReload(root, "[data-unskip]", "/pre/by-person/unskip", folderOf);
 
   // the plan page: まとめて移す, then follow the run until it ends
   const progress = document.getElementById("bp-progress");
   if (progress) {
     const n = (x) => Number(x || 0).toLocaleString();
-    const summary = (r) => {
-      const parts = [`${n(r.moved)} 件移しました` + (r.dups ? `（重複 ${n(r.dups)} 件はよけました）` : "")];
-      if (r.changed) parts.push(`予定に入れたときから変わっていたので移さなかったフォルダ ${n(r.changed)}`);
-      const skipped = Object.values(r.skipped || {}).reduce((s, x) => s + x, 0);
-      if (skipped) parts.push(`動かさなかったファイル ${n(skipped)}`);
-      if (r.left) parts.push(`Pre に残したファイルがあるフォルダ ${n(r.left)}`);
-      if (r.stopped && r.stopped.length) parts.push(`途中で止まった人: ${r.stopped.join("、")}（移動の履歴で続きを動かせます）`);
-      parts.push("取り消しは移動の履歴から");
-      return parts.join("。");
+    const words = {
+      changed: "予定に入れたときから変わっていたので移さなかったフォルダ",
+      left: "Pre に残したファイルがあるフォルダ",
+      stopped: "途中で止まった人",
     };
-    const watch = async () => {
-      let missed = false;  // a failed look is said once, not every 3 seconds
-      for (;;) {
-        let s;
-        try { s = await pmmGet("/pre/by-person/plan/progress"); }
-        catch (e) {
-          // the move goes on in the server: one failed look is not the end, ask again (a stale page, 403, would not mend)
-          if (e.status === 403) { progress.textContent = ""; pmmError(e); return; }
-          if (!missed) pmmError(e, "移動の進み具合を確かめられませんでした");
-          missed = true;
-          progress.textContent = "進み具合を確かめられませんでした（3 秒後にもう一度確かめます）";
-          await new Promise((ok) => setTimeout(ok, 3000));
-          continue;
-        }
-        const r = s.run;
-        if (s.running) {
-          progress.textContent = r ? `移しています: ${r.current || "…"}（${r.people_done} / ${r.people_total} 人）・移した ${n(r.moved)} 件` : "移しています…";
-          await new Promise((ok) => setTimeout(ok, 1000));
-          continue;
-        }
-        say([s.error, r ? summary(r) : ""].filter(Boolean).join("。"));
-        return;
-      }
-    };
+    const watch = () => pmmFollowRun("/pre/by-person/plan/progress", progress,
+      (r) => `移しています: ${r.current || "…"}（${r.people_done} / ${r.people_total} 人）・移した ${n(r.moved)} 件`,
+      (s) => say([s.error, s.run ? pmmMoveSummary(s.run, words) : ""].filter(Boolean).join("。")));
     const run = root.querySelector("[data-run]");
     if (run) run.addEventListener("click", async () => {
       run.disabled = true;

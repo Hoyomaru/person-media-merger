@@ -16,6 +16,7 @@ from pmm.lookup.by_person import direct_files, folder_mark
 from pmm.lookup.index import FolderKey, LookupIndex
 from pmm.lookup.move import PlanBlocked, run_lookup_move
 from pmm.lookup.view import _path
+from pmm.move.executor import OneBackup
 from pmm.move.relocate import split
 
 PICKED = ("顔なし", "未解析")  # ticked at first: most likely the same shoot as the files that went
@@ -162,7 +163,8 @@ def run_leftovers(conn: sqlite3.Connection, settings: Settings, index: LookupInd
     """Move the picked files, checked against the leftovers as they are now (not the skips): the folder's files
     the same (mark), the place one of its places, every file one left with no person; else the pick is counted as
     changed and nothing of it moves. One run_lookup_move per place (SnapshotRequired / BatchBusy raised before it);
-    a move that stopped ends the run. `after(batch id)` after each batch, `progress(LeftRun)` after each place."""
+    a move that stopped ends the run. `after(batch id)` after each batch, `progress(LeftRun)` after each place.
+    The whole run keeps one copy of the database."""
     now = {r.key: r for r in leftovers(conn, settings, index)}
     run = LeftRun()
     places: dict[str, tuple[Dest, list[int], list[str]]] = {}
@@ -178,12 +180,13 @@ def run_leftovers(conn: sqlite3.Connection, settings: Settings, index: LookupInd
         if row.path not in slot[2]:
             slot[2].append(row.path)
     run.dests_total = len(places)
+    backup = OneBackup()
     for d, fids, folders in places.values():
         run.current = d.name
         if progress:
             progress(run)
         try:
-            r = run_lookup_move(conn, settings, fids, d.path, folders, snapshot, mover)
+            r = run_lookup_move(conn, settings, fids, d.path, folders, snapshot, mover, backup=backup)
         except PlanBlocked:
             r = None
         if r is not None:

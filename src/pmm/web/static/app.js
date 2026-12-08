@@ -135,3 +135,77 @@ function pmmAnswerUndo(key, url, skipped) {
     },
   });
 }
+
+// The Pre screens that move in the background (the by-person plan, the leftovers) share the pieces below.
+
+// A message that outlives the reload after a step (what a move did): shown once in `el`, then forgotten.
+// Returns say(text, to): keep `text` and load `to` (or this page again).
+function pmmKeptSay(key, el) {
+  try {
+    const last = JSON.parse(sessionStorage.getItem(key) || "null");
+    sessionStorage.removeItem(key);
+    if (last && el) el.textContent = last.text;
+  } catch (_) { /* no storage: the result is not shown again */ }
+  return (text, to) => {
+    try { sessionStorage.setItem(key, JSON.stringify({ text })); } catch (_) { /* no storage */ }
+    if (to) location.href = to; else location.reload();
+  };
+}
+
+// Each button of `sel` in `root` sends one request, body(button), and shows the page again (put a skipped folder
+// back, take one out of the plan); it is off while the request is out and on again when it failed.
+function pmmPostThenReload(root, sel, url, body) {
+  root.querySelectorAll(sel).forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    try { await pmmPost(url, body(b)); location.reload(); }
+    catch (e) { pmmError(e); b.disabled = false; }
+  }));
+}
+
+// The 開く buttons ([data-open]) of a Pre screen: the folder opens in Explorer.
+function pmmOpenButtons(root) {
+  root.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", async () => {
+    try { await pmmPost("/pre/by-person/open", { path: b.dataset.open }); }
+    catch (e) { pmmError(e, "開けませんでした"); }
+  }));
+}
+
+// What a finished run moved, in one line. words: changed (the folders found changed), left (the folders with
+// something left), stopped (who or where the run stopped at).
+function pmmMoveSummary(r, words) {
+  const n = (x) => Number(x || 0).toLocaleString();
+  const parts = [`${n(r.moved)} 件移しました` + (r.dups ? `（重複 ${n(r.dups)} 件はよけました）` : "")];
+  if (r.changed) parts.push(`${words.changed} ${n(r.changed)}`);
+  const skipped = Object.values(r.skipped || {}).reduce((s, x) => s + x, 0);
+  if (skipped) parts.push(`動かさなかったファイル ${n(skipped)}`);
+  if (r.left) parts.push(`${words.left} ${n(r.left)}`);
+  if (r.stopped && r.stopped.length) parts.push(`${words.stopped}: ${r.stopped.join("、")}（移動の履歴で続きを動かせます）`);
+  parts.push("取り消しは移動の履歴から");
+  return parts.join("。");
+}
+
+// Follow a run in the server by asking `url` every second: line(run) words it while it goes (into `el`), end(status)
+// is called once it has ended. The run goes on whatever the page does: a failed look is said once and asked again
+// in 3 s; only a stale page (403), which would not mend, stops following.
+async function pmmFollowRun(url, el, line, end) {
+  let missed = false;
+  for (;;) {
+    let s;
+    try { s = await pmmGet(url); }
+    catch (e) {
+      if (e.status === 403) { el.textContent = ""; pmmError(e); return; }
+      if (!missed) pmmError(e, "移動の進み具合を確かめられませんでした");
+      missed = true;
+      el.textContent = "進み具合を確かめられませんでした（3 秒後にもう一度確かめます）";
+      await new Promise((ok) => setTimeout(ok, 3000));
+      continue;
+    }
+    if (s.running) {
+      el.textContent = s.run ? line(s.run) : "移しています…";
+      await new Promise((ok) => setTimeout(ok, 1000));
+      continue;
+    }
+    end(s);
+    return;
+  }
+}

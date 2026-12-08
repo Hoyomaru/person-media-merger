@@ -155,6 +155,15 @@ def test_duplicate_is_retreated_in_its_own_batch(env):
     assert (env.root("person") / "P" / "f1.jpg").exists() and not os.path.exists(folder)
 
 
+def test_a_click_keeps_one_copy_of_the_database(env):
+    ids, folder = trip(env, 2)
+    env.add("person", "P\\f0.jpg", b"photo-0")  # a duplicates' batch, then the move
+    r = go(env, ids, folder)
+    copies = {env.conn.execute("SELECT db_backup FROM batches WHERE id=?", (b,)).fetchone()[0] for b in r.batch_ids}
+    assert len(r.batch_ids) == 2 and len(copies) == 1 and None not in copies
+    assert len(os.listdir(env.settings.data_dir / "backups")) == 1
+
+
 def test_other_files_keep_the_folder(env):  # Review Focus 2
     ids, folder = trip(env)
     (env.root("unsorted") / "旅行" / "memo.txt").write_bytes(b"not in the db")

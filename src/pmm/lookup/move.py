@@ -18,7 +18,7 @@ from pmm.fs.fingerprint import full_hash
 from pmm.fs.naming import name_key, pick_free_name
 from pmm.fs.winmove import move_no_replace
 from pmm.move.claim import BatchBusy, batch_is_busy
-from pmm.move.executor import execute_batch
+from pmm.move.executor import OneBackup, execute_batch
 from pmm.move.journal import now_iso
 from pmm.move.person_plan import PlanBlocked, held_for_person
 from pmm.move.planner import PlannedOp, plan_retreat
@@ -217,10 +217,10 @@ def _tally(conn: sqlite3.Connection, bid: int, skipped: dict[str, int]) -> tuple
     return done, stopped
 
 
-def _execute(conn, settings, bid: int, snapshot, mover) -> bool:
+def _execute(conn, settings, bid: int, snapshot, mover, backup: OneBackup) -> bool:
     """Run one batch of the click; False when its own snapshot check or claim refused it (nothing of it ran)."""
     try:
-        execute_batch(conn, settings, bid, snapshot, mover)
+        execute_batch(conn, settings, bid, snapshot, mover, backup)
     except (SnapshotRequired, BatchBusy):
         return False
     return True
@@ -228,11 +228,12 @@ def _execute(conn, settings, bid: int, snapshot, mover) -> bool:
 
 def run_lookup_move(conn: sqlite3.Connection, settings: Settings, file_ids: list[int], dest_dir: str,
                     folders: list[str], snapshot, mover=move_no_replace,
-                    now: Callable[[], str] = now_iso) -> MoveResult:
+                    now: Callable[[], str] = now_iso, backup: OneBackup | None = None) -> MoveResult:
     """One click: check the snapshot and that no move is running (else SnapshotRequired / BatchBusy, nothing
     written), plan, set the duplicates aside (their own dup_retreat batch), move the rest into dest_dir (a
     person_move batch), then remove what the move emptied in `folders` (and below). PlanBlocked when nothing
-    would move. FingerprintSettingsChanged (nothing written) when the fingerprint settings are not the database's."""
+    would move. FingerprintSettingsChanged (nothing written) when the fingerprint settings are not the database's.
+    The click's batches share one copy of the database (`backup`: a longer action's own, shared further)."""
     from pmm.fpsettings import check_fp_settings
 
     check_fp_settings(conn, settings)  # before the duplicates' batch: the click is all or nothing
@@ -247,12 +248,13 @@ def run_lookup_move(conn: sqlite3.Connection, settings: Settings, file_ids: list
         raise PlanBlocked(NOTHING)
     skipped = dict(plan.skipped)
     result = MoveResult([], 0, 0, skipped, [], [], False)
+    backup = backup or OneBackup()
     if plan.dups:
         gids = _store_dups(conn, plan.dups)
         conn.commit()
         bid = plan_retreat(conn, settings, gids, "dup_retreat")
         result.batch_ids.append(bid)
-        ran = _execute(conn, settings, bid, snapshot, mover)
+        ran = _execute(conn, settings, bid, snapshot, mover, backup)
         result.dups, result.stopped = _tally(conn, bid, skipped)
         if result.stopped or not ran:
             result.stopped = True
@@ -260,7 +262,7 @@ def run_lookup_move(conn: sqlite3.Connection, settings: Settings, file_ids: list
     if any(o.state == "planned" for o in plan.ops):
         bid = _store_move(conn, plan.ops)
         result.batch_ids.append(bid)
-        ran = _execute(conn, settings, bid, snapshot, mover)
+        ran = _execute(conn, settings, bid, snapshot, mover, backup)
         result.moved, result.stopped = _tally(conn, bid, skipped)
         if result.stopped or not ran:
             result.stopped = True
