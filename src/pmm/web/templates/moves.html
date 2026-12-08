@@ -66,13 +66,13 @@
 {% elif view == "retreated" %}
 <div class="moves">
 <h1 class="title">退避したもの</h1>
-<p class="lede">重複と切り抜きの退避で、まだ取り消していないものです。消すのはエクスプローラーで、持ち主が行います。消す前に「確かめる」で、残した側がちゃんとあるかを見てください。消したファイルのバッチは、元に戻すことができなくなります（戻せないものは飛ばして報告されます）。</p>
+<p class="lede">重複と切り抜きの退避で、まだ取り消していないもの（取り消しで戻せなかったものも）です。消すのはエクスプローラーで、持ち主が行います。消す前に「確かめる」で、残した側がちゃんとあるかを見てください。消したファイルのバッチは、元に戻すことができなくなります（戻せないものは飛ばして報告されます）。</p>
 {% if not retreated %}<p class="empty-note">退避したものはありません。</p>{% else %}
 <table class="table history retreated">
 <thead><tr><th>バッチ</th><th>内容</th><th></th></tr></thead>
 {% for b in retreated %}
 <tbody data-batch="{{ b.id }}">
-<tr><td><a href="/moves/{{ b.id }}">#{{ b.id }}</a></td><td><b>{{ b.kind | batch_kind }}</b> <span class="muted">{{ b.created_at | when }}</span><br><span class="num">{{ "{:,}".format(b.files) }} 件</span> <span class="muted num">{{ b.bytes | human_size }}</span>{% for f in b.folders %}<div class="path muted">{{ f }}</div>{% endfor %}<div class="note" data-check-result role="status" aria-live="polite"></div></td>
+<tr><td><a href="/moves/{{ b.id }}">#{{ b.id }}</a></td><td><b>{{ b.kind | batch_kind }}</b> <span class="muted">{{ b.created_at | when }}</span><br><span class="num">{{ "{:,}".format(b.files) }} 件</span> <span class="muted num">{{ b.bytes | human_size }}</span>{% if b.not_back %} <span class="num">うち取り消しで戻せなかった {{ "{:,}".format(b.not_back) }} 件</span>{% endif %}{% for f in b.folders %}<div class="path muted">{{ f }}</div>{% endfor %}<div class="note" data-check-result role="status" aria-live="polite"></div></td>
 <td class="nowrap"><button type="button" class="btn btn-secondary" data-check="/moves/retreated/{{ b.id }}/check">確かめる</button> <button type="button" class="btn btn-ghost" data-open="/moves/retreated/{{ b.id }}/open">退避先を開く</button></td></tr>
 </tbody>
 {% endfor %}

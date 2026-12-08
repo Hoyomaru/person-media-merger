@@ -160,3 +160,42 @@ def test_open_folder_refuses_a_file(tmp_path):
     f.write_text("echo")
     with pytest.raises(OSError):
         open_folder(str(f))
+
+
+def test_a_file_the_undo_could_not_bring_back_stays_listed_and_is_never_ok(env):
+    """An undo that skipped a file (here: changed since it was retreated) leaves it in the retreat folder: the list
+    still shows it, and the check puts it apart (the owner wanted it back), never with the ones to delete."""
+    bid, ids = three(env)
+    ops = {o["file_id"]: o for o in env.ops(bid)}
+    with open(ops[ids[0]]["dst"], "wb") as f:
+        f.write(b"edited in the retreat folder")
+    undo_batch(env.conn, env.settings, bid)
+    assert {o["file_id"]: o["state"] for o in env.ops(bid)} == {ids[0]: "undo_skipped", ids[1]: "undone",
+                                                                 ids[2]: "undone"}
+    rows = retreated_batches(env.conn, env.settings)
+    assert [(r["id"], r["files"], r["not_back"]) for r in rows] == [(bid, 1, 1)]
+    assert rows[0]["folders"] == [str(env.root("person") / "_重複退避")]
+    out = check_batch(env.conn, env.settings, bid)
+    assert (out["ok"], out["no_keep"], out["not_back"], out["gone"]) == (0, 0, 1, 0)
+    assert out["not_back_paths"] == [ops[ids[0]]["dst"]]
+    os.remove(ops[ids[0]]["dst"])  # the owner looked and deleted it
+    out = check_batch(env.conn, env.settings, bid)
+    assert (out["not_back"], out["gone"]) == (0, 1)
+
+
+def test_a_file_the_undo_found_missing_is_not_listed(env):
+    bid, ids = three(env)
+    os.remove(env.ops(bid)[0]["dst"])  # deleted before the undo: dst_missing, nothing left in the retreat folder
+    undo_batch(env.conn, env.settings, bid)
+    assert sorted(o["reason"] or "" for o in env.ops(bid) if o["state"] == "undo_skipped") == ["dst_missing"]
+    assert retreated_batches(env.conn, env.settings) == []
+
+
+def test_page_says_how_many_the_undo_could_not_bring_back(env, make_web_client):
+    bid, ids = three(env)
+    with open(env.ops(bid)[0]["dst"], "wb") as f:
+        f.write(b"edited in the retreat folder")
+    undo_batch(env.conn, env.settings, bid)
+    web = client(env, make_web_client)
+    assert "うち取り消しで戻せなかった 1 件" in web.get("/moves/retreated").text
+    assert web.post(f"/moves/retreated/{bid}/check").json()["not_back"] == 1
