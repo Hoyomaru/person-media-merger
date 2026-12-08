@@ -164,7 +164,7 @@ assignTo = pmmOnce(assignTo);
   if (align) align.addEventListener("click", () => act({ action: "align" }, "名前のタグを今のタグに合わせました"));
 })();
 
-// The main-people lane: number keys toggle a person, Enter confirms, X keeps only the largest.
+// The main-people lane: number keys toggle a person, Enter confirms, T keeps only the largest (X means "no" elsewhere).
 (function () {
   const box = document.querySelector(".mainpick");
   if (!box) return;
@@ -178,7 +178,7 @@ assignTo = pmmOnce(assignTo);
   });
   const keys = {
     Enter: () => send(btns.filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => Number(b.dataset.person))),
-    x: () => { const top = btns.slice().sort((a, b) => Number(b.dataset.ratio) - Number(a.dataset.ratio))[0]; if (top) send([Number(top.dataset.person)]); },
+    t: () => { const top = btns.slice().sort((a, b) => Number(b.dataset.ratio) - Number(a.dataset.ratio))[0]; if (top) send([Number(top.dataset.person)]); },
   };
   btns.forEach((b, i) => { keys[String(i + 1)] = () => toggle(b); });
   pmmKeymap(keys);

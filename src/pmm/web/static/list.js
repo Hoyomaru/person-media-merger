@@ -1,7 +1,7 @@
 "use strict";
 // The list view (on seen.js): one line per copy, a header line per group, the tool's keep pre-marked. Fix the wrong
 // ones, then Ctrl+Enter confirms the groups the owner has seen. Keys: ↑↓ groups, 1-9 or a click on a line choose,
-// ←→ on the marks, H later, X not duplicates, V one at a time, Z undo, L switch form. A group that mixes different
+// ←→ on the marks, N later, X not duplicates, V one at a time, Z undo, L switch form. A group that mixes different
 // photos keeps one copy of each: Shift+1-9, Shift+click or Space on a mark adds a line to the keeps (or takes it back out).
 (function () {
   const list = document.querySelector(".list");
@@ -30,7 +30,7 @@
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   function stateHtml(r) {
     if (r.failed !== null) return `<span class="row-state err">${pmmIcon("error", 14)}${esc(r.failed)}。確定しません</span>`;
-    if (r.later) return '<span class="row-state">「あとで」にしました（H で戻す）</span>';
+    if (r.later) return '<span class="row-state">「あとで」にしました（N で戻す）</span>';
     if (!r.keeps.length) return `<span class="row-state ask">残す1${r.unit}を選んでください</span>`;
     if (r.allKept()) return '<span class="row-state ask">全部「残す」です。全部残すなら X（重複ではない）。確定しません</span>';
     if (r.keeps.length > 1) return `<span class="row-state">${r.keeps.length}${r.unit}を残します</span>`;
@@ -189,7 +189,7 @@
 
   const map = {
     "Ctrl+Enter": () => page.confirm(), x: notDuplicate, z: () => { if (!page.sending()) DUPS_UNDO.undo(); },
-    h: later, ArrowRight: later, l: pmmNextView,
+    n: later, l: pmmNextView,
     ArrowDown: () => focusRow(current + 1),
     ArrowUp: () => focusRow(current - 1),
     "radio:next": () => step(1), "radio:prev": () => step(-1),

@@ -1,6 +1,6 @@
 "use strict";
 // Stage 1b, one proposal at a time: Enter accepts (same person / belongs here), X says no, 1-3 choose a folder
-// kind, → skips, Z undoes the last decision. Decisions are kept in sessionStorage so Z can undo them in turn.
+// kind, N skips, Z undoes the last decision. Decisions are kept in sessionStorage so Z can undo them in turn.
 function peopleUrl(lane, sub, extra) {
   let u = "/people?lane=" + encodeURIComponent(lane);
   if (sub) u += "&sub=" + encodeURIComponent(sub);
@@ -94,7 +94,7 @@ async function peopleUndoBulk(list, last) {
   document.querySelectorAll("[data-verdict]").forEach((b) => b.addEventListener("click", () => decide(b.dataset.verdict)));
   document.querySelectorAll('[data-act="later"]').forEach((b) => b.addEventListener("click", later));
   document.querySelectorAll('[data-act="undo"]').forEach((b) => b.addEventListener("click", PEOPLE_UNDO.undo));
-  const keys = { ArrowRight: later, z: PEOPLE_UNDO.undo };
+  const keys = { n: later, z: PEOPLE_UNDO.undo };
   if (lane === "kinds") Object.assign(keys, { 1: () => decide("single"), 2: () => decide("multi"), 3: () => decide("mixed") });
   else if (lane === "mix" && document.querySelector('[data-verdict="move"]'))  // a person named
     Object.assign(keys, { Enter: () => decide("move"), f: () => decide("member"), x: () => decide("outsider") });

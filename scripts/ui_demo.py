@@ -224,17 +224,19 @@ def people_demo(conn, settings, tags: bool = True) -> None:
             media(root, folder, person)
     conn.commit()
     build_people(conn, settings, store, use_gpu=False, note=lambda s: None)
-    structure_demo(conn, settings, store)
+    waiting = structure_demo(conn, settings, store)
     updates_demo(conn, settings, store, media)
     pre_demo(conn, settings, store, media)
+    main_pending_demo(conn, waiting)  # after the last refresh, which works main_pending out again
     if tags:
         tags_demo(conn, settings)
     store.close()
     people_demo.vec = vec  # the fake search model uses the demo people's faces
 
 
-def structure_demo(conn, settings, store) -> None:
-    """Stage 1c: three categories, some people put in them, one file waiting for its main people."""
+def structure_demo(conn, settings, store) -> list[int]:
+    """Stage 1c: three categories, some people put in them; returns the two people of the file that waits for its
+    main people (main_pending_demo)."""
     from pmm.structure.members import refresh
     from pmm.structure.persons import assign_keys, set_memo
     from pmm.structure.tree import create
@@ -245,6 +247,12 @@ def structure_demo(conn, settings, store) -> None:
     ids = assign_keys(conn, [("人物", "鈴木"), ("人物", "伊藤")], sub, "2026-11-15T10:00:00")
     set_memo(conn, ids[0], "黒髪_ロング")
     refresh(conn, store, settings)
+    conn.commit()
+    return ids
+
+
+def main_pending_demo(conn, ids: list[int]) -> None:
+    """One file waiting for its main people (the two people of structure_demo, the first one larger)."""
     files = [r[0] for r in conn.execute("SELECT id FROM files WHERE rel_path LIKE 'まとめ/%' ORDER BY id LIMIT 1")]
     if files and len(ids) == 2:
         conn.execute("INSERT OR REPLACE INTO main_pending(file_id, persons, ratios, suggested) VALUES (?,?,?,?)",

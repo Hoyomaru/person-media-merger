@@ -55,16 +55,16 @@
 <button type="button" class="btn btn-primary block" data-act="same">同じ人 <kbd>Enter</kbd></button>
 <div class="commands">
 <button type="button" data-act="different"><kbd>X</kbd><span>違う<small>この人物とは二度と聞きません</small></span></button>
-<button type="button" data-act="next"><kbd>N</kbd><span>次の候補の人物を見る<small>何も記録しません</small></span></button>
+<button type="button" data-act="next"><kbd>→</kbd><span>次の候補の人物を見る<small>何も記録しません</small></span></button>
 <button type="button" data-act="new"><kbd>M</kbd><span>新しい人物</span></button>
 {% else %}
 <h2>新しい人物なら M</h2>
 <p>この Pre の人物から新しい人物を作ります。ほかの Pre の人物の候補にも出ます。</p>
 <button type="button" class="btn btn-primary block" data-act="new">新しい人物 <kbd>M</kbd></button>
 <div class="commands">
-{% if m.n_options %}<button type="button" data-act="first"><kbd>N</kbd><span>候補の人物をもう一度見る</span></button>{% endif %}
+{% if m.n_options %}<button type="button" data-act="first"><kbd>→</kbd><span>候補の人物をもう一度見る</span></button>{% endif %}
 {% endif %}
-<button type="button" data-act="later"><kbd>→</kbd><span>あとで決める<small>決めずに次へ</small></span></button>
+<button type="button" data-act="later"><kbd>N</kbd><span>あとで決める<small>決めずに次へ</small></span></button>
 <button type="button" data-act="undo"><kbd>Z</kbd><span>直前の判断を取り消す</span></button>
 </div>
 <p class="note bottom">ここで決めても、ファイルは動きません。</p>
