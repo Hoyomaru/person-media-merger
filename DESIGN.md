@@ -123,9 +123,34 @@ Primary / secondary / ghost buttons, key label, segmented control, checkbox (on 
 
 List view (every lane, beside one group at a time; the certain lane also keeps its bulk table): a **view switch** (segmented links 1件ずつ / 一覧 / まとめて, remembered per lane in a cookie, L cycles) and a **results table** after Video Duplicate Finder: one line per copy, a header line per group (number, title, what differs, state, the suggestion's reason). Columns: keep/retreat mark (a radio; clicking the line chooses it), thumbnail (small / medium / large, remembered in this browser), resolution, size, length and format, place and file name. Values that differ inside a group are bold and bright, equal ones quiet. The kept line has the vermilion tab and a vermilion inset frame on its thumbnail (no ring: it would spill into the next column). Groups over nine copies show eight lines and open the rest on request. Only groups the owner has seen (wholly on screen once) are confirmed. Static files are linked with a content hash (`?v=`), so a browser never keeps an old stylesheet.
 
+## Keys
+
+One key means one thing on every screen; a screen that has no use for a key leaves it unassigned rather than giving it another meaning. The key labels (`<kbd>`) on each screen show these letters.
+
+| Key | Meaning | Where |
+| --- | --- | --- |
+| Enter | Yes: the main answer (keep this copy, same person, this folder's person, decide the checked tiles, confirm the main people) | every one-at-a-time screen |
+| X | No: not duplicates, a different person, none of the tiles, take it out | every one-at-a-time screen, the lumps screen |
+| N | Later: decide nothing now and move on (on the list view, again to take it back) | every one-at-a-time screen, the list view |
+| Z | Undo the last answer | everywhere answers are given |
+| 1–9 | Choose the i-th option (copy, folder kind, person); Shift+1–9 adds or removes a copy to keep | |
+| Space | Tick or untick the focused item | |
+| Ctrl+Enter | Confirm the rows seen on a page | list view, bulk tables |
+| V | Look large (the one-at-a-time screen, or the lumps viewer, which V or Esc closes) | list view, bulk tables, lumps |
+| L | Switch the view (1件ずつ / 一覧 / まとめて) | duplicates |
+| ← → ↑ ↓ | Move inside the screen: the copies or tiles one by one, the rows, the tree; → on the Pre match screen shows the next candidate (or the first again) | |
+| F | Keep this folder's person (a mixed folder with a named person) | people |
+| + | Switch the zoom (fit / 100% / 200%; Shift+; on a Japanese keyboard) | duplicates, attention |
+| T | Keep only the person shown largest | main people |
+| M U S K B | Lumps corrections (another person, unknown, same as, kind, compare); M also a new person on the Pre match screen | lumps, Pre match |
+| R | Try again after an error | duplicates |
+
+Enter, Space and → belong to a focused link, button or segmented control. A held key repeats only the arrows.
+
 ## Do's and Don'ts
 
 - Do keep one group on screen and the common case to one key or one click.
+- Do give a key the same meaning on every screen (see Keys); a new action takes a free letter.
 - Do say in words what differs; show only differing values large.
 - Do use vermilion only for the keep marks and blue only for the primary action.
 - Don't dim or draw over the photos being compared.

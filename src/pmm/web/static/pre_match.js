@@ -1,6 +1,6 @@
 "use strict";
 // B for stage 3: which person is this Pre person? Enter: the same person, X: not this person (the next candidate
-// shows), N: look at the next candidate without answering, M: a new person, Right: later, Z: undo the last answer
+// shows), Right: look at the next candidate without answering, M: a new person, N: later, Z: undo the last answer
 // (kept in localStorage).
 // Z, also on /pre/match/bulk (pre_bulk.js adds its batches); one answer per record, so a skipped one was not undone
 const MATCH_UNDO = pmmAnswerUndo("pmm_pre_match_undo", "/pre/match/undo", () => "直前の判断を取り消しませんでした（そのあとに決め直されていました）");
@@ -40,9 +40,9 @@ const MATCH_UNDO = pmmAnswerUndo("pmm_pre_match_undo", "/pre/match/undo", () => 
   pmmKeymap({
     Enter: () => { if (hasPerson) acts.same(); },  // without a candidate only M makes a new person
     x: acts.different,
-    n: hasPerson ? acts.next : acts.first,
+    ArrowRight: hasPerson ? acts.next : acts.first,
     m: acts.new,
-    ArrowRight: acts.later,
+    n: acts.later,
     z: MATCH_UNDO.undo,
   });
 })();

@@ -21,7 +21,7 @@ def test_review_decide_then_undo(page):
 
 def test_review_toast_button_undoes(page):
     open_page(page, "/dups?lane=normal")
-    page.keyboard.press("ArrowRight")  # later
+    page.keyboard.press("n")  # later
     see_toast(page, "あとで決めることにしました").get_by_role("button", name=re.compile("取り消す")).click()
     see_toast(page, "「あとで」を取り消し")
 

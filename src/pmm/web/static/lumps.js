@@ -1,6 +1,6 @@
 "use strict";
 // Screen A: the people of the person roots and their files. Up/Down: tree, Left/Right: one file, Space: select,
-// Enter: look large. M/U/X/S/K correct (each saved as the owner's decision), B: compare in the review screen, Z: undo.
+// V: look large. M/U/X/S/K correct (each saved as the owner's decision), B: compare in the review screen, Z: undo.
 // The Pre branch: Pre people waiting for a person, the stage 2 candidates, the lone Pre files without a
 // destination, and the Pre folders as they are (read only when chosen, then one level at a time). M/U/X on a Pre file
 // answer for its Pre person (or the file alone); B goes to the B screen that asks about it.
@@ -290,7 +290,8 @@
   });
 
   const viewer = document.querySelector("[data-viewer]");
-  viewer.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); viewer.close(); } });
+  // V (as on the page) or Enter closes it, as does Esc
+  viewer.addEventListener("keydown", (e) => { if (!e.repeat && (e.key === "Enter" || e.key === "v" || e.key === "V")) { e.preventDefault(); viewer.close(); } });
   function look() {
     if (!files[at]) return;
     const img = document.createElement("img");
@@ -338,7 +339,7 @@
     ArrowUp: () => open(cur - 1, 0), ArrowDown: () => open(cur + 1, 0),
     ArrowLeft: () => step(-1), ArrowRight: () => step(1),
     " ": () => { const f = files[at]; if (!f) return; if (selected.has(f.file_id)) selected.delete(f.file_id); else selected.add(f.file_id); draw(); },
-    Enter: look, m: acts.move, u: acts.unknown,
+    v: look, m: acts.move, u: acts.unknown,
     x: acts.remove, s: acts.same, k: acts.kind, b: acts.b, z: UNDO.undo,
   });
   open(cur, Number(root.dataset.at) || 0);

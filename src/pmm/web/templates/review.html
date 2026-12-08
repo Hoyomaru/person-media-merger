@@ -75,9 +75,9 @@
 {% if n > 2 %}<p class="note" id="multi-keep">違う{{ "動画" if video else "写真" }}が混ざっているときは <kbd>Shift</kbd>+数字（または <kbd>Shift</kbd>+クリック）で、残す{{ unit }}を足せます。</p>{% endif %}
 <button type="button" class="btn btn-primary block" id="confirm"{% if not keep_idx or g.missing %} disabled{% endif %}>確定して次へ <kbd>Enter</kbd></button>
 <div class="commands">
-{% if pair_view %}<button type="button" data-act="zoom"><kbd>F</kbd><span>倍率を切り替える</span></button>{% endif %}
+{% if pair_view %}<button type="button" data-act="zoom"><kbd>+</kbd><span>倍率を切り替える</span></button>{% endif %}
 <button type="button" data-act="notdup"><kbd>X</kbd><span>重複ではない</span></button>
-<button type="button" data-act="later"><kbd>→</kbd><span>あとで決める<small>決めずに次のグループへ</small></span></button>
+<button type="button" data-act="later"><kbd>N</kbd><span>あとで決める<small>決めずに次のグループへ</small></span></button>
 <button type="button" data-act="undo"><kbd>Z</kbd><span>直前の操作を取り消す</span></button>
 </div>
 <p class="note bottom">決めた分は「移動」で確かめてから動かします。このツールは何も削除しません。</p>

@@ -1,5 +1,6 @@
 "use strict";
-// One keymap for every review screen. Keys: "Enter", "1".."9", "x", "z", "f", "ArrowRight", "Ctrl+Enter",
+// One keymap for every review screen; a key means the same on every screen (the Keys table in DESIGN.md).
+// Keys: "Enter", "1".."9", "x", "n", "z", "+", "ArrowRight", "Ctrl+Enter",
 // "Alt+ArrowLeft", "Shift+1".."Shift+9" (by key position, whatever the layout prints on it),
 // plus "radio:prev"/"radio:next" for the arrow keys inside a radio group of photos.
 // Enter, Space and ArrowRight belong to the focused control when it is a link, a button (other than a photo or a mark),

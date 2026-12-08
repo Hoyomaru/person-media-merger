@@ -14,7 +14,7 @@
 <div class="seg" role="group" aria-label="主な人物">
 {% for p in item.people %}<button type="button" data-person="{{ p.id }}" data-ratio="{{ p.ratio or 0 }}" aria-pressed="{{ 'true' if p.suggested else 'false' }}"><kbd>{{ loop.index }}</kbd> {{ p.label }} <small class="num">{{ "%.2f" | format(p.ratio or 0) }}</small></button>{% endfor %}
 </div>
-<p class="note">数字キーで人物を選ぶ・外す。Enter で決める。X でいちばん大きく写っている人だけにする。数字は、画像なら最大の顔に対する顔の大きさ、動画なら写っているフレームの割合です。</p>
+<p class="note">数字キーで人物を選ぶ・外す。Enter で決める。T でいちばん大きく写っている人だけにする。数字は、画像なら最大の顔に対する顔の大きさ、動画なら写っているフレームの割合です。</p>
 </section>
 {% endif %}
 {% endblock %}

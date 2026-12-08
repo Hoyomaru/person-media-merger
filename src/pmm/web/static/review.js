@@ -1,5 +1,5 @@
 "use strict";
-// One group at a time: choose the copy to keep (number keys, click, arrows), confirm with Enter, skip with →,
+// One group at a time: choose the copy to keep (number keys, click, arrows), confirm with Enter, skip with N,
 // "not duplicates" with X, undo the last action with Z. Every action moves on to the next group.
 // A group that mixes different photos keeps one copy of each: Shift+number, Shift+click or Space adds a
 // copy to the keeps (or takes it back out).
@@ -138,7 +138,7 @@ function pmmNextView() {
   const acts = { notdup: notDupOnce, later: laterOnce, undo: DUPS_UNDO.undo };
   document.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => acts[b.dataset.act] && acts[b.dataset.act]()));
   const map = {
-    Enter: confirmOnce, x: notDupOnce, z: DUPS_UNDO.undo, ArrowRight: laterOnce, l: pmmNextView,
+    Enter: confirmOnce, x: notDupOnce, z: DUPS_UNDO.undo, n: laterOnce, l: pmmNextView,
     "radio:next": () => choose(((keepIndex() < 0 ? -1 : keepIndex()) + 1) % frames.length, true),
     "radio:prev": () => choose(((keepIndex() < 0 ? 0 : keepIndex()) - 1 + frames.length) % frames.length, true),
   };
@@ -157,7 +157,7 @@ function pmmNextView() {
       root.classList.toggle("z100", v === "100"); root.classList.toggle("z200", v === "200");
     });
     const cycle = () => { const o = ["fit", "100", "200"]; z.set(o[(o.indexOf(z.value()) + 1) % 3]); };
-    map.f = cycle; acts.zoom = cycle;
+    map["+"] = cycle; acts.zoom = cycle;
     // Dragging over either view moves the zoomed spot in both.
     document.querySelectorAll(".pair-view .viewport").forEach((vp) => vp.addEventListener("pointermove", (e) => {
       const r = vp.getBoundingClientRect();
