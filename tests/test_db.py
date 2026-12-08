@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from pmm.db import SCHEMA_VERSION, backup_db, nav_version, open_db
+from pmm.db import SCHEMA_VERSION, SchemaMismatch, backup_db, nav_version, open_db, version_problem
 
 TABLES = {
     "meta", "files", "frames", "faces", "feature_shards", "dup_groups",
@@ -89,16 +89,60 @@ def test_open_db_does_not_rerun_the_schema_on_an_initialized_db(tmp_path):
     fresh.close()
 
 
-def test_old_schema_version_is_refused(tmp_path):
-    from pmm.db import SchemaMismatch
-
-    p = tmp_path / "pmm.sqlite"
-    conn = open_db(p)
-    conn.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
+def _set_version(path, version, *more):
+    conn = open_db(path)
+    for stmt in more:
+        conn.execute(stmt)
+    conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (version,))
     conn.commit()
     conn.close()
-    with pytest.raises(SchemaMismatch, match="版が 1"):
+
+
+def _version_and_tables(path):
+    conn = sqlite3.connect(path)
+    try:
+        version = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+        return version, names
+    finally:
+        conn.close()
+
+
+def test_older_database_is_refused_and_left_as_it_is(tmp_path):
+    p = tmp_path / "pmm.sqlite"
+    _set_version(p, "23", "DROP TABLE leftover_skips")  # what a version 23 database lacks
+    before = _version_and_tables(p)
+    with pytest.raises(SchemaMismatch, match="版が 23") as e:
         open_db(p)
+    assert "a1d5282" in str(e.value) and "変えていません" in str(e.value)
+    assert _version_and_tables(p) == before
+    assert not (tmp_path / "backups").exists()
+
+
+def test_oldest_known_version_is_refused_the_same_way(tmp_path):
+    p = tmp_path / "pmm.sqlite"
+    _set_version(p, "2")
+    with pytest.raises(SchemaMismatch, match="版が 2 で") as e:
+        open_db(p)
+    assert "a1d5282" in str(e.value)
+    assert _version_and_tables(p)[0] == "2"
+
+
+def test_newer_database_is_refused_and_left_as_it_is(tmp_path):
+    p = tmp_path / "pmm.sqlite"
+    newer = str(int(SCHEMA_VERSION) + 1)
+    _set_version(p, newer)
+    before = _version_and_tables(p)
+    with pytest.raises(SchemaMismatch, match="新しい pmm"):
+        open_db(p)
+    assert _version_and_tables(p) == before
+
+
+def test_version_problem():
+    assert version_problem(SCHEMA_VERSION) is None
+    assert "a1d5282" in version_problem("23")
+    assert "新しい" in version_problem(str(int(SCHEMA_VERSION) + 1))
+    assert "読めません" in version_problem("x") and "読めません" in version_problem(None)
 
 
 def test_cli_reports_schema_mismatch_without_traceback(tmp_path, capsys, monkeypatch):
@@ -110,101 +154,6 @@ def test_cli_reports_schema_mismatch_without_traceback(tmp_path, capsys, monkeyp
     monkeypatch.setattr(cli, "_dispatch", lambda args: refuse(None))
     assert cli.main(["scan", "--config", str(tmp_path / "x.toml")]) == 2
     assert "版が合いません" in capsys.readouterr().err
-
-
-def test_version_2_database_is_migrated_and_videos_are_analyzed_again(tmp_path):
-    p = tmp_path / "pmm.sqlite"
-    conn = open_db(p)
-    conn.execute("DROP TABLE video_pair_checks")
-    conn.execute("ALTER TABLE files DROP COLUMN detail_q")
-    conn.execute("ALTER TABLE files DROP COLUMN detail_fp")
-    conn.execute("ALTER TABLE files DROP COLUMN audio_bps")
-    conn.execute("UPDATE meta SET value='2' WHERE key='schema_version'")
-    conn.execute("INSERT INTO files(root, rel_path, kind, analysis_state) VALUES ('r', 'v.mp4', 'video', 'done')")
-    conn.execute("INSERT INTO files(root, rel_path, kind, analysis_state, analysis_error, model_failures)"
-                 " VALUES ('r', 'w.mp4', 'video', 'error', 'no frames decoded', 2)")
-    conn.execute("INSERT INTO files(root, rel_path, kind, analysis_state) VALUES ('r', 'i.jpg', 'image', 'done')")
-    conn.execute("INSERT INTO framegrab_checked(image_id, fp, matched) VALUES (3, 'x', 0)")
-    conn.commit()
-    conn.close()
-    conn = open_db(p)
-    assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == SCHEMA_VERSION
-    conn.execute("SELECT * FROM video_pair_checks").fetchall()
-    rows = {r["rel_path"]: r for r in conn.execute("SELECT * FROM files")}
-    assert rows["v.mp4"]["analysis_state"] == "pending" and rows["w.mp4"]["analysis_state"] == "pending"
-    assert rows["w.mp4"]["analysis_error"] is None and rows["w.mp4"]["model_failures"] == 0
-    assert rows["i.jpg"]["analysis_state"] == "done"
-    assert rows["i.jpg"]["detail_q"] is None and "detail_fp" in rows["i.jpg"].keys()  # 3 -> 4 ran too
-    assert "audio_bps" in rows["i.jpg"].keys()  # and 4 -> 5
-    assert conn.execute("SELECT COUNT(*) FROM framegrab_checked").fetchone()[0] == 0
-    assert any(b.name.endswith("before-migrate-2.sqlite") for b in (tmp_path / "backups").iterdir())
-    conn.close()
-
-
-PEOPLE_TABLES = ("people_runs", "people_folders", "people_reps", "people_members", "people_proposals", "people_decisions")
-
-
-def test_migrate_5_to_6_adds_people_tables_and_keeps_1a(tmp_path):
-    p = tmp_path / "pmm.sqlite"
-    conn = open_db(p)
-    for t in reversed(PEOPLE_TABLES):
-        conn.execute(f"DROP TABLE {t}")
-    conn.execute("UPDATE meta SET value='5' WHERE key='schema_version'")
-    conn.execute("INSERT INTO files(root, rel_path, kind) VALUES ('r', 'a.jpg', 'image')")
-    conn.execute("INSERT INTO dup_groups(kind) VALUES ('exact')")
-    conn.commit()
-    conn.close()
-    conn = open_db(p)
-    assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == SCHEMA_VERSION
-    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert set(PEOPLE_TABLES) <= names
-    assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
-    assert conn.execute("SELECT COUNT(*) FROM dup_groups").fetchone()[0] == 1
-    assert any(b.name.endswith("before-migrate-5.sqlite") for b in (tmp_path / "backups").iterdir())
-    conn.close()
-
-
-STRUCTURE_TABLES = ("categories", "persons", "person_folders", "person_files", "combos", "main_choices", "main_pending", "counters",
-                    "placed", "dir_ops")
-
-
-def _as_version_6(conn):
-    for t in ("placed", "dir_ops", "main_choices", "main_pending", "person_files", "combos", "person_folders", "persons", "categories",
-              "counters"):
-        conn.execute(f"DROP TABLE {t}")
-    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name='batches'").fetchone()[0]
-    conn.execute("PRAGMA foreign_keys=OFF")
-    conn.execute("ALTER TABLE batches RENAME TO batches_v7")
-    conn.execute(sql.replace(",'person_move'", ""))
-    conn.execute("INSERT INTO batches SELECT * FROM batches_v7")
-    conn.execute("DROP TABLE batches_v7")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("UPDATE meta SET value='6' WHERE key='schema_version'")
-
-
-def test_migrate_6_to_7_keeps_batches_and_ops(tmp_path):
-    p = tmp_path / "pmm.sqlite"
-    conn = open_db(p)
-    _as_version_6(conn)
-    conn.execute("INSERT INTO files(id, root, rel_path, kind) VALUES (1, 'r', 'a.jpg', 'image')")
-    conn.execute("INSERT INTO batches(id, kind, state) VALUES (1, 'dup_retreat', 'done'), (2, 'framegrab_retreat', 'undone')")
-    conn.execute("INSERT INTO move_ops(batch_id, seq, file_id, state) VALUES (1, 1, 1, 'done'), (1, 2, 1, 'skipped'),"
-                 " (2, 1, 1, 'undone')")
-    conn.commit()
-    with pytest.raises(sqlite3.IntegrityError):
-        conn.execute("INSERT INTO batches(kind, state) VALUES ('person_move', 'planned')")
-    conn.rollback()
-    conn.close()
-    conn = open_db(p)
-    assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == SCHEMA_VERSION
-    assert conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0] == 2
-    assert conn.execute("SELECT COUNT(*) FROM move_ops").fetchone()[0] == 3
-    conn.execute("INSERT INTO batches(kind, state) VALUES ('person_move', 'planned')")
-    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert set(STRUCTURE_TABLES) <= names and "batches_v7" not in names
-    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-    assert any(b.name.endswith("before-migrate-6.sqlite") for b in (tmp_path / "backups").iterdir())
-    conn.close()
 
 
 NAV_TRIGGERS = {
@@ -274,31 +223,3 @@ def test_nav_version_sees_other_connections(tmp_path):
     assert nav_version(web) == v + 1
     web.close()
     cli.close()
-
-
-def test_migrate_8_to_9_adds_triggers_and_keeps_rows(tmp_path):
-    p = tmp_path / "pmm.sqlite"
-    conn = open_db(p)
-    conn.execute("INSERT INTO dup_groups(kind, status) VALUES ('visual', 'decided')")
-    for name in _nav_triggers(conn):
-        conn.execute(f"DROP TRIGGER {name}")
-    conn.execute("DELETE FROM meta WHERE key='nav_version'")
-    conn.execute("UPDATE meta SET value='8' WHERE key='schema_version'")
-    conn.commit()
-    conn.close()
-    conn = open_db(p)
-    assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == SCHEMA_VERSION
-    assert conn.execute("SELECT value FROM meta WHERE key='nav_version'").fetchone() is not None
-    assert _nav_triggers(conn) == NAV_TRIGGERS
-    assert [tuple(r) for r in conn.execute("SELECT kind, status FROM dup_groups")] == [("visual", "decided")]
-    assert any(b.name.endswith("before-migrate-8.sqlite") for b in (tmp_path / "backups").iterdir())
-    conn.close()
-
-
-def test_schema_comments_have_no_semicolons():
-    """Migrations split schema.sql at ';': one inside a comment would cut a statement in two."""
-    from importlib import resources
-
-    schema = resources.files("pmm").joinpath("schema.sql").read_text(encoding="utf-8")
-    bad = [ln for ln in schema.splitlines() if "--" in ln and ";" in ln.split("--", 1)[1]]
-    assert bad == []

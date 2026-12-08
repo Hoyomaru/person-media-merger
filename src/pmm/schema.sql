@@ -643,5 +643,3 @@ CREATE TABLE IF NOT EXISTS leftover_skips (
     skipped_at TEXT NOT NULL,
     PRIMARY KEY (root, rel)
 );
-
-INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '24');
