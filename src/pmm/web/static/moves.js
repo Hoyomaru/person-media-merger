@@ -63,14 +63,19 @@
       if (r.no_keep) lines.push(`残した側が見つからない ${r.no_keep.toLocaleString()} 件（消す前に見てください）`);
       if (r.gone) lines.push(`もうない ${r.gone.toLocaleString()} 件`);
       if (r.unreachable) lines.push(`確かめられない ${r.unreachable.toLocaleString()} 件（NAS に届きません。つながってから、もう一度確かめてください）`);
+      if (r.not_back) lines.push(`取り消しで戻せなかった ${r.not_back.toLocaleString()} 件（元に戻したかったものです。中身が変わっているかもしれません。消す前に見てください）`);
       const items = [...lines.map((t) => Object.assign(document.createElement("p"), { textContent: t, style: "margin:0" }))];
-      if (r.no_keep_paths.length) {
+      const paths = (label, list, total) => {
+        if (!list.length) return;
+        items.push(Object.assign(document.createElement("p"), { textContent: label, className: "muted", style: "margin:0.5em 0 0" }));
         const ul = document.createElement("ul");
         ul.className = "folders";
-        for (const p of r.no_keep_paths) ul.append(Object.assign(document.createElement("li"), { textContent: p, className: "path" }));
-        if (r.no_keep > r.no_keep_paths.length) ul.append(Object.assign(document.createElement("li"), { textContent: `ほか ${r.no_keep - r.no_keep_paths.length} 件`, className: "muted" }));
+        for (const p of list) ul.append(Object.assign(document.createElement("li"), { textContent: p, className: "path" }));
+        if (total > list.length) ul.append(Object.assign(document.createElement("li"), { textContent: `ほか ${total - list.length} 件`, className: "muted" }));
         items.push(ul);
-      }
+      };
+      paths("残した側が見つからないもの", r.no_keep_paths, r.no_keep);
+      paths("取り消しで戻せなかったもの", r.not_back_paths, r.not_back);
       box.replaceChildren(...items);
     } catch (e) {
       box.textContent = "";

@@ -1,5 +1,5 @@
-"""What the retreats set aside, for the owner who deletes it by hand (spec 2026-11-27-retreated): the done retreat
-batches, a check with os.stat only (is the retreated copy still there, is the kept copy there with its size), and
+"""What the retreats set aside, for the owner who deletes it by hand (spec 2026-11-27-retreated): the retreat batches
+with a file still in a retreat folder (done, or an undo could not bring it back), a check with os.stat only (is the retreated copy still there, is the kept copy there with its size), and
 the retreat folder opened in Explorer. Nothing here moves or deletes a file."""
 from __future__ import annotations
 
@@ -25,26 +25,32 @@ def _folder(settings: Settings, dst: str) -> str | None:
     return None
 
 
-def _done_ops(conn: sqlite3.Connection, batch_id: int) -> list[sqlite3.Row]:
+def _left_ops(conn: sqlite3.Connection, batch_id: int) -> list[sqlite3.Row]:
+    """The batch's files still in a retreat folder by its record: done, or an undo tried and could not bring them back
+    (undo_skipped). One the undo found missing (dst_missing) is no longer there, so it is not one of them."""
     cur = conn.cursor()
     cur.row_factory = sqlite3.Row
     return cur.execute(
-        "SELECT o.file_id, o.dst, o.keep_file_id, f.kind, f.size FROM move_ops o JOIN files f ON f.id=o.file_id"
-        " WHERE o.batch_id=? AND o.state='done' ORDER BY o.seq", (batch_id,)).fetchall()
+        "SELECT o.file_id, o.dst, o.keep_file_id, o.state, f.kind, f.size"
+        " FROM move_ops o JOIN files f ON f.id=o.file_id WHERE o.batch_id=?"
+        " AND (o.state='done' OR (o.state='undo_skipped' AND COALESCE(o.reason, '')<>'dst_missing'))"
+        " ORDER BY o.seq", (batch_id,)).fetchall()
 
 
 def retreated_batches(conn: sqlite3.Connection, settings: Settings) -> list[dict]:
-    """The done retreat batches that still have a retreated file (not undone), newest first."""
+    """The retreat batches that still have a retreated file (not undone, or not brought back by an undo), newest
+    first. not_back: the photos and videos an undo could not bring back (the owner wanted them back)."""
     out = []
     for bid, kind, created in conn.execute(
             f"SELECT id, kind, created_at FROM batches WHERE kind IN ({','.join('?' * len(KINDS))})"
             " ORDER BY created_at DESC, id DESC", KINDS).fetchall():
-        ops = _done_ops(conn, bid)
+        ops = _left_ops(conn, bid)
         if not ops:
             continue
         media = [o for o in ops if o["kind"] != "sidecar"]
         folders = list(dict.fromkeys(f for f in (_folder(settings, o["dst"]) for o in ops) if f))
         out.append({"id": bid, "kind": kind, "created_at": created, "files": len(media),
+                    "not_back": sum(o["state"] == "undo_skipped" for o in media),
                     "bytes": sum(o["size"] or 0 for o in ops), "folders": folders})
     return out
 
@@ -74,15 +80,17 @@ def _answers(retreat_folder: str, seen: dict[str, bool]) -> bool:
 
 def check_batch(conn: sqlite3.Connection, settings: Settings, batch_id: int) -> dict | None:
     """Each retreated photo or video of the batch: ok (still there, the kept copy there with its recorded size),
-    no_keep (look before deleting), gone (deleted already) or unreachable (could not be asked: check again once
-    the NAS answers). None when it is not a retreat batch."""
+    no_keep (look before deleting), not_back (an undo could not bring it back: the owner wanted it back, and it may
+    no longer be the copy that was retreated, so never "ok"), gone (deleted already) or unreachable (could not be
+    asked: check again once the NAS answers). None when it is not a retreat batch."""
     row = conn.execute("SELECT kind FROM batches WHERE id=?", (batch_id,)).fetchone()
     if row is None or row[0] not in KINDS:
         return None
     roots = {r.name: r.path for r in settings.roots}
-    out = {"ok": 0, "no_keep": 0, "gone": 0, "unreachable": 0, "no_keep_paths": []}
+    out = {"ok": 0, "no_keep": 0, "not_back": 0, "gone": 0, "unreachable": 0, "no_keep_paths": [],
+           "not_back_paths": []}
     seen: dict[str, bool] = {}
-    for o in _done_ops(conn, batch_id):
+    for o in _left_ops(conn, batch_id):
         if o["kind"] == "sidecar":
             continue
         here = _size(o["dst"])
@@ -92,6 +100,11 @@ def check_batch(conn: sqlite3.Connection, settings: Settings, batch_id: int) -> 
         if here is None:
             folder = _folder(settings, o["dst"]) or ntpath.dirname(o["dst"])
             out["gone" if _answers(folder, seen) else "unreachable"] += 1
+            continue
+        if o["state"] == "undo_skipped":
+            out["not_back"] += 1
+            if len(out["not_back_paths"]) < LIST_MAX:
+                out["not_back_paths"].append(o["dst"])
             continue
         keep = conn.execute("SELECT root, rel_path, size, present FROM files WHERE id=?",
                             (o["keep_file_id"],)).fetchone() if o["keep_file_id"] else None
@@ -114,7 +127,7 @@ def batch_folders(conn: sqlite3.Connection, settings: Settings, batch_id: int) -
     row = conn.execute("SELECT kind FROM batches WHERE id=?", (batch_id,)).fetchone()
     if row is None or row[0] not in KINDS:
         return None
-    return list(dict.fromkeys(f for f in (_folder(settings, o["dst"]) for o in _done_ops(conn, batch_id)) if f))
+    return list(dict.fromkeys(f for f in (_folder(settings, o["dst"]) for o in _left_ops(conn, batch_id)) if f))
 
 
 def open_folder(path: str) -> None:
