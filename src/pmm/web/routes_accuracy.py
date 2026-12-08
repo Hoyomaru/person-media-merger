@@ -41,7 +41,7 @@ def accuracy_page(request: Request, conn: Conn):
              "b_kind": KIND_LABEL.get(kind.get((r["b_root"], r["b_dir"]), ""))} for r in rows]
     nested = [r for r in rows if _nested(r["a_root"], r["a_dir"], r["b_root"], r["b_dir"])]
     others = [r for r in rows if not _nested(r["a_root"], r["a_dir"], r["b_root"], r["b_dir"])]
-    ctx = {"token": request.app.state.token, "section": "home", "runs": runs, "pairs": others[:PAIRS_SHOWN],
+    ctx = {"token": request.app.state.token, "section": "accuracy", "runs": runs, "pairs": others[:PAIRS_SHOWN],
            "more": max(0, len(others) - PAIRS_SHOWN), "nested": nested[:PAIRS_SHOWN],
            "n_nested": len(nested), "more_nested": max(0, len(nested) - PAIRS_SHOWN)}
     return request.app.state.templates.TemplateResponse(request, "accuracy.html", ctx)

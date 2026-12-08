@@ -173,6 +173,24 @@ def test_undone_batch_shows_undo_skipped_reason(env, make_web_client):
     assert "undo_skipped" in web.get("/moves").text
 
 
+def test_a_batch_with_files_left_out_still_offers_the_undo(env, make_web_client):
+    """Also one an earlier version marked undone although a file could not go back."""
+    a = env.add("person", "d/a.jpg", b"a")
+    bid = env.plan([a])
+    env.run(bid)
+    (env.root("person") / "d").rmdir()
+    web = client(env, make_web_client)
+    j = web.post(f"/moves/{bid}/undo").json()
+    assert [s["reason"] for s in j["skipped"]] == ["src_dir_missing"]
+    env.conn.execute("UPDATE batches SET state='undone' WHERE id=?", (bid,))
+    env.conn.commit()
+    assert f'data-url="/moves/{bid}/undo"' in web.get(f"/moves/{bid}").text
+    (env.root("person") / "d").mkdir()
+    assert web.post(f"/moves/{bid}/undo").json()["undone"] == 1
+    assert state(env, bid) == "undone"
+    assert f'data-url="/moves/{bid}/undo"' not in web.get(f"/moves/{bid}").text
+
+
 def test_already_retreated_file_is_not_planned_again(env, make_web_client):
     from pmm.move.planner import plan_retreat, select_groups
 

@@ -127,13 +127,13 @@ UNDO_STARTED = "undo_started"  # dir_ops.reason of a done op whose undo rename m
 
 def undo_dir_ops(conn: sqlite3.Connection, settings: Settings, journal_file, batch_id: int, mover,
                  later: list[tuple[int, str]] | None = None) -> list[tuple[int, str]]:
-    """Put renamed folders back, newest first; never over a folder that is there again. Returns the ones skipped
-    for good. A rename that cannot go back right now (the folder is held open, access refused) stays done for the
+    """Put renamed folders back, newest first; never over a folder that is there again. Renames an earlier undo
+    skipped are tried again (the owner may have cleared the cause). Returns the ones skipped this time. A rename that cannot go back right now (the folder is held open, access refused) stays done for the
     next undo and goes to `later`. Raises Stop when the NAS does not answer (the op stays done)."""
     out = []
     if later is None:
         later = []
-    for op in conn.execute("SELECT * FROM dir_ops WHERE batch_id=? AND state='done' ORDER BY seq DESC", (batch_id,)).fetchall():
+    for op in conn.execute("SELECT * FROM dir_ops WHERE batch_id=? AND state IN ('done','undo_skipped') ORDER BY seq DESC", (batch_id,)).fetchall():
         if not _isdir(op["dst"]):
             if not _isdir(os.path.dirname(op["dst"])):
                 raise Stop("error:unreachable")

@@ -139,9 +139,6 @@
       rest.disabled = busy || off === 0;
     };
     sure.addEventListener("change", count);
-    sure.addEventListener("error", (ev) => {
-      if (ev.target.tagName === "IMG") ev.target.classList.add("bp-missing");
-    }, true);
     // the person a row belongs to, and each person's rows in one request
     const byPerson = (els) => {
       const m = new Map();
@@ -202,9 +199,6 @@
   form.querySelectorAll("input[data-whole]").forEach((w) => w.addEventListener("change", () => {
     if (w.checked) w.closest("li").querySelector("input[data-pick]").checked = true;  // 全部 means move it
   }));
-  form.addEventListener("error", (ev) => {  // no thumbnail yet (not analysed): an empty square, not a broken image
-    if (ev.target.tagName === "IMG") ev.target.classList.add("bp-missing");
-  }, true);
   const label = () => {
     if (!go) return;
     const on = boxes().filter((b) => b.checked);

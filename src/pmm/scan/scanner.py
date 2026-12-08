@@ -306,7 +306,11 @@ def _classify_sidecars(conn: sqlite3.Connection, root: Root, settings: Settings,
 
 def scan_roots(conn: sqlite3.Connection, settings: Settings, found_one=None, prog=None) -> ScanReport:
     """`found_one()`, if given, is called for every file found. `prog`, a pmm.progress.Progress, is told each
-    root's listing (the last scan's count as a guide) and the video fingerprints."""
+    root's listing (the last scan's count as a guide) and the video fingerprints. FingerprintSettingsChanged (nothing
+    read) when the fingerprint settings are not the database's."""
+    from pmm.fpsettings import check_fp_settings
+
+    check_fp_settings(conn, settings)
     report = ScanReport()
     roots = list(settings.roots)
     new_ids: list[int] = []

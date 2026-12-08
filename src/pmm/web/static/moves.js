@@ -7,8 +7,14 @@
     const lines = [];
     if (kind === "exec") lines.push(`移動しました: ${r.done} 件`);
     else lines.push(`元に戻しました: ${r.undone} 件` + (r.removed_dirs && r.removed_dirs.length ? `（空になったフォルダ ${r.removed_dirs.length} 件を片付けました）` : ""));
-    if (r.skipped && r.skipped.length) lines.push(`対象外: ${r.skipped.length} 件（理由は下の一覧にあります）`);
-    if (r.dir_skipped && r.dir_skipped.length) lines.push(`名前を変えなかったフォルダ: ${r.dir_skipped.length} か所（理由は下の一覧にあります）`);
+    // undo: what it could not put back is tried again by the next 元に戻す, once the owner has cleared the cause
+    const again = kind === "exec" ? "" : "。原因を片付けてから、もう一度「元に戻す」でやり直せます";
+    if (r.skipped && r.skipped.length) {
+      lines.push((kind === "exec" ? "対象外" : "戻せなかった") + `: ${r.skipped.length} 件（理由は下の一覧にあります${again}）`);
+    }
+    if (r.dir_skipped && r.dir_skipped.length) {
+      lines.push((kind === "exec" ? "名前を変えなかったフォルダ" : "名前を戻せなかったフォルダ") + `: ${r.dir_skipped.length} か所（理由は下の一覧にあります${again}）`);
+    }
     if (r.ambiguous && r.ambiguous.length) lines.push(`要確認: ${r.ambiguous.length} 件（手動で確認が必要です）`);
     if (r.lumps_stale) lines.push("人物ごとのファイルの見直しは、次に移動の画面を開いたときに行います");
     if (r.errors && r.errors.length) {

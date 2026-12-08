@@ -309,3 +309,75 @@ def test_values_that_cannot_work_are_rejected_when_loading(tmp_path, section, li
 def test_zero_decode_workers_is_allowed(tmp_path):  # 0: decode on the main process (tests, small machines)
     s = load_settings(write_toml(tmp_path, ROOTS_ONLY + "\n[analysis]\ndecode_workers = 0\n"))
     assert s.analysis.decode_workers == 0
+
+
+@pytest.mark.parametrize("section, line", [
+    ("folder", "min_faced_files = 0"),
+    ("folder", "cluster_majority = 1.5"),
+    ("faces", "reps_per_person_per_video = 0"),
+    ("faces", "main_video_presence = -0.1"),
+    ("people", "knn_k = 0"),
+    ("people", "multi_share = 2.0"),
+    ("people", "cluster_sim = 1.2"),  # a similarity: -1 to 1
+    ("pre", "match_top = 0"),
+    ("pre", "faceless_share = 1.1"),
+    ("pre", "join_sim = -1.5"),
+    ("dup", "video_match_ratio = 80.0"),  # a share, not a percentage
+    ("framegrab", "coarse_top_k = 0"),
+    ("framegrab", "fine_min_ncc = 1.5"),
+    ("search", "top_k = 0"),
+    ("search", "max_upload_bytes = 0"),
+])
+def test_counts_shares_and_similarities_out_of_range_are_rejected(tmp_path, section, line):
+    with pytest.raises(ValueError, match=line.split(" = ")[0]):
+        load_settings(write_toml(tmp_path, ROOTS_ONLY + f"\n[{section}]\n{line}\n"))
+
+
+def test_a_similarity_may_be_negative(tmp_path):  # -1: every group joins (tests use it)
+    s = load_settings(write_toml(tmp_path, ROOTS_ONLY + "\n[pre]\nask_join = -1.0\n"))
+    assert s.pre.ask_join == -1.0
+
+
+def test_review_threshold_above_propose_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="review_threshold"):
+        load_settings(write_toml(tmp_path, ROOTS_ONLY + "\n[people]\npropose_threshold = 0.3\nreview_threshold = 0.4\n"))
+
+
+@pytest.mark.parametrize("name", ["cover.jpg", "Cover.JPG", "clip.mp4", "movie.srt", "x.jpg.", "notes.txt"])
+def test_junk_names_never_name_a_photo_video_or_sidecar(tmp_path, name):
+    """The cleanup removes these files: "cover.jpg" would have gone with its folder, unrecorded."""
+    with pytest.raises(ValueError, match="junk_names"):
+        load_settings(write_toml(tmp_path, ROOTS_ONLY + f'\n[cleanup]\njunk_names = ["Thumbs.db", "{name}"]\n'))
+
+
+def test_junk_names_follow_the_media_extensions(tmp_path):
+    s = load_settings(write_toml(tmp_path, ROOTS_ONLY + '\n[media]\nsidecar_exts = [".srt"]\n'
+                                 '\n[cleanup]\njunk_names = ["notes.txt"]\n'))
+    assert s.cleanup.junk_names == ("notes.txt",)
+
+
+@pytest.mark.parametrize("line, message", [
+    ('retreat_dup_dirname = ""', "retreat_dup_dirname"),
+    ('retreat_dup_dirname = ".."', "retreat_dup_dirname"),
+    ('retreat_dup_dirname = "."', "retreat_dup_dirname"),
+    ("retreat_framegrab_dirname = 'a\\b'", "retreat_framegrab_dirname"),  # a TOML literal string: a\b
+    ('retreat_framegrab_dirname = "a/b"', "retreat_framegrab_dirname"),
+    ('retreat_framegrab_dirname = "_重複退避"', "別の名前"),
+    ('retreat_framegrab_dirname = "_重複退避 "', "retreat_framegrab_dirname"),  # Windows drops the trailing space
+])
+def test_retreat_dirnames_must_be_one_folder_name_each(tmp_path, line, message):
+    with pytest.raises(ValueError, match=message):
+        load_settings(write_toml(tmp_path, ROOTS_ONLY + f"\n[move]\n{line}\n"))
+
+
+@pytest.mark.parametrize("path", ["人物", r"share\人物", r"\人物", "C:人物"])
+def test_root_paths_must_be_full(path):
+    with pytest.raises(ValueError, match="完全なパス"):
+        Root("人物", path, "person")
+    with pytest.raises(ValueError, match="retreat_base"):
+        Root("人物", r"\\server\share\人物", "person", path)
+
+
+@pytest.mark.parametrize("path", [r"\\server\share\人物", r"C:\人物", "c:/人物"])
+def test_full_root_paths_are_accepted(path):
+    assert Root("人物", path, "person").retreat_base == path

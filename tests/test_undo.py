@@ -65,7 +65,7 @@ def test_undo_skips_file_moved_by_user(env: Env):
     rep = undo(env, batch)
     assert rep.undone == 0 and rep.skipped == [(env.ops(batch)[0]["id"], "dst_missing")]
     assert op_states(env, batch) == [("undo_skipped", "dst_missing")]
-    assert batch_state(env, batch) == "undone"
+    assert batch_state(env, batch) == "done"  # nothing went back: the batch still offers an undo
 
 
 def test_undo_skips_changed_file(env: Env):
@@ -146,7 +146,7 @@ def test_undo_never_deletes_files(env: Env):
     assert count_files(env.tmp / "person") == before
     assert rep.undone == 2 and len(rep.skipped) == 1
     assert (env.root("person") / "a/x.srt").read_bytes() == b"subs"
-    assert batch_state(env, batch) == "undone"
+    assert batch_state(env, batch) == "partially_undone"  # the changed file is still out
 
 
 def test_undo_only_accepts_done_or_partially_undone(env: Env):
@@ -468,7 +468,7 @@ def test_user_deleted_retreat_subfolder_is_dst_missing_and_rest_restored(env: En
     assert rep.errors == [] and rep.undone == 1
     assert [r for _, r in rep.skipped] == ["dst_missing"]
     assert (env.root("person") / "a/x.jpg").read_bytes() == b"xxx"
-    assert batch_state(env, batch) == "undone"
+    assert batch_state(env, batch) == "partially_undone"
 
 
 def test_user_deleted_nested_original_folders_is_src_dir_missing(env: Env):
@@ -640,3 +640,84 @@ def test_a_folder_the_batch_makes_is_recorded_before_it_is_made(env: Env, monkey
     monkeypatch.undo()
     made = [r[0] for r in env.conn.execute("SELECT path FROM created_dirs WHERE batch_id=?", (batch,))]
     assert made and all(os.path.isdir(p) for p in made)
+
+
+def test_next_undo_retries_what_could_not_go_back(env: Env):
+    """An op the undo skipped (its folder was gone) is tried again once the owner has made the folder again; the batch
+    reads partially undone until then (it used to read undone, with no way to retry)."""
+    x = env.add("person", "a/x.jpg", b"xxx")
+    y = env.add("person", "b/y.jpg", b"yyy")
+    batch = env.plan([x, y])
+    env.run(batch)
+    (env.root("person") / "b").rmdir()
+    rep = undo(env, batch)
+    assert rep.undone == 1 and [r for _, r in rep.skipped] == ["src_dir_missing"]
+    assert batch_state(env, batch) == "partially_undone"
+
+    (env.root("person") / "b").mkdir()
+    rep = undo(env, batch)
+    assert rep.undone == 1 and rep.skipped == []
+    assert (env.root("person") / "b/y.jpg").read_bytes() == b"yyy"
+    assert [s for s, _ in op_states(env, batch)] == ["undone", "undone"]
+    assert batch_state(env, batch) == "undone"
+
+
+def test_a_retry_that_still_fails_is_skipped_again(env: Env):
+    x = env.add("person", "a/x.jpg", b"xxx")
+    batch = env.plan([x])
+    env.run(batch)
+    (dup_dir(env, "person") / "a" / "x.jpg").write_bytes(b"edited")
+    undo(env, batch)
+    rep = undo(env, batch)
+    assert rep.undone == 0 and [r for _, r in rep.skipped] == ["changed"]
+    assert op_states(env, batch) == [("undo_skipped", "changed")]
+    assert (dup_dir(env, "person") / "a" / "x.jpg").read_bytes() == b"edited"
+    assert batch_state(env, batch) == "done"
+
+
+def test_a_batch_marked_undone_with_files_left_out_can_be_undone_again(env: Env):
+    """An undo before 2026-12-08 marked a batch undone even when it left files out: those batches take a retry."""
+    from pmm.move.undo import undoable
+
+    x = env.add("person", "a/x.jpg", b"xxx")
+    batch = env.plan([x])
+    env.run(batch)
+    (env.root("person") / "a").rmdir()
+    undo(env, batch)
+    env.conn.execute("UPDATE batches SET state='undone' WHERE id=?", (batch,))
+    env.conn.commit()
+    assert undoable(env.conn, batch, "undone")
+    (env.root("person") / "a").mkdir()
+    assert undo(env, batch).undone == 1
+    assert (env.root("person") / "a/x.jpg").read_bytes() == b"xxx"
+    assert batch_state(env, batch) == "undone"
+    assert not undoable(env.conn, batch, "undone")  # everything is back: nothing more to undo
+    with pytest.raises(ValueError):
+        undo(env, batch)
+
+
+def test_a_newer_batch_holding_only_what_it_could_not_put_back_does_not_block(env: Env):
+    """The file is not where the older batch left it, so the older undo only skips it; were it counted, one file the
+    owner edited would hold every older batch for good."""
+    f = env.add("person", "x.jpg", b"img")
+    first = env.plan([f])
+    env.run(first)
+    env.conn.execute("UPDATE files SET rel_path=? WHERE id=?", ("_重複退避/x.jpg", f))  # as in the test above
+    src = str(env.root("person") / "_重複退避" / "x.jpg")
+    moved = str(env.root("person") / "_フレーム切り抜き退避" / "_重複退避" / "x.jpg")
+    fp = env.conn.execute("SELECT fp FROM files WHERE id=?", (f,)).fetchone()[0]
+    second = env.conn.execute(
+        "INSERT INTO batches(kind, created_at, state) VALUES ('framegrab_retreat','2026-11-07T00:00:00','planned')"
+    ).lastrowid
+    env.conn.execute("INSERT INTO move_ops(batch_id, seq, file_id, src, dst, fp, state) VALUES (?,1,?,?,?,?,'planned')",
+                     (second, f, src, moved, fp))
+    env.conn.commit()
+    env.run(second)
+    assert undo_blockers(env.conn, first) == [second]
+    Path(moved).write_bytes(b"edited")
+    undo(env, second)
+    assert op_states(env, second) == [("undo_skipped", "changed")]
+    assert undo_blockers(env.conn, first) == []
+    rep = undo(env, first)
+    assert [r for _, r in rep.skipped] == ["dst_missing"]
+    assert Path(moved).read_bytes() == b"edited"

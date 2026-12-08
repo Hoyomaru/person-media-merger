@@ -13,7 +13,7 @@ from pmm.move.claim import BatchBusy, batch_is_busy
 from pmm.move.executor import execute_batch
 from pmm.move.planner import GROUP_KINDS, begin_write, plan_retreat, preview_retreat, select_groups
 from pmm.move.snapshot import SnapshotRequired
-from pmm.move.undo import UndoBlocked, undo_batch, undo_blockers
+from pmm.move.undo import UndoBlocked, undo_batch, undo_blockers, undoable
 from pmm.web.deps import Conn
 from pmm.web.common import BUSY, Timings, err as _err, now as _now
 from pmm.web.refresh import after_person_batch, refresh_now
@@ -402,7 +402,8 @@ def batch_detail(request: Request, conn: Conn, batch_id: int):
         "WHERE o.batch_id=? ORDER BY o.seq",
         (batch_id,),
     ).fetchall()
-    blockers = undo_blockers(conn, batch_id) if batch["state"] in ("done", "partially_undone") else []
+    can_undo = undoable(conn, batch_id, batch["state"])
+    blockers = undo_blockers(conn, batch_id) if can_undo else []
     busy = batch_is_busy(conn, request.app.state.settings, batch_id)
     batch = dict(batch)
     dir_ops = [dict(r) for r in conn.execute("SELECT * FROM dir_ops WHERE batch_id=? ORDER BY seq", (batch_id,))] \
@@ -435,7 +436,7 @@ def batch_detail(request: Request, conn: Conn, batch_id: int):
         "rule": _rule(request.app.state.settings, batch["kind"]),
         "can_execute": not busy and executable and not has_ambiguous and bool(snapshot and snapshot["ok"]),
         "blocked_reason": reason, "blockers": blockers,
-        "can_undo": not busy and batch["state"] in ("done", "partially_undone"), "busy": busy,
+        "can_undo": not busy and can_undo, "busy": busy,
     }
     return _render(request, conn, ctx)
 

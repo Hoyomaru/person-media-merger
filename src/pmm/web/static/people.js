@@ -110,7 +110,7 @@ document.querySelectorAll("[data-undo]").forEach((b) => b.addEventListener("clic
   try {
     if (b.closest("tr").dataset.samePair) {
       const r = await pmmGet("/people/decisions/" + id + "/split");  // a failed check stops here: never undo unwarned
-      if (r.split && !confirm(`取り消すと、この人物はフォルダ ${r.split[0]} と ${r.split[1]} の2つに分かれます。取り消しますか？`)) return;
+      if (r.split && !(await pmmAsk(`取り消すと、この人物はフォルダ ${r.split[0]} と ${r.split[1]} の2つに分かれます。取り消しますか？`))) return;
     }
     await pmmPost("/people/decisions/" + id + "/undo");
     toastNext("判断を1つ取り消しました");

@@ -62,11 +62,6 @@ def _recover(conn: sqlite3.Connection, batch_id: int, settings: Settings) -> tup
     return recovered_done, ambiguous, None
 
 
-def recover_running(conn: sqlite3.Connection, batch_id: int, settings: Settings) -> list[int]:
-    """Resolve ops left 'running'. Returns ids of ops that stay ambiguous (need a human)."""
-    return _recover(conn, batch_id, settings)[1]
-
-
 def _share_gone(folder: str) -> bool:
     """After an OSError on a destination folder: True when nothing on the way up answers (the share or the NAS is
     gone, e.g. a separate retreat_dir share was cut off), so every later op would fail too and the batch stops,
@@ -123,6 +118,9 @@ def execute_batch(
 ) -> BatchReport:
     if conn.execute("SELECT 1 FROM batches WHERE id=?", (batch_id,)).fetchone() is None:
         raise ValueError(f"unknown batch {batch_id}")
+    from pmm.fpsettings import check_fp_settings
+
+    check_fp_settings(conn, settings)  # FingerprintSettingsChanged: every video would read as changed
     status = snapshot.check()
     if not status.ok:
         raise SnapshotRequired(status.message)  # nothing touched: no backup, no state change

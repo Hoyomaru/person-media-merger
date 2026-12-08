@@ -8,8 +8,6 @@ from PIL import Image
 
 from pmm.media.frames import remove_letterbox
 
-_MASK64 = (1 << 64) - 1
-
 
 def phash64(rgb: np.ndarray) -> int:
     """64-bit DCT perceptual hash of the letterbox-free image, as a signed int64 (fits SQLite INTEGER)."""
@@ -19,10 +17,6 @@ def phash64(rgb: np.ndarray) -> int:
     for b in bits:  # row-major, first bit is the most significant
         value = (value << 1) | int(bool(b))
     return value - (1 << 64) if value >= 1 << 63 else value
-
-
-def hamming(a: int, b: int) -> int:
-    return bin((a ^ b) & _MASK64).count("1")
 
 
 def face_quality(rgb: np.ndarray, bbox) -> tuple[float, float]:

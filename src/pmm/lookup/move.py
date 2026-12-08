@@ -24,7 +24,7 @@ from pmm.move.person_plan import PlanBlocked, held_for_person
 from pmm.move.planner import PlannedOp, plan_retreat
 from pmm.move.relocate import split
 from pmm.move.snapshot import SnapshotRequired
-from pmm.move.undo import UndoBlocked, undo_batch, undo_blockers
+from pmm.move.undo import UndoBlocked, undo_batch, undo_blockers, undoable
 from pmm.move.verify import sidecar_name
 
 
@@ -232,7 +232,10 @@ def run_lookup_move(conn: sqlite3.Connection, settings: Settings, file_ids: list
     """One click: check the snapshot and that no move is running (else SnapshotRequired / BatchBusy, nothing
     written), plan, set the duplicates aside (their own dup_retreat batch), move the rest into dest_dir (a
     person_move batch), then remove what the move emptied in `folders` (and below). PlanBlocked when nothing
-    would move."""
+    would move. FingerprintSettingsChanged (nothing written) when the fingerprint settings are not the database's."""
+    from pmm.fpsettings import check_fp_settings
+
+    check_fp_settings(conn, settings)  # before the duplicates' batch: the click is all or nothing
     status = snapshot.check()
     if not status.ok:
         raise SnapshotRequired(status.message)
@@ -282,7 +285,7 @@ def undo_lookup_move(conn: sqlite3.Connection, settings: Settings, batch_ids: li
         row = conn.execute("SELECT state FROM batches WHERE id=?", (bid,)).fetchone()
         if row is None:
             raise ValueError(f"unknown batch {bid}")
-        if row["state"] not in ("done", "partially_undone"):
+        if not undoable(conn, bid, row["state"]):
             raise ValueError(f"batch {bid} is {row['state']}, not undoable")
         blockers = [b for b in undo_blockers(conn, bid) if b not in batch_ids]  # its own click's go first
         if blockers:

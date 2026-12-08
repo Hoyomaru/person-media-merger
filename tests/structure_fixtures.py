@@ -34,3 +34,11 @@ class StructureEnv(PeopleEnv):
         self.folder("genre", "D", [1, 2, 3, 4])
         self.folder("person", "E", [3] * 3)
         self.build()
+
+
+def pre_unplaced(conn, settings) -> list[int]:
+    """Pre files that are in no lump (empty right after a full assemble)."""
+    from pmm.lumps.assemble import pre_files
+
+    placed = {r[0] for r in conn.execute("SELECT file_id FROM lump_files")}
+    return [fid for fid, _ in pre_files(conn, settings) if fid not in placed]

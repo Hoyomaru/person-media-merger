@@ -40,13 +40,3 @@ def pick_free_name_keys(name: str, taken: set[str], limit: int = 100) -> str | N
             return cand
     return None
 
-
-def fit_memo(prefix: str, memo: str, max_bytes: int = MAX_NAME_BYTES) -> str | None:
-    if utf8_len(prefix) > max_bytes:
-        return None
-    while memo:
-        full = f"{prefix}_{memo}"
-        if utf8_len(full) <= max_bytes:
-            return full
-        memo = memo[:-1]
-    return prefix

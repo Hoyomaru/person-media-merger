@@ -198,7 +198,7 @@ def test_estimate_marked():
 
 def test_use_swaps_and_restores():
     first = pg.get()
-    fake = pg.NullProgress()
+    fake = pg.Progress()  # the base class shows nothing
     with pg.use(fake):
         assert pg.get() is fake
     assert pg.get() is first

@@ -74,6 +74,27 @@ function pmmError(e, what) {
   return toast(what ? `${what}: ${text}` : text, { error: true });
 }
 
+// A picture that does not load (no thumbnail yet, the file gone, the server stopped) shows as a plain square in the
+// raised grey on every screen, not the browser's broken-image mark. Swapped after the error's own listeners ran (they
+// may read the src, e.g. review.js asks whether the server is there); the src it had stays in data-missing-src.
+const PMM_MISSING = "data:image/svg+xml," + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#353535"/></svg>');
+function pmmMissing(img) {
+  if (img.classList.contains("img-missing")) return;
+  img.dataset.missingSrc = img.getAttribute("src") || "";
+  img.classList.add("img-missing");
+  if (!img.title) img.title = "サムネイルを表示できません";
+  img.removeAttribute("srcset");
+  img.src = PMM_MISSING;
+}
+document.addEventListener("error", (ev) => {
+  if (ev.target instanceof HTMLImageElement) setTimeout(() => pmmMissing(ev.target), 0);
+}, true);
+// pictures that failed before this script ran (the scripts come last in the page)
+document.querySelectorAll("img").forEach((img) => {
+  if (img.complete && img.naturalWidth === 0 && img.getAttribute("src")) pmmMissing(img);
+});
+
 // Ask before a step that is hard to take back (moves, deleting folders): a modal dialog, OK or cancel.
 // Resolves true for OK. Made on first use, the same on every screen.
 function pmmAsk(text) {

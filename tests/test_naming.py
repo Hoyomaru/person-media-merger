@@ -3,7 +3,6 @@ import unicodedata
 from pmm.fs.naming import (
     MAX_NAME_BYTES,
     candidate_names,
-    fit_memo,
     name_key,
     pick_free_name,
     utf8_len,
@@ -27,10 +26,6 @@ def test_pick_free_name_respects_255_bytes():
 def test_private_use_and_emoji_roundtrip():
     n = "x😀.mp4"  # SMB replacement char and emoji
     assert pick_free_name(n, []) == n
-
-
-def test_fit_memo_truncates_by_bytes():
-    assert utf8_len(fit_memo("P00153", "あ" * 100)) <= 255
 
 
 def test_utf8_len_and_constant():
@@ -67,12 +62,3 @@ def test_pick_free_name_limit():
 def test_pick_free_name_suffix_pushes_over_limit():
     name = "あ" * 83 + ".jpg"  # 249+4 = 253 bytes; " (2)" makes 257
     assert pick_free_name(name, [name]) is None
-
-
-def test_fit_memo_cases():
-    assert fit_memo("P1", "memo") == "P1_memo"
-    assert fit_memo("P1", "") == "P1"
-    assert fit_memo("x" * 256, "m") is None
-    assert fit_memo("x" * 255, "m") == "x" * 255
-    out = fit_memo("P1", "😀" * 100)
-    assert utf8_len(out) <= 255 and out == "P1_" + "😀" * 63
