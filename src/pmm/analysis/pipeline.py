@@ -50,7 +50,7 @@ import numpy as np
 import pillow_heif
 from PIL import Image, ImageOps
 
-from pmm.analysis.features import face_quality, phash64
+from pmm.analysis.features import face_quality, phash64_of_crop
 from pmm.analysis.store import FeatureStore
 from pmm.analysis.thumbs import image_thumb_jpeg, video_grid_jpeg, write_thumb
 from pmm.dims import DINO_DIM, FACE_DIM
@@ -514,8 +514,9 @@ class _Pipeline:
         tf = 0.0
         for fr in out.frames:
             rgb = fr.rgb
-            crops.append(remove_letterbox(rgb)[0])  # DINOv2 and phash see the letterbox-free frame
-            ph = phash64(rgb)
+            crop = remove_letterbox(rgb)[0]  # DINOv2 and phash see the letterbox-free frame
+            crops.append(crop)
+            ph = phash64_of_crop(crop)
             t0 = time.perf_counter()
             try:
                 raw_faces = self.models.face.detect(rgb)  # faces are looked for on the full frame
