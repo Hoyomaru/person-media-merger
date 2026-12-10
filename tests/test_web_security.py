@@ -214,8 +214,7 @@ def test_cli_disables_access_log(tmp_path, monkeypatch):
     )
     calls = {}
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.update(kw))
-    monkeypatch.setattr(webbrowser, "open", lambda url: None)
-    assert cli.main(["serve", "--config", str(cfg)]) == 0
+    assert cli.main(["serve", "--config", str(cfg), "--no-browser"]) == 0
     assert calls["access_log"] is False
 
 
