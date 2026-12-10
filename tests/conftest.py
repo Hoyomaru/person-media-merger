@@ -6,6 +6,13 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_real_browser(monkeypatch):
+    """`pmm serve` opens the browser from a 0.5 s timer, which can fire after a test's patch of webbrowser.open
+    is undone and pop a real tab. Keep auto-open off unless a test deliberately clears this."""
+    monkeypatch.setenv("PMM_NO_BROWSER", "1")
+
+
 @pytest.fixture
 def media_dir(tmp_path: Path) -> Path:
     """An empty temporary directory for generated media files."""

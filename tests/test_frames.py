@@ -84,6 +84,17 @@ def test_remove_letterbox_pillarbox_and_gray():
     assert np.array_equal(out, core)
 
 
+@pytest.mark.parametrize("side, crop", [("top", (12, 0, 0, 0)), ("bottom", (0, 12, 0, 0)), ("left", (0, 0, 12, 0)),
+                                        ("right", (0, 0, 0, 12))])
+def test_remove_letterbox_finds_a_bar_on_any_one_edge(side, crop):
+    """A frame with no bars skips the whole-frame work; one bar on any single edge must still be found."""
+    img = _rng_img(120, 160)
+    bar = {"top": np.s_[:12], "bottom": np.s_[-12:], "left": np.s_[:, :12], "right": np.s_[:, -12:]}[side]
+    img[bar] = 3
+    assert remove_letterbox(img)[1] == crop
+    assert remove_letterbox(_rng_img(120, 160))[1] == (0, 0, 0, 0)
+
+
 def test_remove_letterbox_keeps_dark_image():
     img = np.full((100, 100, 3), 5, np.uint8)
     out, crop = remove_letterbox(img)

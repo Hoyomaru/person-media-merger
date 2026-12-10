@@ -326,12 +326,14 @@ def remove_letterbox(
     h, w = img.shape[:2]
     if h == 0 or w == 0:
         return none
-    if img.ndim == 3:
-        c = img[..., :3].astype(np.float32)
-        luma = c @ np.array([0.299, 0.587, 0.114], np.float32) if c.shape[2] == 3 else c.mean(axis=2)
-    else:
-        luma = img.astype(np.float32)
-    row_bar = (luma.mean(axis=1) <= luma_max) & (luma.std(axis=1) <= std_max)
+    # Fast path: the walk below stops at once unless an outermost row or column is a bar, so most frames (no bars)
+    # need only those four lines; the luma of the whole frame was most of the cost of a phash.
+    edge_rows = _luma(img[[0, h - 1]])
+    if not _bars(edge_rows, 1, luma_max, std_max).any() and \
+            not _bars(_luma(img[:, [0, w - 1]]), 0, luma_max, std_max).any():
+        return none
+    luma = _luma(img)
+    row_bar = _bars(luma, 1, luma_max, std_max)
     top = 0
     while top < h and row_bar[top]:
         top += 1
@@ -341,7 +343,7 @@ def remove_letterbox(
     while row_bar[h - 1 - bottom]:
         bottom += 1
     inner = luma[top : h - bottom]
-    col_bar = (inner.mean(axis=0) <= luma_max) & (inner.std(axis=0) <= std_max)
+    col_bar = _bars(inner, 0, luma_max, std_max)
     left = 0
     while left < w and col_bar[left]:
         left += 1
@@ -356,3 +358,15 @@ def remove_letterbox(
     if (top, bottom, left, right) == (0, 0, 0, 0):
         return none
     return img[top : h - bottom, left : w - right], (top, bottom, left, right)
+
+
+def _luma(img: np.ndarray) -> np.ndarray:
+    if img.ndim == 3:
+        c = img[..., :3].astype(np.float32)
+        return c @ np.array([0.299, 0.587, 0.114], np.float32) if c.shape[2] == 3 else c.mean(axis=2)
+    return img.astype(np.float32)
+
+
+def _bars(luma: np.ndarray, axis: int, luma_max: float, std_max: float) -> np.ndarray:
+    """Per row (axis=1) or column (axis=0): dark and near-uniform."""
+    return (luma.mean(axis=axis) <= luma_max) & (luma.std(axis=axis) <= std_max)

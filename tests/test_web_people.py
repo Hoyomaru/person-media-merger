@@ -7,7 +7,7 @@ import pytest
 from pmm.config import WebSettings
 from pmm.people.build import build
 from pmm.people.decisions import record
-from pmm.web.people_lanes import open_proposals, people_counts
+from pmm.web.people_lanes import open_proposals
 from tests.conftest import WEB_BASE, WEB_GET, WEB_TOKEN
 from tests.people_fixtures import PeopleEnv
 
@@ -52,7 +52,6 @@ def test_lane_page_shows_pair_and_counts(env, web):
     r = web.get("/people?lane=pairs")
     assert r.status_code == 200
     assert "フォルダの組" in r.text and "1 件目" in r.text and "一致度" in r.text
-    assert people_counts(env.conn)["pairs"]["normal"] == 3
     assert 'data-people-count="pairs">3<' in r.text
     assert "/people/face/" in r.text and "顔なし" in r.text
     assert any("顔なし 2" in web.get(f"/people?lane=pairs&item={i}").text

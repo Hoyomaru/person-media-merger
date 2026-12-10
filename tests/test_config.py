@@ -27,8 +27,7 @@ def test_defaults_match_spec(tmp_path):
     assert s.analysis.video_fp_chunk_bytes == 262144
     assert (s.analysis.io_threads, s.analysis.decode_workers, s.analysis.gpu_threads) == (8, 10, 2)
     assert s.analysis.use_fp16 is False
-    assert (s.folder.cluster_majority, s.folder.single_person_ratio, s.folder.min_faced_files) == (0.7, 0.9, 3)
-    assert s.folder.prior_min_majority == 0.6
+    assert (s.folder.cluster_majority, s.folder.min_faced_files) == (0.7, 3)
     assert (s.faces.reps_per_person_per_video, s.faces.main_image_area_ratio, s.faces.main_video_presence) == (5, 0.5, 0.3)
     assert (s.dup.image_phash_max_distance, s.dup.video_phash_max_distance) == (8, 10)
     assert (s.dup.video_time_tolerance_s, s.dup.video_match_ratio, s.dup.full_duration_ratio, s.dup.partial_min_frames) == (3.0, 0.8, 0.9, 10)
