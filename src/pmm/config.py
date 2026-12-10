@@ -98,12 +98,10 @@ class AnalysisSettings:
 @dataclass(frozen=True)
 class FolderSettings:
     cluster_majority: float = 0.7
-    single_person_ratio: float = 0.9
     min_faced_files: int = 3
-    prior_min_majority: float = 0.6
 
     def __post_init__(self) -> None:
-        _limits("folder", self, ("min_faced_files",), ("cluster_majority", "single_person_ratio", "prior_min_majority"))
+        _limits("folder", self, ("min_faced_files",), ("cluster_majority",))
 
 
 @dataclass(frozen=True)

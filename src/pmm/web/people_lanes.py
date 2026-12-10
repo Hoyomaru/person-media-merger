@@ -79,21 +79,9 @@ def new_since(conn: sqlite3.Connection) -> str | None:
         " WHERE b.kind='person_move' AND b.state='done'").fetchone()[0]
 
 
-def is_new(conn: sqlite3.Connection, p, since: str) -> bool:
-    """A pair with a file analysed after `since` in either folder; a file analysed after it. No time: not new."""
-    if p["lane"] == "files":
-        row = conn.execute("SELECT analyzed_at FROM files WHERE id=?", (p["file_id"],)).fetchone()
-        return bool(row and row[0] and row[0] > since)
-    if p["lane"] != "pairs":
-        return False
-    return conn.execute(
-        "SELECT 1 FROM people_members m JOIN files f ON f.id=m.file_id WHERE m.folder_id IN (?, ?)"
-        " AND f.analyzed_at > ? LIMIT 1", (p["a_folder_id"], p["b_folder_id"], since)).fetchone() is not None
-
-
 def only_new(conn: sqlite3.Connection, rows: list[tuple[int, str, str]], since: str) -> list[tuple[int, str, str]]:
-    """The pair and file rows of `rows` that are new (other lanes are dropped). The same rule as is_new, in three
-    queries for the whole page instead of one or two per proposal."""
+    """The pair and file rows of `rows` that are new (other lanes are dropped): a pair with a file analysed after
+    `since` in either folder, a file analysed after it (no time: not new). Three queries for the whole page."""
     new_files = {r[0] for r in conn.execute("SELECT id FROM files WHERE analyzed_at > ?", (since,))}
     new_folders = {r[0] for r in conn.execute(
         "SELECT DISTINCT m.folder_id FROM people_members m JOIN files f ON f.id=m.file_id WHERE f.analyzed_at > ?",
@@ -111,10 +99,6 @@ def only_new(conn: sqlite3.Connection, rows: list[tuple[int, str, str]], since: 
         if (lane == "files" and fid in new_files) or (lane == "pairs" and (a in new_folders or b in new_folders)):
             out.append((pid, lane, sub))
     return out
-
-
-def people_counts(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
-    return counts_of(_open(conn, None))
 
 
 def fixed_folders(conn: sqlite3.Connection) -> set[tuple[str, str]]:

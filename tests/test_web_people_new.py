@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from pmm.config import WebSettings
-from pmm.web.people_lanes import is_new, new_since
+from pmm.web.people_lanes import new_since, only_new
 from tests.people_fixtures import PeopleEnv
 from tests.test_web_people import run
 
@@ -73,8 +73,8 @@ def test_new_only_shows_pairs_with_new_files(env, web):
     since = new_since(env.conn)
     assert since == MOVED
     pairs = pair_ids(env)
-    new = {k for k, pid in pairs.items()
-           if is_new(env.conn, env.conn.execute("SELECT * FROM people_proposals WHERE id=?", (pid,)).fetchone(), since)}
+    newer = {r[0] for r in only_new(env.conn, [(pid, "pairs", "normal") for pid in pairs.values()], since)}
+    new = {k for k, pid in pairs.items() if pid in newer}
     assert new and all(("person", "C") in k for k in new)
     page = web.get("/people?lane=pairs").text
     assert "新しいファイルだけ" in page and "すべて" in page
@@ -103,13 +103,13 @@ def test_rows_without_analyzed_at_are_not_new(env):
     env.conn.commit()
     run(env)
     since = new_since(env.conn)
-    for p in env.conn.execute("SELECT * FROM people_proposals WHERE lane IN ('pairs','files')").fetchall():
-        assert not is_new(env.conn, p, since)
+    rows = env.conn.execute("SELECT id, lane, sub FROM people_proposals WHERE lane IN ('pairs','files')").fetchall()
+    assert rows and only_new(env.conn, [tuple(r) for r in rows], since) == []
 
 
 def test_new_only_costs_a_fixed_number_of_queries(env):
     """Filtering is a couple of queries per page, not one or two per open proposal."""
-    from pmm.web.people_lanes import only_new, open_all
+    from pmm.web.people_lanes import open_all
     a, b, c, m = world(env)
     person_move(env)
     for i in range(6):
