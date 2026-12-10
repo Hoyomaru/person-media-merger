@@ -151,6 +151,8 @@ def test_cli_binds_loopback_only(tmp_path, monkeypatch):
     )
     calls = {}
     opened = []
+    for name in cli._NO_BROWSER_ENV:  # the test itself may run under a coding agent
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.update(kw))
     monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
     assert cli.main(["serve", "--config", str(cfg)]) == 0
@@ -175,6 +177,28 @@ def test_cli_no_browser_prints_url_only(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
     monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
     assert cli.main(["serve", "--config", str(cfg), "--no-browser"]) == 0
+    time.sleep(1.0)  # longer than the 0.5 s timer that would open it
+    assert opened == []
+    assert "http://127.0.0.1:8123/open?t=" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("env_name", ["PMM_NO_BROWSER", "AI_AGENT", "CLAUDECODE"])
+def test_cli_no_browser_under_agent_env(tmp_path, monkeypatch, capsys, env_name):
+    from pmm import cli
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        f'data_dir = "{tmp_path.as_posix()}"\n[[roots]]\nname = "a"\npath = "{tmp_path.as_posix()}"\nkind = "person"\n'
+        "[web]\nport = 8123\n",
+        encoding="utf-8",
+    )
+    opened = []
+    for name in cli._NO_BROWSER_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(env_name, "1")
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
+    assert cli.main(["serve", "--config", str(cfg)]) == 0
     time.sleep(1.0)  # longer than the 0.5 s timer that would open it
     assert opened == []
     assert "http://127.0.0.1:8123/open?t=" in capsys.readouterr().out
