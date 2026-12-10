@@ -22,7 +22,7 @@ import pmm.media.synth as _synth
 from pmm.media.synth import make_image
 from pmm.media.synth import make_video as _encode
 
-__all__ = ["make_image", "make_video"]
+__all__ = ["ffmpeg", "make_image", "make_video"]
 
 _STALE_DAYS = 30  # clips nobody asked for in this long are removed (e.g. made by an older ffmpeg)
 _made: dict[tuple, Path] = {}
@@ -94,3 +94,30 @@ def make_video(path, seconds: float, fps: int = 30, size: tuple[int, int] = (640
     path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(src, path)
     return path
+
+
+def _arg_key(a) -> str:
+    """An ffmpeg argument as part of a clip's key: an input file by its bytes (its folder differs per test)."""
+    if isinstance(a, os.PathLike):
+        return "file:" + hashlib.sha256(Path(a).read_bytes()).hexdigest()
+    return str(a)
+
+
+def ffmpeg(*args) -> Path:
+    """`ffmpeg -y <args>`, the output path last, from a kept copy when the same command on the same input bytes
+    ran before (input files must be given as Path objects). Like make_video: made once, shared by the workers."""
+    *opts, out = args
+    out = Path(out)
+    suffix = out.suffix.lower()
+    key = ("ffmpeg", tuple(_arg_key(a) for a in opts), suffix)
+
+    def encode(p: Path) -> None:
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *map(str, opts), str(p)], check=True)
+
+    with _lock:
+        if key not in _made:
+            _made[key] = _clip(key, suffix, encode)
+        src = _made[key]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, out)
+    return out

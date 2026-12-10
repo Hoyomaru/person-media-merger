@@ -10,7 +10,6 @@ import hashlib
 import io
 import json
 import shutil
-import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -32,7 +31,7 @@ from pmm.move.planner import plan_retreat
 from pmm.move.snapshot import SnapshotStatus
 from pmm.move.undo import undo_batch
 from pmm.scan.scanner import scan_roots
-from tests.fixtures.make_media import make_image, make_video
+from tests.fixtures.make_media import ffmpeg, make_image, make_video
 from tests.test_pipeline import FakeFace
 
 FPS = 30
@@ -58,10 +57,6 @@ class ContentDino:
 class OkSnapshot:
     def check(self, now: datetime | None = None) -> SnapshotStatus:
         return SnapshotStatus(True, "auto-e2e", None, "ok")
-
-
-def ffmpeg(*args) -> None:
-    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *map(str, args)], check=True)
 
 
 def snapshot_tree(*roots: Path) -> dict[str, bytes]:

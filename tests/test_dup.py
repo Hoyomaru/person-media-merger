@@ -3,7 +3,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import shutil
-import subprocess
 
 import pytest
 from PIL import Image
@@ -17,7 +16,7 @@ from pmm.dup.keep import suggest_keep
 from pmm.dup.video import find_video_dups
 from pmm.dup.visual import find_visual_images
 from pmm.scan.scanner import scan_roots
-from tests.fixtures.make_media import make_image, make_video
+from tests.fixtures.make_media import ffmpeg, make_image, make_video
 from tests.test_pipeline import fakes
 
 
@@ -56,10 +55,6 @@ def groups(conn, kind):
         ).fetchall()
         out.append((g["status"], [(m["rel_path"], m["role"]) for m in mem], [json.loads(m["detail"]) for m in mem]))
     return out
-
-
-def ffmpeg(*args):
-    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *map(str, args)], check=True)
 
 
 def test_exact_images_by_full_hash(env):
