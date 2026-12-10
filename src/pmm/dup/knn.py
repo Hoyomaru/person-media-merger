@@ -41,10 +41,24 @@ def _matrix(a, name: str) -> np.ndarray:
     return np.ascontiguousarray(a, dtype=np.float32)
 
 
-def _session(dim: int) -> ort.InferenceSession:
-    from onnx import TensorProto, helper  # here, so a missing package means "use the CPU", not a crash
+def _cuda_session(graph) -> ort.InferenceSession:
+    """A CUDA session for a graph built here; GpuSearchUnavailable when the GPU cannot run it."""
+    from onnx import helper
 
     from pmm.analysis.models import preload_cuda
+
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+    preload_cuda()
+    if _CUDA not in ort.get_available_providers():
+        raise GpuSearchUnavailable("onnxruntime has no CUDA provider")
+    sess = ort.InferenceSession(model.SerializeToString(), providers=[_CUDA])
+    if sess.get_providers()[0] != _CUDA:
+        raise GpuSearchUnavailable("the CUDA provider could not be used")
+    return sess
+
+
+def _session(dim: int) -> ort.InferenceSession:
+    from onnx import TensorProto, helper  # here, so a missing package means "use the CPU", not a crash
 
     q = helper.make_tensor_value_info("q", TensorProto.FLOAT16, ["b", dim])
     t = helper.make_tensor_value_info("t", TensorProto.FLOAT16, ["n", dim])
@@ -56,15 +70,7 @@ def _session(dim: int) -> ort.InferenceSession:
         helper.make_node("MatMul", ["q", "tt"], ["s"]),
         helper.make_node("TopK", ["s", "k"], ["vals", "idx"], axis=1, largest=1, sorted=1),
     ]
-    model = helper.make_model(helper.make_graph(nodes, "top_k", [q, t, k], [vals, idx]),
-                              opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
-    preload_cuda()
-    if _CUDA not in ort.get_available_providers():
-        raise GpuSearchUnavailable("onnxruntime has no CUDA provider")
-    sess = ort.InferenceSession(model.SerializeToString(), providers=[_CUDA])
-    if sess.get_providers()[0] != _CUDA:
-        raise GpuSearchUnavailable("the CUDA provider could not be used")
-    return sess
+    return _cuda_session(helper.make_graph(nodes, "top_k", [q, t, k], [vals, idx]))
 
 
 def _rescoring_session(dim: int) -> ort.InferenceSession:
@@ -72,8 +78,6 @@ def _rescoring_session(dim: int) -> ort.InferenceSession:
     scored there and only the best k come back (2026-11-30: the CPU gather of k + EXTRA vectors per query was most
     of pmm lookup's time)."""
     from onnx import TensorProto, helper
-
-    from pmm.analysis.models import preload_cuda
 
     v = helper.make_tensor_value_info
     ins = [v("q", TensorProto.FLOAT16, ["b", dim]), v("t", TensorProto.FLOAT16, ["n", dim]),
@@ -93,15 +97,7 @@ def _rescoring_session(dim: int) -> ort.InferenceSession:
         n("TopK", ["score", "k"], ["vals", "pos"], axis=1, largest=1, sorted=1),
         n("GatherElements", ["cand", "pos"], ["idx"], axis=1),
     ]
-    model = helper.make_model(helper.make_graph(nodes, "top_k_rescored", ins, outs, initializer=[axis2]),
-                              opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
-    preload_cuda()
-    if _CUDA not in ort.get_available_providers():
-        raise GpuSearchUnavailable("onnxruntime has no CUDA provider")
-    sess = ort.InferenceSession(model.SerializeToString(), providers=[_CUDA])
-    if sess.get_providers()[0] != _CUDA:
-        raise GpuSearchUnavailable("the CUDA provider could not be used")
-    return sess
+    return _cuda_session(helper.make_graph(nodes, "top_k_rescored", ins, outs, initializer=[axis2]))
 
 
 def _gpu_top_k_rescored(q: np.ndarray, t: np.ndarray, k: int, progress) -> tuple[np.ndarray, np.ndarray]:

@@ -13,6 +13,7 @@ import sqlite3
 import threading
 
 from pmm.config import Settings
+from pmm.db import db_key
 from pmm.lumps.assemble import assemble, pre_files, pre_roots_of
 
 _NEW = "pre:"
@@ -21,13 +22,6 @@ _NEW = "pre:"
 # refresh_pre on that database takes them in, so the next answer or page load repairs those lumps
 _PENDING: dict[str, set[int]] = {}
 _lock = threading.Lock()
-
-
-def _db_key(conn: sqlite3.Connection) -> str:
-    for row in conn.execute("PRAGMA database_list"):
-        if row[1] == "main":
-            return row[2] or f"memory:{id(conn)}"
-    return f"memory:{id(conn)}"
 
 
 def is_busy(e: sqlite3.OperationalError) -> bool:
@@ -133,7 +127,7 @@ def refresh_pre(conn: sqlite3.Connection, settings: Settings, file_ids: set[int]
 
     if not pre_roots_of(settings) and unknown_place(settings) is None:
         return
-    db = _db_key(conn)
+    db = db_key(conn)
     with _lock:
         ids = {int(f) for f in file_ids} | _PENDING.get(db, set())
     if not ids:

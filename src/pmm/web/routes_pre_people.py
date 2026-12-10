@@ -16,18 +16,15 @@ from pmm.lookup.by_person import (TIERS, Pick, add_to_plan, direct_files, file_w
                                   mix_kind, pre_breakdown, stay_reasons,
                                   unskip_folders)
 from pmm.lookup.window import DUE_WORDS
-from pmm.move.claim import BatchBusy
-from pmm.move.snapshot import SnapshotRequired
 from pmm.web.deps import Conn
 from pmm.web.common import err as _err
 from pmm.web.folders import folder_to_open, inside as _inside
-from pmm.web.refresh import after_person_batch
+from pmm.web.refresh import start_person_moves
 from pmm.web.lookup_cache import get_index
 from pmm.web.nav import nav_counts
 
 router = APIRouter()
 
-BUSY_WORDS = "ほかの移動が動いています。終わってからもう一度押してください"
 REF_FACES = 6
 
 
@@ -254,38 +251,10 @@ def _running(request: Request) -> bool:
 @router.post("/pre/by-person/plan/run")
 def plan_run(request: Request, conn: Conn):
     """Start moving the plan on its own thread; the page follows it by /plan/progress."""
-    from dataclasses import asdict
-
     st = request.app.state
-    job = st.bp_job
-    if not job.claim():
-        return _err(409, "もう移しています")  # a second click gets this, not a second thread
-    started = False
-    try:
-        status = st.snapshot_factory().check()
-        if not status.ok:
-            return _err(409, status.message)
-        if not planned(conn):
-            return _err(400, "予定がありません")
-
-        def work(state: dict) -> None:
-            conn = st.conn_factory()  # inside the job: a locked database is shown, never left running
-            try:
-                index = get_index(conn, st.settings)
-                run_plan(conn, st.settings, index, st.snapshot_factory(), st.mover,
-                         progress=lambda r: state.update(run=asdict(r)),
-                         after=lambda bid: after_person_batch(conn, st.settings, bid))
-            finally:
-                conn.close()
-
-        job.start(work, expected={SnapshotRequired: str, BatchBusy: lambda _e: BUSY_WORDS},
-                  # the batches so far are in the history
-                  unexpected=lambda e: f"止まりました: {e}。移動の履歴で確かめてください")
-        started = True
-        return {"started": True}
-    finally:
-        if not started:
-            job.release()
+    return start_person_moves(st, st.bp_job, lambda conn, index, snapshot, **kw: run_plan(
+        conn, st.settings, index, snapshot, st.mover, **kw),
+        precheck=lambda: None if planned(conn) else _err(400, "予定がありません"))
 
 
 @router.get("/pre/by-person/plan/progress")

@@ -16,19 +16,10 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
-from pmm.dup.detail import effective_pixels
+from pmm.dup.detail import _get, effective_pixels
 
 _KIND_RANK = {"person": 0, "genre": 1, "unsorted": 2}
 EFFECTIVE_TIE = 0.85  # effective pixels within this share of the best count as the same resolution
-
-
-def _get(m: Any, key: str) -> Any:
-    if isinstance(m, Mapping) or hasattr(m, "keys"):
-        try:
-            return m[key]
-        except (KeyError, IndexError):
-            return None
-    return getattr(m, key, None)
 
 
 def suggest_keep(members: Sequence[Any], roots: Mapping[str, Any], outliers: Collection[int] = ()) -> int:

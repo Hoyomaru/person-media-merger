@@ -8,7 +8,7 @@ import sqlite3
 import threading
 
 from pmm.lookup.index import LookupIndex
-from pmm.web.navcache import _key
+from pmm.db import db_key
 
 _lock = threading.Lock()
 _remembered: dict[str, tuple[tuple, object]] = {}  # database file -> (signature, index)
@@ -23,7 +23,7 @@ def lookup_signature(conn: sqlite3.Connection) -> tuple:
 
 
 def get_index(conn: sqlite3.Connection, settings, loader=LookupIndex.load):
-    key, sig = _key(conn), lookup_signature(conn)
+    key, sig = db_key(conn), lookup_signature(conn)
     with _lock:
         hit = _remembered.get(key)
     if hit is not None and hit[0] == sig:
