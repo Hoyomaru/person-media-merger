@@ -50,11 +50,11 @@ def test_measure_report_counts_by_ext_and_av1(tmp_path):
     scan_roots(conn, settings)
     report = tmp_path / "data" / "reports" / "m.md"
     s = run_measure(conn, settings, report)
-    assert s.counts_by_ext == {".mp4": 2, ".mkv": 1, ".jpg": 1}
     assert s.image_count == 1 and s.video_count == 3
-    assert s.av1_count == 1 and s.codec_counts["h264"] == 1
+    assert s.av1_count == 1
     assert s.errors == 1 and s.probed == 2
     text = report.read_text(encoding="utf-8")
+    assert "| .mp4 | 2 |" in text and "| .mkv | 1 |" in text and "| .jpg | 1 |" in text
     assert "| AV1 | 1 |" in text and "| h264 | 1 |" in text
     assert "| 〜1分 | 2 |" in text and "| 不明 | 1 |" in text
     assert "| 画像の件数 | 1 | 100000 |" in text

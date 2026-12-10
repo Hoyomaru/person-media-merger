@@ -48,12 +48,8 @@ use_fp16 = false
 [folder]
 # 顔のまとまりとみなす多数派の割合
 cluster_majority = 0.7
-# 「ほぼ1人」とみなす割合
-single_person_ratio = 0.9
 # 判断に必要な、顔のあるファイルの最小件数（未満は判断不可）
 min_faced_files = 3
-# フォルダ情報を事前情報として使う多数派の最小割合
-prior_min_majority = 0.6
 
 [faces]
 # 動画1本・1人あたりの代表の顔の数

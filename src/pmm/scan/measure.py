@@ -29,13 +29,10 @@ GOP_BUCKETS = (("〜1秒", 1), ("〜2秒", 2), ("〜5秒", 5), ("〜10秒", 10),
 
 @dataclass
 class MeasureSummary:
-    counts_by_ext: dict[str, int] = field(default_factory=dict)
-    bytes_by_ext: dict[str, int] = field(default_factory=dict)
     total_bytes: int = 0
     image_count: int = 0
     video_count: int = 0
     total_video_seconds: float = 0.0
-    codec_counts: dict[str, int] = field(default_factory=dict)
     av1_count: int = 0
     total_sampled_frames: int = 0
     probed: int = 0
@@ -140,9 +137,6 @@ def run_measure(conn: sqlite3.Connection, settings, report_path: Path, prog=None
             codecs[r["codec"]] += 1
         summary.total_sampled_frames += frames_to_sample(r["duration"], an.frame_interval_s, an.max_frames_per_video)
     summary.av1_count = codecs.get("av1", 0)
-    summary.counts_by_ext = dict(counts)
-    summary.bytes_by_ext = dict(sizes)
-    summary.codec_counts = dict(codecs)
 
     _write_report(summary, videos, counts, sizes, codecs, settings)
     return summary
