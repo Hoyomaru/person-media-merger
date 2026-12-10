@@ -22,7 +22,6 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from pmm.analysis.features import face_quality, phash64
-from pmm.analysis.models import load_face_model
 from pmm.analysis.pipeline import _downscale
 from pmm.analysis.store import FeatureStore, _try_lock, _unlock
 from pmm.config import Settings
@@ -67,12 +66,19 @@ def _jpeg_b64(rgb: np.ndarray, bbox) -> str:
     return base64.b64encode(buf.tobytes()).decode("ascii") if ok else ""
 
 
+def _load_face_model(*args, **kwargs):
+    # onnxruntime costs ~0.1 s to import; load it only when a search first needs the model
+    from pmm.analysis.models import load_face_model
+
+    return load_face_model(*args, **kwargs)
+
+
 class SearchEngine:
-    def __init__(self, settings: Settings, conn_factory: Callable, model_loader=load_face_model,
+    def __init__(self, settings: Settings, conn_factory: Callable, model_loader: Callable | None = None,
                  clock: Callable[[], float] = time.monotonic):
         self.settings = settings
         self.conn_factory = conn_factory
-        self.model_loader = model_loader
+        self.model_loader = model_loader or _load_face_model
         self.clock = clock
         self.face_dir = Path(settings.data_dir) / "features" / "face"
         self.siglip_dir = Path(settings.data_dir) / "features" / "siglip"

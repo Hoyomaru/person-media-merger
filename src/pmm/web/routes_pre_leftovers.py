@@ -10,18 +10,13 @@ from pydantic import BaseModel
 from pmm.lookup.leftovers import (LeftPick, leftovers, run_leftovers, skip_leftovers, skipped_leftovers,
                                   unskip_leftovers)
 from pmm.lookup.window import DUE_WORDS
-from pmm.move.claim import BatchBusy
-from pmm.move.snapshot import SnapshotRequired
 from pmm.web.common import err as _err
 from pmm.web.deps import Conn
 from pmm.web.lookup_cache import get_index
 from pmm.web.nav import nav_counts
-from pmm.web.refresh import after_person_batch
+from pmm.web.refresh import start_person_moves
 
 router = APIRouter()
-
-BUSY_WORDS = "ほかの移動が動いています。終わってからもう一度押してください"
-
 
 def _page(request: Request, conn, ctx: dict):
     ctx = {"token": request.app.state.token, "section": "pre-leftovers", "nav": nav_counts(conn),
@@ -64,38 +59,12 @@ class RunBody(BaseModel):
 @router.post("/pre/leftovers/run")
 def run(request: Request, conn: Conn, body: RunBody):
     """Start moving the picks on their own thread; the page follows it by /progress."""
-    from dataclasses import asdict
-
     st = request.app.state
     if not body.picks:
         return _err(400, "移すものが選ばれていません")
-    job = st.leftover_job
-    if not job.claim():
-        return _err(409, "もう移しています")  # a second click gets this, not a second thread
-    started = False
-    try:
-        status = st.snapshot_factory().check()
-        if not status.ok:
-            return _err(409, status.message)
-        picks = [LeftPick((p.root, p.rel), p.mark, p.dest, tuple(p.fids)) for p in body.picks]
-
-        def work(state: dict) -> None:
-            conn = st.conn_factory()  # inside the job: a locked database is shown, never left running
-            try:
-                index = get_index(conn, st.settings)
-                run_leftovers(conn, st.settings, index, picks, st.snapshot_factory(), st.mover,
-                              progress=lambda r: state.update(run=asdict(r)),
-                              after=lambda bid: after_person_batch(conn, st.settings, bid))
-            finally:
-                conn.close()
-
-        job.start(work, expected={SnapshotRequired: str, BatchBusy: lambda _e: BUSY_WORDS},
-                  unexpected=lambda e: f"止まりました: {e}。移動の履歴で確かめてください")
-        started = True
-        return {"started": True}
-    finally:
-        if not started:
-            job.release()
+    picks = [LeftPick((p.root, p.rel), p.mark, p.dest, tuple(p.fids)) for p in body.picks]
+    return start_person_moves(st, st.leftover_job, lambda conn, index, snapshot, **kw: run_leftovers(
+        conn, st.settings, index, picks, snapshot, st.mover, **kw))
 
 
 @router.get("/pre/leftovers/progress")

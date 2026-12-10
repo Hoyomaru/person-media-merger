@@ -64,6 +64,15 @@ def _step_from(version: str) -> Step | None:
     return next((s for s in _STEPS if s.version == version), None)
 
 
+def db_key(conn: sqlite3.Connection) -> str:
+    """Which database file a connection is on, for caches kept per database (an in-memory one is its own)."""
+    for row in conn.execute("PRAGMA database_list"):
+        if row[1] == "main":
+            return row[2] or f"memory:{id(conn)}"
+    return f"memory:{id(conn)}"
+
+
+
 def nav_version(conn: sqlite3.Connection) -> int:
     """How many times a table the sidebar counts has changed (0 when the row is missing)."""
     row = conn.execute("SELECT value FROM meta WHERE key='nav_version'").fetchone()

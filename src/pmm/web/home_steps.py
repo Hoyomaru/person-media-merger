@@ -9,6 +9,7 @@ import sqlite3
 import threading
 from dataclasses import replace
 
+from pmm.db import db_key
 from pmm.next_step import Counts
 
 _lock = threading.Lock()
@@ -45,7 +46,7 @@ def full_counts(conn: sqlite3.Connection, settings, nav: dict | None = None) -> 
     base = counts_of(read_conn(conn, settings, **known), tag_model_present(settings))
     if not base.structure:  # the slow Pre counts only decide the new structure's 「残りの未定」 (spec 2026-11-27-current-flow)
         return base
-    key = navcache._key(conn)
+    key = db_key(conn)
     # the faceless check's answers: a folder answered with nothing ticked (or its undo) writes only this table
     checks = tuple(conn.execute("SELECT COUNT(*), MAX(rowid), MAX(decided_at) FROM pre_folder_checks").fetchone())
     sig = navcache.scene_signature(conn) + checks + (base.people_open, base.dups_open)

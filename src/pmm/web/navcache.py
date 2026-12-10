@@ -12,7 +12,7 @@ import copy
 import sqlite3
 import threading
 
-from pmm.db import nav_version
+from pmm.db import db_key, nav_version
 from pmm.move.planner import unmoved_retreats
 from pmm.web.lanes import lane_counts
 from pmm.web.people_lanes import counts_of, latest_run, open_all
@@ -24,13 +24,6 @@ _remembered: dict[str, tuple[int, dict]] = {}  # database file -> (nav_version, 
 _scene: dict[str, tuple[tuple, int]] = {}  # database file -> (scene signature, questions)
 
 _ANSWERS = ("pre_person_links", "pre_main_links", "pre_links")
-
-
-def _key(conn: sqlite3.Connection) -> str:
-    for row in conn.execute("PRAGMA database_list"):
-        if row[1] == "main":
-            return row[2] or f"memory:{id(conn)}"
-    return f"memory:{id(conn)}"
 
 
 def people_of(rows: list) -> dict[str, int]:
@@ -51,13 +44,13 @@ def compute(conn: sqlite3.Connection) -> dict:
         "people": people_of(open_all(conn)) if latest_run(conn) else None, "pending": False,
     }
     with _lock:
-        _remembered[_key(conn)] = (version, counts)
+        _remembered[db_key(conn)] = (version, counts)
     return copy.deepcopy(counts)
 
 
 def cached(conn: sqlite3.Connection) -> dict | None:
     """The remembered counts if they are of the current version; never counts."""
-    key = _key(conn)
+    key = db_key(conn)
     with _lock:
         hit = _remembered.get(key)
     if hit is None or hit[0] != nav_version(conn):
@@ -77,7 +70,7 @@ def scene_signature(conn: sqlite3.Connection) -> tuple:
 
 def scene_cached(conn: sqlite3.Connection) -> int | None:
     """The remembered number of scene questions if nothing they depend on changed since; never counts."""
-    key = _key(conn)
+    key = db_key(conn)
     with _lock:
         hit = _scene.get(key)
     if hit is None or hit[0] != scene_signature(conn):
@@ -92,5 +85,5 @@ def scene_questions_counted(conn: sqlite3.Connection, settings) -> list[dict]:
     sig = scene_signature(conn)
     qs = scene_questions(conn, settings)
     with _lock:
-        _scene[_key(conn)] = (sig, len(qs))
+        _scene[db_key(conn)] = (sig, len(qs))
     return qs
