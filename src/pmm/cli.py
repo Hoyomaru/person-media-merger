@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from pmm.db import SchemaMismatch
@@ -72,6 +73,16 @@ def build_parser() -> argparse.ArgumentParser:
                        help="ブラウザを自動で開かない（開くアドレスは画面に表示します）")
     sub.add_parser("menu", help="番号でコマンドを選ぶ（プロジェクトのフォルダで実行。menu.cmd がそうします）")
     return parser
+
+
+# Set by coding agents (Claude Code, Codex, and the generic AI_AGENT convention) in the shells they run.
+# PMM_NO_BROWSER lets the owner turn auto-open off by hand as well.
+_NO_BROWSER_ENV = ("PMM_NO_BROWSER", "AI_AGENT", "CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID")
+
+
+def _browser_suppressed_by_env() -> bool:
+    """True when serve runs under a coding agent: it must not pop a tab in the owner's browser."""
+    return any(os.environ.get(name) for name in _NO_BROWSER_ENV)
 
 
 def _cmd_serve(config_path: str, open_browser: bool = True) -> int:
@@ -720,7 +731,7 @@ def _dispatch(args) -> int:
     if args.command == "resolve-op":
         return _cmd_resolve_op(args.config, args.op, args.as_state)
     if args.command == "serve":
-        return _cmd_serve(args.config, open_browser=not args.no_browser)
+        return _cmd_serve(args.config, open_browser=not (args.no_browser or _browser_suppressed_by_env()))
     if args.command == "menu":
         from pathlib import Path
 
