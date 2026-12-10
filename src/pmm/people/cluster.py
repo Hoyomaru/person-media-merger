@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.cluster.hierarchy import fcluster, linkage
 
 from pmm.people.source import FaceSet
 
@@ -14,6 +13,9 @@ def group_faces(vecs: np.ndarray, sim: float) -> np.ndarray:
         return np.zeros(0, np.int64)
     if n == 1:
         return np.zeros(1, np.int64)
+    # scipy costs ~0.3 s to import; the web server reaches this module but rarely groups faces
+    from scipy.cluster.hierarchy import fcluster, linkage
+
     z = linkage(np.asarray(vecs, np.float64), method="average", metric="cosine")
     labels = fcluster(z, t=1.0 - sim, criterion="distance")
     _, out = np.unique(labels, return_inverse=True)
