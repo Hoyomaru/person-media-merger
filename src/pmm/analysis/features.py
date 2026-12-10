@@ -11,7 +11,11 @@ from pmm.media.frames import remove_letterbox
 
 def phash64(rgb: np.ndarray) -> int:
     """64-bit DCT perceptual hash of the letterbox-free image, as a signed int64 (fits SQLite INTEGER)."""
-    cropped, _ = remove_letterbox(rgb)
+    return phash64_of_crop(remove_letterbox(rgb)[0])
+
+
+def phash64_of_crop(cropped: np.ndarray) -> int:
+    """phash64 of an image remove_letterbox has already cropped (the same value, without cropping twice)."""
     bits = imagehash.phash(Image.fromarray(np.ascontiguousarray(cropped))).hash.flatten()
     value = 0
     for b in bits:  # row-major, first bit is the most significant
