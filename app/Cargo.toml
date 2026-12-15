@@ -27,10 +27,13 @@ pmm-core = { path = "crates/pmm-core" }
 # External crates, at the versions M0 passed with (M1 plan, section 3); Cargo.lock fixes the exact build.
 # Raise GPUI and the rest together, in a PR of its own. Not used yet:
 #   gpui_platform = { version = "0.3.0", default-features = false }
-#   windows = "0.62"
 gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest"] }
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-segmentation = "1"
+# Each crate names the Win32 features it uses.
+windows = "0.62"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
