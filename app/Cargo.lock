@@ -3812,6 +3812,11 @@ dependencies = [
 [[package]]
 name = "pmm-worker-client"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+]
 
 [[package]]
 name = "png"

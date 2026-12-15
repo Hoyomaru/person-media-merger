@@ -10,12 +10,15 @@
 //!       time the grid at each cell size, write DIR\grid.jsonl, then quit
 //!   pmm --make-data
 //!       only make the fake data under %TEMP%\pmm-m1
+//!   pmm --explorer-serve
+//!       no window; read the foreground Explorer once per stdin line (app/tools/t6_compare.py)
 //!
 //! Every option uses only made-up data under %TEMP%\pmm-m1.
 
 mod bench;
 mod check;
 mod drop_check;
+mod explorer_serve;
 mod fake_data;
 
 use std::path::PathBuf;
@@ -31,7 +34,9 @@ fn main() {
     };
     let results = value("--results").unwrap_or_else(fake_data::default_results_dir);
 
-    if has("--make-data") {
+    if has("--explorer-serve") {
+        explorer_serve::run();
+    } else if has("--make-data") {
         let made = fake_data::ensure_thumbs().and_then(|()| fake_data::ensure_explorer_folders());
         if let Err(e) = made {
             eprintln!("[data] failed: {e}");
