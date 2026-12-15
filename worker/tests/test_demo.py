@@ -1,0 +1,200 @@
+"""`demo --to <empty folder>` (M1 plan 1.17): made-up data only, never into a folder that has anything in it, and a
+scan of what it made changes nothing."""
+
+import os
+import sqlite3
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+
+from conftest import run_worker
+from pmm_worker import config, db, demo
+
+
+@pytest.fixture(scope="module")
+def made(protocol, tmp_path_factory) -> tuple[Path, list[dict[str, Any]]]:
+    to = tmp_path_factory.mktemp("demo")
+    code, lines, err = run_worker(protocol, "demo", "--to", to)
+    assert code == 0, err
+    return to, lines
+
+
+def connect(to: Path) -> sqlite3.Connection:
+    return sqlite3.connect(to / "data" / db.DB_NAME)
+
+
+def test_demo_runs_from_hello_to_bye(made):
+    to, lines = made
+    assert lines[0]["t"] == "hello" and lines[0]["cmd"] == "demo" and lines[0]["run_id"] is None
+    assert lines[-1] == {**lines[-1], "t": "bye", "status": "done"}
+    result = lines[-2]
+    assert result["t"] == "result"
+    assert result["data_dir"] == str((to / "data").resolve())
+    assert result["persons"] == len(demo.PERSONS)
+    assert result["roots"].keys() == {name for name, _k in demo.ROOTS}
+    conn = connect(to)
+    try:
+        assert conn.execute("SELECT id, command, status FROM worker_runs").fetchall() == [
+            (result["run_id"], "demo", "done")
+        ]
+        assert {p.name for p in to.iterdir()} == {"data", "nas"}
+    finally:
+        conn.close()
+
+
+def test_scanning_the_demo_again_changes_nothing(protocol, made):
+    """The plan's check: the folders and `present` agree with the demo folder after a scan."""
+    to, _ = made
+    code, lines, err = run_worker(protocol, "scan", "--data-dir", to / "data")
+    assert code == 0, err
+    result = lines[-2]
+    files_on_disk = [Path(d, f) for d, _dirs, files in os.walk(to / "nas") for f in files]
+    assert result == {
+        **result,
+        "new": 0,
+        "changed": 0,
+        "missing": 0,
+        "moved": 0,
+        "renamed": 0,
+        "errors": 0,
+        "unchanged": len(files_on_disk),
+        "folders": {"new": 0, "gone": 0},
+    }
+    person_root = to / "nas" / demo.PERSON_ROOT
+    dirs_on_disk = {""} | {
+        str(Path(d, x).relative_to(person_root)) for d, dirs, _files in os.walk(person_root) for x in dirs
+    }
+    conn = connect(to)
+    try:
+        assert {r for (r,) in conn.execute("SELECT rel_dir FROM folders WHERE present = 1")} == dirs_on_disk
+        assert conn.execute("SELECT COUNT(*) FROM folders WHERE present = 0").fetchone() == (0,)
+        rows = conn.execute("SELECT root, rel_path FROM files WHERE present = 1").fetchall()
+        assert sorted(to / "nas" / r / p for r, p in rows) == sorted(files_on_disk)
+        assert conn.execute("SELECT COUNT(*) FROM files WHERE present = 0").fetchone() == (0,)
+    finally:
+        conn.close()
+
+
+def test_the_settings_point_at_the_demo_roots(made):
+    to, _ = made
+    raw = tomllib.loads((to / "data" / "pmm.toml").read_text(encoding="utf-8"))
+    assert set(raw) == {"data_dir", "roots"}  # keys pmm-core's settings type knows
+    assert raw["data_dir"] == str((to / "data").resolve())
+    settings = config.load(raw)
+    assert [(r.name, r.kind) for r in settings.roots] == list(demo.ROOTS)
+    for r in settings.roots:
+        assert Path(r.path) == (to / "nas" / r.name).resolve()
+
+
+def test_the_database_holds_together(made):
+    to, _ = made
+    conn = connect(to)
+    try:
+        assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        # every person has its one primary folder, a person folder
+        rows = conn.execute(
+            "SELECT p.name, f.rel_dir, f.role FROM persons p JOIN folders f ON f.person_id = p.id AND f.is_primary = 1"
+            " ORDER BY p.id"
+        ).fetchall()
+        assert rows == [(name, folder, "person") for name, folder, _c in demo.PERSONS]
+        # the categories are two levels deep (the shape the plan asks for)
+        nested = conn.execute("SELECT rel_dir FROM folders WHERE role = 'category' AND instr(rel_dir, '\\') > 0")
+        assert sorted(r for (r,) in nested) == ["アイドル\\グループA", "アイドル\\ソロ"]
+        assert conn.execute("SELECT COUNT(*) FROM folders WHERE role = 'unset'").fetchone() == (0,)
+        # the sidecar was taken for one by scan
+        (parent,) = conn.execute("SELECT parent_id FROM files WHERE kind = 'sidecar'").fetchone()
+        assert conn.execute("SELECT rel_path FROM files WHERE id = ?", (parent,)).fetchone()[0].endswith("IMG_1001.jpg")
+        # every face lies inside its picture, and every person's cover face is in their own folder
+        for x1, y1, x2, y2, w, h in conn.execute(
+            "SELECT x1, y1, x2, y2, width, height FROM faces JOIN files ON files.id = faces.file_id"
+        ):
+            assert 0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h
+        for name, rel in conn.execute(
+            "SELECT p.name, f.rel_path FROM persons p JOIN faces c ON c.id = p.cover_face_id"
+            " JOIN files f ON f.id = c.file_id"
+        ):
+            assert f"\\{name}\\" in rel
+        assert conn.execute("SELECT COUNT(*) FROM files WHERE kind IN ('image', 'video')").fetchone() == (
+            conn.execute("SELECT COUNT(*) FROM files WHERE analysis_state = 'done'").fetchone()
+        )
+    finally:
+        conn.close()
+
+
+def test_candidates_are_for_files_to_sort_only(made):
+    to, lines = made
+    conn = connect(to)
+    try:
+        rows = conn.execute(
+            "SELECT f.root, f.rel_path, m.rank, m.person_id, m.score, m.via, m.run_id, f.full_hash"
+            " FROM match_candidates m JOIN files f ON f.id = m.file_id ORDER BY f.id, m.rank"
+        ).fetchall()
+        assert len(rows) == lines[-2]["candidates"]
+        by_file: dict[str, list[int]] = {}
+        for root, rel, rank, _person, score, _via, run_id, _h in rows:
+            assert root == demo.PRE_ROOT or rel.startswith(demo.SORT + "\\")
+            assert score >= 0.6  # [lookup] mid
+            assert run_id == lines[-2]["run_id"]
+            by_file.setdefault(rel, []).append(rank)
+        assert all(ranks == list(range(1, len(ranks) + 1)) and len(ranks) <= 3 for ranks in by_file.values())
+        # the Pre folder for the watch window has three persons as candidates (M1 plan 5, step 3)
+        three = {p for root, rel, _r, p, *_ in rows if rel.startswith(demo.PRE_THREE + "\\")}
+        assert len(three) == 3
+        # the same-content candidate is the person whose folder has the same bytes
+        same = [(p, h) for _root, _rel, _r, p, s, via, _run, h in rows if via == "same_content"]
+        assert len(same) == 1
+        person, full_hash = same[0]
+        (folder,) = conn.execute(
+            "SELECT rel_dir FROM folders WHERE person_id = ? AND is_primary = 1", (person,)
+        ).fetchone()
+        assert conn.execute(
+            "SELECT COUNT(*) FROM files WHERE root = ? AND full_hash = ? AND rel_path LIKE ?",
+            (demo.PERSON_ROOT, full_hash, folder + "\\%"),
+        ).fetchone() == (1,)
+        # a Pre file without a face has none
+        assert conn.execute(
+            "SELECT COUNT(*) FROM files f WHERE f.root = ? AND f.kind = 'image'"
+            " AND NOT EXISTS (SELECT 1 FROM match_candidates m WHERE m.file_id = f.id)",
+            (demo.PRE_ROOT,),
+        ).fetchone() == (1,)
+    finally:
+        conn.close()
+
+
+def test_thumbnails_are_in_the_old_layout(made):
+    to, _ = made
+    conn = connect(to)
+    try:
+        for file_id, kind, w, h in conn.execute(
+            "SELECT id, kind, width, height FROM files WHERE kind IN ('image', 'video')"
+        ):
+            path = to / "data" / "thumbs" / str(file_id // 1000) / f"{file_id}.jpg"
+            img = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+            th, tw = img.shape[:2]
+            if kind == "image":
+                assert max(th, tw) == 256 and abs(tw / th - w / h) < 0.02
+            else:
+                assert (tw, th) == (3 * 160, 3 * round(160 * h / w))
+                assert conn.execute("SELECT COUNT(*) FROM frames WHERE file_id = ?", (file_id,)).fetchone() == (9,)
+    finally:
+        conn.close()
+
+
+def test_a_folder_with_anything_in_it_is_refused(protocol, tmp_path):
+    (tmp_path / "pmm.sqlite").write_bytes(b"not to be touched")
+    code, lines, _ = run_worker(protocol, "demo", "--to", tmp_path)
+    assert code == 4
+    assert lines[-2]["t"] == "error" and lines[-2]["kind"] == "config"
+    assert [p.name for p in tmp_path.iterdir()] == ["pmm.sqlite"]
+    assert (tmp_path / "pmm.sqlite").read_bytes() == b"not to be touched"
+
+
+def test_a_missing_folder_is_refused(protocol, tmp_path):
+    code, lines, _ = run_worker(protocol, "demo", "--to", tmp_path / "nothing")
+    assert code == 4 and lines[-1]["status"] == "failed"
+    assert not (tmp_path / "nothing").exists()

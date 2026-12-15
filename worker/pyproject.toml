@@ -8,8 +8,12 @@ version = "2.0.0"
 description = "pmm's Python worker: scan, analysis and matching for the Rust app (design doc 4)"
 requires-python = ">=3.14,<3.15"
 # A uv project of its own (worker/.venv), kept apart from the old pmm's dependencies (M1 plan, section 3).
-# In M1 it needs only SQLite and the standard library; the ML packages come in M2 with `uv add <name>`.
-dependencies = []
+# In M1 only `demo` needs more than SQLite and the standard library (OpenCV and numpy, the same as the old pmm's, to
+# draw made-up pictures and thumbnails); the ML packages come in M2 with `uv add <name>`.
+dependencies = [
+    "numpy>=2.5.5",
+    "opencv-python-headless>=5.1.0.95",
+]
 
 [dependency-groups]
 dev = [
