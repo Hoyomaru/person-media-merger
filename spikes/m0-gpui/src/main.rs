@@ -7,14 +7,24 @@
 //!   m0-gpui --mini popup|none    mini window as WindowKind::PopUp, or no mini window
 //!   m0-gpui --gen-only           only generate the fake thumbnails
 //!   m0-gpui --print-mem          print working set / private bytes every second
+//!   m0-gpui --worker slow|flood|crash   T7: run spikes/fake-worker as a child process
+//!   m0-gpui --explorer           T6: poll the foreground Explorer every 0.5 s, show it
+//!   m0-gpui --explorer-serve     T6: no window; one Explorer reading per stdin line
 //!
-//! Env: M0_AUTO_SECS (autoscroll length, default 10), M0_FIRST_LEVEL (bench start level 0..4)
+//! Env: M0_AUTO_SECS (autoscroll length, default 10), M0_FIRST_LEVEL (bench start level 0..4),
+//!      M0_PYTHON (python for the fake worker, default "python")
 
 mod data;
+mod dropcheck;
+mod explorer;
 mod grid;
+mod input;
 mod mini;
 mod stats;
 mod tree;
+mod worker;
+
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, TitlebarOptions, Window,
@@ -35,11 +45,16 @@ struct Root {
     grid: Entity<Grid>,
     tree: Entity<Tree>,
     focus: FocusHandle,
+    worker: Option<Arc<Mutex<worker::WorkerState>>>,
+    explorer: Option<Arc<Mutex<String>>>,
 }
 
 impl Root {
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if ev.keystroke.modifiers.control || ev.keystroke.modifiers.alt {
+            return;
+        }
+        if self.tree.read(cx).is_editing() {
             return;
         }
         let tab = match ev.keystroke.key.as_str() {
@@ -72,7 +87,7 @@ impl Render for Root {
         window.request_animation_frame();
         let info = match self.tab {
             Tab::Grid => self.grid.read(cx).info(),
-            Tab::Tree => self.tree.read(cx).info(),
+            Tab::Tree => self.tree.read(cx).info(cx),
         };
         let mem = format!(
             "作業セット {}MB / 確保 {}MB",
@@ -87,6 +102,12 @@ impl Render for Root {
                 .bg(if active { rgb(0x3d5afe) } else { rgb(0x333333) })
                 .child(label)
         };
+        // Latest worker state only: however many lines arrived, one draw per frame.
+        let worker = self.worker.as_ref().map(|w| {
+            let s = w.lock().unwrap();
+            (s.fraction(), s.summary(), s.exited.is_some() && s.done < s.total)
+        });
+        let explorer = self.explorer.as_ref().map(|e| e.lock().unwrap().clone());
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -96,6 +117,37 @@ impl Render for Root {
             .bg(rgb(0x1e1e1e))
             .text_color(rgb(0xe0e0e0))
             .text_sm()
+            .when_some(worker, |d, (frac, text, failed)| {
+                d.child(
+                    div()
+                        .px_2()
+                        .pt_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .h(px(6.))
+                                .w_full()
+                                .bg(rgb(0x333333))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(frac))
+                                        .bg(if failed { rgb(0xc62828) } else { rgb(0x43a047) }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if failed { rgb(0xef9a9a) } else { rgb(0xbdbdbd) })
+                                .child(text),
+                        ),
+                )
+            })
+            .when_some(explorer, |d, text| {
+                d.child(div().px_2().pt_1().text_xs().text_color(rgb(0xbdbdbd)).child(text))
+            })
             .child(
                 div()
                     .flex()
@@ -129,7 +181,13 @@ fn main() {
             .position(|a| a == flag)
             .and_then(|i| args.get(i + 1).cloned())
     };
+    if args.iter().any(|a| a == "--explorer-serve") {
+        explorer::serve();
+        return;
+    }
     let bench = arg_after("--bench");
+    let worker_mode = arg_after("--worker");
+    let explorer_poll = args.iter().any(|a| a == "--explorer");
     let mini_mode = arg_after("--mini").unwrap_or_else(|| {
         if bench.is_some() { "none".into() } else { "normal".into() }
     });
@@ -138,12 +196,22 @@ fn main() {
         eprintln!("[data] failed: {e}");
         std::process::exit(1);
     }
+    if let Err(e) = dropcheck::ensure_fixture() {
+        eprintln!("[fixture] failed: {e}");
+    }
     if args.iter().any(|a| a == "--gen-only") {
         return;
     }
     stats::start_memory_thread(args.iter().any(|a| a == "--print-mem"));
+    let worker = worker_mode.as_deref().map(worker::spawn);
+    let explorer = explorer_poll.then(|| {
+        let shared = Arc::new(Mutex::new("エクスプローラー: 読み取り中".to_string()));
+        explorer::start_poller(shared.clone());
+        shared
+    });
 
     gpui_platform::application().run(move |cx: &mut App| {
+        input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
         let bench_grid = bench.as_deref() == Some("grid");
         let bench_tree = bench.as_deref() == Some("tree");
@@ -167,6 +235,8 @@ fn main() {
                         grid,
                         tree,
                         focus: cx.focus_handle(),
+                        worker: worker.clone(),
+                        explorer: explorer.clone(),
                     });
                     root.update(cx, |r, cx| {
                         let tab = r.tab;

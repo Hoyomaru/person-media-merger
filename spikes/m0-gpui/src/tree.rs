@@ -4,12 +4,33 @@ use std::ops::Range;
 use std::time::Instant;
 
 use gpui::{
-    App, Context, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, UniformListScrollHandle,
-    Window, div, prelude::*, px, rgb, uniform_list,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, Subscription,
+    UniformListScrollHandle, Window, div, prelude::*, px, rgb, uniform_list,
 };
 
 use crate::data::{self, Node, Role};
+use crate::input::{InputEvent, TextInput};
 use crate::stats::{FrameStats, Summary};
+
+/// Why a folder name is refused, or None when it is usable on Windows.
+pub fn check_name(name: &str) -> Option<&'static str> {
+    if name.trim().is_empty() {
+        return Some("空の名前は付けられません");
+    }
+    if name.chars().any(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c < ' ') {
+        return Some("\\ / : * ? \" < > | は名前に使えません");
+    }
+    if name.ends_with(['.', ' ']) {
+        return Some("名前の最後に . や空白は付けられません");
+    }
+    None
+}
+
+struct Editing {
+    node: u32,
+    input: Entity<TextInput>,
+    _sub: Subscription,
+}
 
 const ROW_H: f32 = 24.0;
 
@@ -53,6 +74,7 @@ pub struct Tree {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     bench: Option<Bench>,
+    editing: Option<Editing>,
     pub status: String,
 }
 
@@ -81,6 +103,7 @@ impl Tree {
                 moves: FrameStats::default(),
                 toggles: FrameStats::default(),
             }),
+            editing: None,
             status: String::new(),
         };
         t.rebuild();
@@ -228,8 +251,63 @@ impl Tree {
         self.timed(Op::ExpandAll, window, cx);
     }
 
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// F2: replace the selected row's name with a text input.
+    fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let node = self.visible[self.selected];
+        let name = self.nodes[node as usize].name.clone();
+        let input = cx.new(|cx| TextInput::new(&name, cx));
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::Submit(text) => {
+                    if let Some(why) = check_name(text) {
+                        this.status = format!("名前の変更: {why}");
+                        cx.notify();
+                        return;
+                    }
+                    if text != &this.nodes[node as usize].name {
+                        this.status = format!("名前を「{text}」に変えました（作り物の木の中だけ）");
+                        this.nodes[node as usize].name = text.clone();
+                    } else {
+                        this.status = "名前は変わっていません".into();
+                    }
+                }
+                InputEvent::Cancel => this.status = "名前の変更を取り消しました".into(),
+            }
+            let _ = input;
+            data::write_result(
+                "ime.jsonl",
+                &serde_json::json!({"event": "tree", "status": this.status, "name": this.nodes[node as usize].name})
+                    .to_string(),
+            );
+            this.editing = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        input.read(cx).trace("start");
+        self.editing = Some(Editing { node, input, _sub: sub });
+        cx.notify();
+    }
+
+    pub fn edit_info(&self, cx: &App) -> Option<String> {
+        self.editing.as_ref().map(|e| format!("名前の入力: {}", e.input.read(cx).describe()))
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            // Keys typed into the name input bubble up here: leave them alone.
+            return;
+        }
         let k = &ev.keystroke;
+        if k.key == "f2" {
+            cx.stop_propagation();
+            self.start_edit(window, cx);
+            return;
+        }
         let op = match k.key.as_str() {
             "up" => Op::Up,
             "down" => Op::Down,
@@ -273,7 +351,10 @@ impl Tree {
                     .pl(px(8.0 + n.depth as f32 * 18.0))
                     .when(i == self.selected, |d| d.bg(rgb(0x264f78)))
                     .child(div().w(px(14.0)).child(arrow))
-                    .child(n.name.clone())
+                    .map(|d| match &self.editing {
+                        Some(e) if e.node == id => d.child(div().w(px(360.0)).child(e.input.clone())),
+                        _ => d.child(n.name.clone()),
+                    })
                     .child(
                         div()
                             .px_1()
@@ -293,7 +374,10 @@ impl Tree {
             .collect()
     }
 
-    pub fn info(&self) -> String {
+    pub fn info(&self, cx: &App) -> String {
+        if let Some(s) = self.edit_info(cx) {
+            return s;
+        }
         format!(
             "木 {} 個 / 表示 {} 行 / 選択 {} / {}",
             self.nodes.len(),
@@ -301,6 +385,22 @@ impl Tree {
             self.selected,
             self.status
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_name;
+
+    #[test]
+    fn names() {
+        assert!(check_name("山田 花子 😀 か\u{3099}").is_none());
+        assert!(check_name("").is_some());
+        assert!(check_name("   ").is_some());
+        assert!(check_name("a/b").is_some());
+        assert!(check_name("a:b").is_some());
+        assert!(check_name("末尾.").is_some());
+        assert!(check_name("末尾 ").is_some());
     }
 }
 

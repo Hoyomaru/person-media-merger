@@ -7,12 +7,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, FocusHandle, Focusable, ImageSource, KeyDownEvent, ObjectFit, RenderImage,
+    App, Context, ExternalPaths, FocusHandle, Focusable, ImageSource, KeyDownEvent, ObjectFit, RenderImage,
     ScrollDelta, ScrollEvent, ScrollStrategy, StyledImage, UniformListScrollHandle, Window, div,
     img, point, prelude::*, px, rgb, uniform_list,
 };
 
 use crate::data::{self, THUMB_COUNT};
+use crate::dropcheck;
 use crate::stats::{self, FrameStats, Summary};
 
 pub const LEVELS: [u32; 5] = [64, 96, 128, 192, 256];
@@ -139,6 +140,8 @@ pub struct LevelResult {
     pub private_max_mb: u64,
     pub working_set_mb: u64,
     pub cache_mb: u64,
+    /// fake-worker mode running beside the benchmark (T7), if any.
+    pub worker: Option<String>,
 }
 
 enum BenchPhase {
@@ -462,6 +465,7 @@ impl Grid {
                         private_max_mb: stats::mb(auto.mem_max),
                         working_set_mb: 0,
                         cache_mb: 0,
+                        worker: crate::worker::mode_label(),
                     });
                     self.scroll
                         .scroll_to_item(last_row, ScrollStrategy::Bottom);
@@ -495,6 +499,7 @@ impl Grid {
                     b.level_idx += 1;
                     if b.level_idx >= LEVELS.len() {
                         self.bench = None;
+                        crate::worker::record_snapshot("grid bench end");
                         cx.quit();
                         return;
                     }
@@ -537,11 +542,29 @@ impl Focusable for Grid {
     }
 }
 
+/// How many evicted images to hand back to the renderer per frame. Dropping thousands of
+/// small images in one frame (the first eviction, at the 128px level of the benchmark)
+/// stalled a frame for ~135ms. M0_DROP_LIMIT=0 means no limit (the old behaviour).
+fn drop_limit() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| match std::env::var("M0_DROP_LIMIT").ok().and_then(|v| v.parse().ok()) {
+        Some(0) => usize::MAX,
+        Some(n) => n,
+        None => 64,
+    })
+}
+
 impl Render for Grid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame_no += 1;
-        for image in self.to_drop.drain(..) {
+        let drop_started = Instant::now();
+        let n = self.to_drop.len().min(drop_limit());
+        for image in self.to_drop.drain(..n) {
             let _ = window.drop_image(image);
+        }
+        let drop_ms = drop_started.elapsed().as_secs_f64() * 1000.0;
+        if drop_ms > 10.0 {
+            eprintln!("[grid] dropped {n} images in {drop_ms:.1}ms ({} left)", self.to_drop.len());
         }
         let cell = self.cell();
         let width = f32::from(window.viewport_size().width) - PAD * 2.0 - 14.0;
@@ -553,9 +576,17 @@ impl Render for Grid {
         self.tick(window, cx);
         let rows = self.total_rows();
         div()
+            .id("grid-root")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_scroll(cx.listener(Self::on_wheel))
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(0x1b2a4a)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _w, cx| {
+                let report = dropcheck::check(paths.paths());
+                this.status = report.summary();
+                data::write_result("drop.jsonl", &serde_json::to_string(&report).unwrap());
+                cx.notify();
+            }))
             .size_full()
             .p(px(PAD))
             .bg(rgb(0x1e1e1e))
