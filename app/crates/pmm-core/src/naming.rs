@@ -25,7 +25,7 @@ pub fn name_key(name: &str) -> String {
 }
 
 /// `stem (n).ext` for n = 2, 3, ...: the extension is from the last dot, and a dot at the start is not one.
-fn numbered(name: &str, n: usize) -> String {
+pub fn numbered(name: &str, n: usize) -> String {
     match name.rfind('.') {
         Some(i) if i > 0 => format!("{} ({n}){}", &name[..i], &name[i..]),
         _ => format!("{name} ({n})"),

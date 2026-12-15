@@ -1,0 +1,211 @@
+//! Design doc 6.5, 7 and 8: undo takes back one operation (a `move_log` batch), from its last step to its
+//! first. Any operation can be undone as long as no later one touched its files or folders; when one did,
+//! [`blockers`] names the operations to undo first. Moving back is `MoveFileExW(dst, src, 0)` again, so
+//! something now at the old place is never overwritten: that step becomes `undo_failed` and the rest go on.
+//! A removed folder is made again; a made folder is removed only when it is empty.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::io;
+use std::path::Path;
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use pmm_core::config::Settings;
+use pmm_core::paths::path_key;
+
+use crate::plan::Step;
+use crate::run::failure;
+use crate::win::{MoveError, exists, io_message, move_no_replace};
+use crate::{Action, Failure, bump_data_version, log};
+
+/// Why an operation was not undone at all.
+#[derive(Debug)]
+pub enum UndoError {
+    /// no such operation in `move_log`
+    NoSuchBatch(i64),
+    /// none of its steps is in effect (all failed, or already undone)
+    NothingToUndo(i64),
+    /// later operations touched its files or folders: undo these first (newest last)
+    Blocked(Vec<i64>),
+    Sqlite(rusqlite::Error),
+}
+
+impl fmt::Display for UndoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UndoError::NoSuchBatch(b) => write!(f, "操作 {b} は記録にありません"),
+            UndoError::NothingToUndo(b) => write!(f, "操作 {b} には戻すものがありません"),
+            UndoError::Blocked(later) => {
+                let list: Vec<String> = later.iter().map(i64::to_string).collect();
+                write!(
+                    f,
+                    "後の操作が同じファイルかフォルダに触っています。先に操作 {} を戻してください",
+                    list.join("・")
+                )
+            }
+            UndoError::Sqlite(e) => write!(f, "DB を読み書きできません: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for UndoError {}
+
+impl From<rusqlite::Error> for UndoError {
+    fn from(e: rusqlite::Error) -> Self {
+        UndoError::Sqlite(e)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UndoReport {
+    /// steps taken back
+    pub undone: usize,
+    /// steps that could not be (`undo_failed`), with why
+    pub failed: Vec<Failure>,
+}
+
+/// The states of a step still in effect (an `undo_failed` step is where `done` left it).
+const IN_EFFECT: &str = "state IN ('done', 'undo_failed')";
+
+/// What a step touched: its file and its places.
+struct Touch {
+    action: Action,
+    file_id: Option<i64>,
+    keys: Vec<String>,
+}
+
+impl Touch {
+    fn of(step: &Step) -> Touch {
+        Touch {
+            action: step.action,
+            file_id: step.file_id,
+            keys: [&step.src, &step.dst]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .map(|p| path_key(p))
+                .collect(),
+        }
+    }
+
+    /// Whether `later` (a step of a later operation) touched what this step did: the same file, the same place,
+    /// or a folder step of either one over the other's places. A later file put into a folder this step made
+    /// does not count (a retreat folder is made once and filled by many operations): undoing the `mkdir` then
+    /// leaves the folder, as it is not empty.
+    fn touched_by(&self, later: &Touch) -> bool {
+        if self.file_id.is_some() && self.file_id == later.file_id {
+            return true;
+        }
+        let later_over = !later.action.is_file();
+        let self_over = matches!(
+            self.action,
+            Action::MoveDir | Action::RenameDir | Action::Rmdir
+        );
+        self.keys.iter().any(|a| {
+            later.keys.iter().any(|b| {
+                a == b || (later_over && a.starts_with(b)) || (self_over && b.starts_with(a))
+            })
+        })
+    }
+}
+
+/// The later operations whose steps in effect touched the files or folders of `batch`'s steps in effect
+/// (design doc 6.5, 7), oldest first. Empty: `batch` can be undone.
+pub fn blockers(conn: &Connection, batch: i64) -> rusqlite::Result<Vec<i64>> {
+    let mine: Vec<Touch> = log::rows(conn, &format!("batch = ?1 AND {IN_EFFECT}"), [batch])?
+        .iter()
+        .map(|(_, _, s)| Touch::of(s))
+        .collect();
+    let mut later = BTreeSet::new();
+    for (_, b, step) in log::rows(conn, &format!("batch > ?1 AND {IN_EFFECT}"), [batch])? {
+        if later.contains(&b) {
+            continue;
+        }
+        let t = Touch::of(&step);
+        if mine.iter().any(|m| m.touched_by(&t)) {
+            later.insert(b);
+        }
+    }
+    Ok(later.into_iter().collect())
+}
+
+/// Undo the operation `batch`, last step first. Refused as a whole when a later operation touched it; otherwise
+/// each step is undone or marked `undo_failed`, and the rest go on.
+pub fn undo(
+    conn: &mut Connection,
+    settings: &Settings,
+    batch: i64,
+) -> Result<UndoReport, UndoError> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM move_log WHERE batch = ?1",
+        [batch],
+        |r| r.get(0),
+    )?;
+    if n == 0 {
+        return Err(UndoError::NoSuchBatch(batch));
+    }
+    let steps = log::rows(conn, &format!("batch = ?1 AND {IN_EFFECT}"), [batch])?;
+    if steps.is_empty() {
+        return Err(UndoError::NothingToUndo(batch));
+    }
+    let later = blockers(conn, batch)?;
+    if !later.is_empty() {
+        return Err(UndoError::Blocked(later));
+    }
+    let mut report = UndoReport::default();
+    for (id, _, step) in steps.iter().rev() {
+        let r = undo_step(step);
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match &r {
+            Ok(()) => {
+                log::set_state(&tx, *id, "undone", None)?;
+                log::after_undone(&tx, settings, step)?;
+            }
+            Err(e) => log::set_state(&tx, *id, "undo_failed", Some(e))?,
+        }
+        tx.commit()?;
+        match r {
+            Ok(()) => report.undone += 1,
+            Err(e) => report.failed.push(failure(step, &e)),
+        }
+    }
+    if report.undone > 0 {
+        bump_data_version(conn)?;
+    }
+    Ok(report)
+}
+
+fn undo_step(step: &Step) -> Result<(), String> {
+    match step.action {
+        // only an empty folder goes; one that is already gone is fine
+        Action::Mkdir => match std::fs::remove_dir(&step.dst) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                Err("中に後から入ったものがあるので、フォルダは残しました".to_owned())
+            }
+            Err(e) => Err(io_message(&e)),
+        },
+        Action::Rmdir => match std::fs::create_dir(&step.src) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && Path::new(&step.src).is_dir() => {
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                Err("元の場所に何かあります".to_owned())
+            }
+            Err(e) => Err(io_message(&e)),
+        },
+        _ => match exists(&step.src) {
+            Some(true) => Err("元の場所に何かあります".to_owned()),
+            None => Err("ディスクが答えません".to_owned()),
+            Some(false) => move_no_replace(&step.dst, &step.src).map_err(|e| match e {
+                MoveError::NotFound if exists(&step.dst) == Some(false) => {
+                    "動かした先にありません".to_owned()
+                }
+                MoveError::NotFound => "元のフォルダがありません".to_owned(),
+                e => e.to_string(),
+            }),
+        },
+    }
+}

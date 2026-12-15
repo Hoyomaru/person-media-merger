@@ -3773,6 +3773,11 @@ dependencies = [
 [[package]]
 name = "pmm-fs"
 version = "0.0.0"
+dependencies = [
+ "pmm-core",
+ "rusqlite",
+ "windows 0.62.2",
+]
 
 [[package]]
 name = "pmm-media"
