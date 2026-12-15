@@ -232,5 +232,14 @@ def main(argv: list[str] | None = None) -> int:
     return int(code)
 
 
+def entry() -> None:
+    """The pmm-worker executable: main(), then end at once. The cancel watch blocks reading stdin, which the app
+    keeps open; a normal interpreter shutdown would wait on that read and die with "Fatal Python error"
+    (a crash after bye). stdout is unbuffered, so everything is written by now."""
+    code = main()
+    sys.stderr.flush()
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    entry()

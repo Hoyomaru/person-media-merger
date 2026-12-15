@@ -8,8 +8,14 @@ publish.workspace = true
 [dependencies]
 gpui.workspace = true
 pmm-core.workspace = true
+pmm-db.workspace = true
+pmm-domain.workspace = true
+pmm-fs.workspace = true
 pmm-media.workspace = true
+pmm-shell.workspace = true
+pmm-worker-client.workspace = true
 raw-window-handle.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation.workspace = true

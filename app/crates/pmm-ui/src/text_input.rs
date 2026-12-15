@@ -148,6 +148,18 @@ impl TextInput {
         &self.content
     }
 
+    /// Replaces the whole text (not while composing), with the cursor at the end.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.is_composing() {
+            return;
+        }
+        self.content = text.to_string().into();
+        self.selected_range = text.len()..text.len();
+        self.selection_reversed = false;
+        self.error = None;
+        cx.notify();
+    }
+
     /// Why the last `Enter` was refused; cleared by the next edit.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()

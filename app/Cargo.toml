@@ -23,9 +23,13 @@ publish = false
 # Add an entry here when a crate first uses it (cargo warns about unused ones), and use it from the crate
 # with `name.workspace = true`.
 pmm-core = { path = "crates/pmm-core" }
+pmm-db = { path = "crates/pmm-db" }
+pmm-domain = { path = "crates/pmm-domain" }
+pmm-fs = { path = "crates/pmm-fs" }
 pmm-media = { path = "crates/pmm-media" }
 pmm-shell = { path = "crates/pmm-shell" }
 pmm-ui = { path = "crates/pmm-ui" }
+pmm-worker-client = { path = "crates/pmm-worker-client" }
 
 # External crates, at the versions M0 passed with (M1 plan, section 3); Cargo.lock fixes the exact build.
 # Raise GPUI and the rest together, in a PR of its own.

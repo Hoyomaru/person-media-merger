@@ -1,7 +1,9 @@
 //! The pmm executable: main, window management and global shortcuts (design doc 6.1).
 //!
-//! The real windows come with stage D. Until then there are only hidden options for checking the
-//! widgets by hand and with the tools in app/tools/ (M1 plan A3 and A7):
+//!   pmm --data-dir DIR [--dry-moves] [--worker EXE] [--window-store FILE]
+//!       the app: the main window (「記録」・「処理」) and the watch window, on DIR's pmm.toml and database
+//!
+//! Hidden options for checking the widgets by hand and with the tools in app/tools/ (M1 plan A3 and A7):
 //!
 //!   pmm --check [--no-mini] [--results DIR] [--window-store FILE]
 //!       the check windows (a grid of fake thumbnails that takes drops, a fake tree to rename with F2,
@@ -13,8 +15,9 @@
 //!   pmm --explorer-serve
 //!       no window; read the foreground Explorer once per stdin line (app/tools/t6_compare.py)
 //!
-//! Every option uses only made-up data under %TEMP%\pmm-m1.
+//! The hidden options use only made-up data under %TEMP%\pmm-m1.
 
+mod app;
 mod bench;
 mod check;
 mod drop_check;
@@ -34,7 +37,14 @@ fn main() {
     };
     let results = value("--results").unwrap_or_else(fake_data::default_results_dir);
 
-    if has("--explorer-serve") {
+    if let Some(data_dir) = value("--data-dir") {
+        app::run(app::Options {
+            data_dir,
+            dry_moves: has("--dry-moves"),
+            worker: value("--worker"),
+            window_store: value("--window-store"),
+        });
+    } else if has("--explorer-serve") {
         explorer_serve::run();
     } else if has("--make-data") {
         let made = fake_data::ensure_thumbs().and_then(|()| fake_data::ensure_explorer_folders());

@@ -1,6 +1,18 @@
 //! The GPUI screens and widgets (design doc 6.1). Only this crate and pmm-app depend on GPUI.
 
+pub mod explorer_feed;
+pub mod main_window;
+pub mod process;
+pub mod record;
+pub mod session;
 pub mod text_input;
+pub mod theme;
 pub mod thumb_grid;
 pub mod tree;
+pub mod watch;
 pub mod window;
+
+#[cfg(test)]
+mod screen_tests;
+#[cfg(test)]
+mod test_support;

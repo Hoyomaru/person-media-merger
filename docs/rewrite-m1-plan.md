@@ -165,6 +165,18 @@ PR は A1 が #23、A2・A5・A6 が #25、A3・A4・A7 が #27（#22 の上に�
 | 1.15 | watch 小窓。A2・A5 の部品の上に作る | デモ DB で手で確かめる（下の 5 章の手順） |
 | 1.16 | メイン窓の枠、「記録」画面、「処理」画面（走査・移行のリハーサル）。一覧は A3・A6 の格子と木を使う | 同上。TestApp のテストを画面ごとに 1 件以上足す |
 
+#### 1.15・1.16 で決めたこと（2026-12-16）
+
+| 何を | どうした |
+|---|---|
+| 起動 | `pmm --data-dir <data_dir> [--dry-moves] [--worker <pmm-worker.exe>]`。`--worker` が無ければ、実行ファイルと今のフォルダの上にある `worker\.venv\Scripts\pmm-worker.exe` を探す。窓の位置は `%APPDATA%\pmm\window.json`（`--window-store` で変えられる） |
+| 置き場所 | 読み取りは `pmm-db::sorting`、振り分ける場所・候補・次の候補フォルダ・移動の中身は `pmm-domain::sorting`（旧 `lookup/index.py`・`view.py` と同じ考え）、画面は `pmm-ui`（`session`・`watch`・`main_window`・`record`・`process`） |
+| 振り分ける場所 | `unsorted` の最上位フォルダと、役割が `sort` のフォルダ。フォルダを開いていれば、その下のファイル全部。選択があれば選んだもの |
+| 移す先 | 人物の `is_primary` のフォルダへ平らに移す（旧の小窓と同じ）。サイドカーは一緒に。件数は写真と動画だけで数える |
+| 移行した DB | `--dry-moves` が無くても、`meta.migrated_from_v25` がある DB では、窓の上の帯で「実際に動かす」を押すまで計画だけにする |
+| キー | 小窓: `1` `2` `3`・`N`・`Ctrl+Z`。メイン窓: `Ctrl+1`〜`9` で画面、「記録」は `↑` `↓`・`U`・`Ctrl+Z`、「処理」は `S`・`Esc` |
+| ワーカーの終わり方 | アプリが stdin を開いたままにするので、終わるときに取り消しを待つ読み取りが止まらず「Fatal Python error」で落ちていた。`pmm-worker` は bye のあと `os._exit` で終わる（`cli.entry`） |
+
 ### 段 E　手順書と片付け
 
 | # | 中身 | 確かめ方 |

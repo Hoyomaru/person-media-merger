@@ -82,6 +82,26 @@ def test_cancel_on_stdin_is_exit_3(protocol, data_dir):
     assert runs(data_dir)[0][2] == "cancelled"
 
 
+def test_ends_cleanly_while_stdin_stays_open(protocol, data_dir):
+    # the app keeps stdin open to be able to cancel; the end must not wait on the cancel watch's read
+    p = subprocess.Popen(
+        worker_cmd("ping", "--data-dir", data_dir, "--steps", "2"),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        code = p.wait(timeout=30)
+        assert p.stdout is not None and p.stderr is not None
+        out, err = p.stdout.read(), p.stderr.read().decode("utf-8")
+    finally:
+        if p.stdin is not None:
+            p.stdin.close()
+    assert code == 0, err
+    assert "Fatal Python error" not in err
+    assert parse_lines(out, protocol)[-1]["status"] == "done"
+
+
 def test_wrong_arguments_are_exit_4(protocol, data_dir):
     code, lines, _ = run_worker(protocol, "ping", "--data-dir", data_dir, "--steps", "many")
     assert code == 4
