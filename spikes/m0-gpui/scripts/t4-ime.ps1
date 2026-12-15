@@ -1,6 +1,6 @@
 # T4 check: rename a tree row with the Microsoft IME, typing real keys, and read what the
 # input received from %TEMP%\pmm-m0\results\ime.jsonl.
-# Usage: pwsh -NoProfile -File scripts\t4-ime.ps1 <path to m0-gpui.exe> [screenshot prefix]
+# Usage: pwsh -NoProfile -File scripts\t4-ime.ps1 <path to m0-gpui.exe or m0-egui.exe> [screenshot prefix]
 # Keys are sent only while the spike's window is in front. Renames only the fake tree.
 param([string]$Exe, [string]$Shots)
 Add-Type @"
@@ -29,6 +29,9 @@ public class T4 {
   }
   static IN Key(ushort vk, ushort scan, uint flags) { var i = new IN(); i.type = 1; i.ki.vk = vk; i.ki.scan = scan; i.ki.flags = flags; return i; }
   public static void Vk(ushort vk) { SendInput(2, new[] { Key(vk, 0, 0), Key(vk, 0, 2) }, Marshal.SizeOf(typeof(IN))); }
+  public static void Ctrl(ushort vk) {
+    SendInput(4, new[] { Key(0x11, 0, 0), Key(vk, 0, 0), Key(vk, 0, 2), Key(0x11, 0, 2) }, Marshal.SizeOf(typeof(IN)));
+  }
   public static void Unicode(string s) {
     foreach (char c in s) SendInput(2, new[] { Key(0, c, 4), Key(0, c, 4 | 2) }, Marshal.SizeOf(typeof(IN)));
   }
@@ -58,7 +61,7 @@ function Keys([string]$Label, [object[]]$Seq) {
   Write-Host "  sent: $Label"
 }
 function Shot([string]$Name) {
-  if ($Shots) { & (Join-Path $PSScriptRoot 'capture-window.ps1') m0-gpui "$Shots-$Name" | Out-Null }
+  if ($Shots) { & (Join-Path $PSScriptRoot 'capture-window.ps1') $app.ProcessName "$Shots-$Name" | ForEach-Object { Write-Host "    $Name $_" } }
 }
 $IME_ON = 0x16; $IME_OFF = 0x1A; $F2 = 0x71; $ENTER = 0x0D; $ESC = 0x1B; $SPACE = 0x20; $BACK = 0x08; $LEFT = 0x25
 function Letters([string]$s) { @($s.ToUpper().ToCharArray() | ForEach-Object { [int]$_ }) }
@@ -82,6 +85,17 @@ try {
   Keys 'Backspace (the supplementary kanji)' @($BACK)
   Shot 'unicode'
   Keys 'Enter (rename)' @($ENTER)
+  # Same characters again, pasted instead of typed (the clipboard text is put back afterwards).
+  $saved = Get-Clipboard -Raw
+  try {
+    Set-Clipboard -Value "😀$([char]::ConvertFromUtf32(0x20BB7))か$([char]0x3099)👨$([char]0x200D)👩$([char]0x200D)👧"
+    Keys 'F2, Ctrl+V (paste the same characters)' @($F2)
+    [T4]::Ctrl(0x56); Start-Sleep -Milliseconds 500
+    Keys 'Backspace, Left, Backspace (as above)' @($BACK, $LEFT, $BACK)
+    Keys 'Enter (rename)' @($ENTER)
+  } finally {
+    if ($null -ne $saved) { Set-Clipboard -Value $saved } else { Set-Clipboard -Value $null }
+  }
 } finally {
   [void][T4]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
   [void]$app.WaitForExit(5000)

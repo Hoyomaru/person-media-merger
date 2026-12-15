@@ -1,8 +1,9 @@
 # T1 check: the mini window is topmost, its bounds are saved and restored,
 # and an off-screen saved position is moved back onto the primary monitor.
-# Usage: powershell -NoProfile -File scripts\t1-check.ps1 <path to m0-gpui.exe>
-# Only touches %TEMP%\pmm-m0\window.json.
-param([string]$Exe)
+# Usage: powershell -NoProfile -File scripts\t1-check.ps1 <path to m0-gpui.exe> [state file name]
+# The egui spike (T8) keeps its state in window-egui.json: pass that as the second argument.
+# Only touches %TEMP%\pmm-m0\<state file name>.
+param([string]$Exe, [string]$State = 'window.json')
 Add-Type @"
 using System;
 using System.Collections.Generic;
@@ -25,7 +26,7 @@ public class T1 {
   }
 }
 "@
-$json = Join-Path $env:TEMP 'pmm-m0\window.json'
+$json = Join-Path $env:TEMP "pmm-m0\$State"
 function Get-Windows($proc) {
   $out = @()
   foreach ($h in [T1]::Find([uint32]$proc.Id)) {
