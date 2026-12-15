@@ -7,5 +7,6 @@
 | [../PRODUCT.md](../PRODUCT.md) | このツールが何のためのものか |
 | [../DESIGN.md](../DESIGN.md) | 画面の見た目の決まりごと |
 | [rewrite-design.md](rewrite-design.md) | 作り直しの設計書（Rust + GPUI 本体と Python ワーカー。承認済み、これから実装） |
+| [rewrite-m0-plan.md](rewrite-m0-plan.md) | 作り直しの M0 の計画（GPUI が使えるかを試作で確かめる） |
 
 コードのコメントにある「設計書 〇章」などは、公開していない設計書を指しています。
