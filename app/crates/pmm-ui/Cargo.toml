@@ -6,6 +6,13 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+gpui.workspace = true
+pmm-core.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+# Headless tests on TestApp (fake platform; no window is shown). M1 plan, A6.
+gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
