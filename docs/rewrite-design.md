@@ -97,7 +97,8 @@ CREATE TABLE meta (
     value TEXT
 );
 -- 鍵: schema_version='1', migrated_from_v25 (JSON: 元 DB のパス・サイズ・mtime・各表の件数),
---     data_version (数: 候補の作り直しが要る変更のたびに +1。6.4 節)
+--     data_version (数: 候補の作り直しが要る変更のたびに +1。6.4 節),
+--     video_fp_settings (JSON: 動画の指紋を取ったときの [analysis] の設定。scan が書く)
 
 -- ===== 解析の核（現行と互換。id はそのまま持ってくる） =====
 CREATE TABLE files (
@@ -377,7 +378,7 @@ pmm-worker migrate --from <旧 pmm.sqlite> --from-data <旧 data_dir> --to-data 
 5. `feature_shards`: `kind IN ('dino','face')` を id ごと写す。シャードファイルは **committed_rows × dim × 2 バイトだけ**コピーし、コピー後にその長さか確かめる。足りないファイルがあれば止まる
 6. `thumbs/`（`framegrab/` 含む）をハードリンク（別のドライブならコピー）
 7. `framegrab_matches`: status は「その画像が旧 pmm で退避済み → 写さない」「それ以外 → `open`」（旧 pmm で「違う」とした組も `open`）。`framegrab_checked` はそのまま（写した組は再び探さなくても画面に出るので、探し直しは要らない）
-8. `worker_runs` に `command='migrate'` の 1 行、`meta.migrated_from_v25` に元 DB の情報と各表の件数
+8. `worker_runs` に `command='migrate'` の 1 行、`meta.migrated_from_v25` に元 DB の情報と各表の件数。旧 DB の `meta.video_fp_settings` を写す（写した指紋と同じ設定で走査させるため）
 9. 検査:
    - `PRAGMA integrity_check`・`PRAGMA foreign_key_check` が空
    - 各表の件数が旧 DB と一致
@@ -529,7 +530,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 {"v":1,"t":"bye","ts":"...","status":"done","elapsed_s":131.5}
 ```
 
-`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, folders:{new, gone}}`、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, pairs, outliers}`、`framegrab` は `{candidates, matched, not_grab, errors, processed}`、`thumbs`/`crops` は `{made, failed}`。
+`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, pairs, outliers}`、`framegrab` は `{candidates, matched, not_grab, errors, processed}`、`thumbs`/`crops` は `{made, failed}`。
 
 形式は `schema/worker_protocol.json`（JSON Schema）に書き、Python は出す行を、Rust は受け取る行をテストで突き合わせる。
 
@@ -575,7 +576,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `persons`, `verdicts`, `move_log` | ○ | – |
 | `match_candidates`, `person_pairs`, `member_outliers`, `framegrab_checked`, `worker_runs` | – | ○ |
 | `framegrab_matches` | status, decided_at | 行を作る |
-| `meta` | schema_version, data_version | – |
+| `meta` | schema_version, data_version | video_fp_settings（scan が最初に 1 回。違えば止まる） |
 
 ### 5.3 動いている最中にぶつかるとき
 

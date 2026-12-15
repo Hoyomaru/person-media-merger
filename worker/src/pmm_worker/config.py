@@ -1,0 +1,128 @@
+"""The part of pmm.toml the worker reads (design doc 3).
+
+The settings' master is the Rust side's type; the worker reads only the keys it uses and ignores the rest. Defaults
+come from schema/config_defaults.toml. Anything wrong ends the run with exit code 4 (WorkerError, kind "config").
+"""
+
+import ntpath
+import tomllib
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+from pmm_worker.errors import ExitCode, WorkerError
+from pmm_worker.fs.naming import name_key
+
+ROOT_KINDS = ("person", "unsorted", "genre")
+# worker/src/pmm_worker/config.py -> the repository root, like db.SCHEMA_SQL_PATH
+DEFAULTS_PATH = Path(__file__).resolve().parents[3] / "schema" / "config_defaults.toml"
+
+
+@dataclass(frozen=True)
+class Root:
+    name: str
+    path: str
+    kind: str  # one of ROOT_KINDS
+
+
+@dataclass(frozen=True)
+class Settings:
+    roots: tuple[Root, ...]
+    image_exts: frozenset[str]
+    video_exts: frozenset[str]
+    sidecar_exts: frozenset[str]
+    exclude_dirnames: tuple[str, ...]  # with the retreat folder names of [move]
+    video_fp_points: tuple[float, ...]
+    video_fp_chunk_bytes: int
+
+
+def _bad(message: str, detail: str) -> WorkerError:
+    return WorkerError(ExitCode.BAD_ARGS, "config", message, detail)
+
+
+@cache
+def defaults() -> dict[str, Any]:
+    with DEFAULTS_PATH.open("rb") as f:
+        return tomllib.load(f)
+
+
+def _value(raw: dict[str, Any], section: str, key: str) -> Any:
+    sec = raw.get(section, {})
+    if not isinstance(sec, dict):
+        raise _bad(f"設定の [{section}] が表になっていません", f"[{section}] is not a table")
+    return sec.get(key, defaults()[section][key])
+
+
+def _strings(raw: dict[str, Any], section: str, key: str) -> tuple[str, ...]:
+    value = _value(raw, section, key)
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise _bad(f"設定の {section}.{key} は文字列の配列にしてください", f"{section}.{key}: {value!r}")
+    return tuple(value)
+
+
+def _exts(raw: dict[str, Any], key: str) -> frozenset[str]:
+    items = tuple(v.lower() for v in _strings(raw, "media", key))
+    if any(len(v) < 2 or not v.startswith(".") for v in items):
+        raise _bad(f"設定の media.{key} の拡張子は先頭にドットを付けてください", f"media.{key}: {list(items)}")
+    return frozenset(items)
+
+
+def _path_key(path: str) -> str:
+    return ntpath.normcase(ntpath.normpath(path)).rstrip("\\") + "\\"
+
+
+def _roots(raw: dict[str, Any]) -> tuple[Root, ...]:
+    items = raw.get("roots")
+    if not isinstance(items, list) or not items or not all(isinstance(r, dict) for r in items):
+        raise _bad("設定に [[roots]] を 1 つ以上書いてください", "no [[roots]]")
+    roots: list[Root] = []
+    for r in items:
+        if not all(isinstance(r.get(k), str) and r[k] for k in ("name", "path", "kind")):
+            raise _bad("設定の [[roots]] の name・path・kind は空でない文字列にしてください", f"[[roots]] {r!r}")
+        if r["kind"] not in ROOT_KINDS:
+            raise _bad(
+                f"設定の [[roots]] の kind は {'・'.join(ROOT_KINDS)} のどれかにしてください", f"kind {r['kind']!r}"
+            )
+        roots.append(Root(r["name"], r["path"], r["kind"]))
+    # one file must never be scanned under two names
+    for i, a in enumerate(roots):
+        for b in roots[i + 1 :]:
+            if a.name.casefold() == b.name.casefold():
+                raise _bad("設定の [[roots]] の name が重なっています", f"roots {a.name!r} and {b.name!r}")
+            ak, bk = _path_key(a.path), _path_key(b.path)
+            if ak.startswith(bk) or bk.startswith(ak):
+                raise _bad("設定の [[roots]] の場所が重なっています", f"roots {a.name!r} and {b.name!r} overlap")
+    return tuple(roots)
+
+
+def load(raw: dict[str, Any]) -> Settings:
+    """Read the settings the worker uses from the parsed pmm.toml."""
+    points = _value(raw, "analysis", "video_fp_points")
+    if (
+        not isinstance(points, list)
+        or not points
+        or not all(isinstance(p, int | float) and not isinstance(p, bool) and 0 <= p <= 1 for p in points)
+    ):
+        raise _bad("設定の analysis.video_fp_points は 0〜1 の数を 1 つ以上並べてください", f"{points!r}")
+    chunk = _value(raw, "analysis", "video_fp_chunk_bytes")
+    if not isinstance(chunk, int) or isinstance(chunk, bool) or chunk < 1:
+        raise _bad("設定の analysis.video_fp_chunk_bytes は 1 以上の整数にしてください", f"{chunk!r}")
+    excluded = list(_strings(raw, "scan", "exclude_dirnames"))
+    keys = {name_key(n) for n in excluded}
+    for key in ("retreat_framegrab_dirname", "retreat_junk_dirname"):
+        name = _value(raw, "move", key)
+        if not isinstance(name, str) or not name:
+            raise _bad(f"設定の move.{key} は空でない文字列にしてください", f"move.{key}: {name!r}")
+        if name_key(name) not in keys:  # retreat folders are never scanned, whatever they are called
+            excluded.append(name)
+            keys.add(name_key(name))
+    return Settings(
+        roots=_roots(raw),
+        image_exts=_exts(raw, "image_exts"),
+        video_exts=_exts(raw, "video_exts"),
+        sidecar_exts=_exts(raw, "sidecar_exts"),
+        exclude_dirnames=tuple(excluded),
+        video_fp_points=tuple(float(p) for p in points),
+        video_fp_chunk_bytes=chunk,
+    )

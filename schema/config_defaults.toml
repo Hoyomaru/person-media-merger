@@ -1,0 +1,28 @@
+# Defaults of pmm.toml (design doc 3). The one place for them: the worker reads its defaults from here, and
+# pmm-core's settings type (M1 1.6) is checked against it. Only the sections in use so far are written; the rest are
+# added with the code that reads them. Keys missing from pmm.toml take these values.
+
+[move]
+retreat_dir = ""                                # empty: each root's own retreat base
+retreat_framegrab_dirname = "_フレーム切り抜き退避"
+retreat_junk_dirname = "_ごみファイル退避"
+junk_names = ["Thumbs.db", "desktop.ini", ".DS_Store"]
+
+[analysis]
+frame_interval_s = 5.0
+max_frames_per_video = 120
+video_fp_points = [0.0, 0.25, 0.5, 0.75, 1.0]  # where a video's fingerprint reads its chunks (share of the size)
+video_fp_chunk_bytes = 262144
+io_threads = 8
+decode_workers = 10
+gpu_threads = 2
+use_fp16 = false
+
+[scan]
+# never walked into; the retreat folders of [move] are added whatever they are called
+exclude_dirnames = ["_重複退避", "_フレーム切り抜き退避", ".zfs", "#recycle", "$RECYCLE.BIN", "System Volume Information"]
+
+[media]
+image_exts = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif", ".tif", ".tiff"]
+video_exts = [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".flv", ".ts", ".m2ts", ".mpg", ".mpeg", ".3gp"]
+sidecar_exts = [".srt", ".ass", ".vtt", ".xmp", ".nfo", ".txt", ".json"]
