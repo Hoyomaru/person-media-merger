@@ -1,0 +1,299 @@
+//! TestApp tests of the M1 screens (M1 plan 1.16: at least one per screen), on the made-up data_dir of
+//! `test_support`. The moves are real, inside that temporary folder.
+
+use gpui::{AppContext, Entity, Focusable, TestApp, TestAppWindow};
+use pmm_shell::Reading;
+
+use crate::main_window::{MainWindow, Screen};
+use crate::process::ProcessScreen;
+use crate::record::RecordScreen;
+use crate::session::Session;
+use crate::test_support::{self, Temp};
+use crate::text_input::bind_keys;
+use crate::watch::WatchWindow;
+
+fn session(app: &mut TestApp, name: &str) -> (Temp, Entity<Session>) {
+    let (t, parts) = test_support::make(name);
+    app.update(bind_keys);
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    (t, s)
+}
+
+fn watch(app: &mut TestApp, s: &Entity<Session>, t: &Temp) -> TestAppWindow<WatchWindow> {
+    let s = s.clone();
+    let mut win = app.open_window(move |window, cx| {
+        let w = WatchWindow::new(s, None, cx);
+        window.focus(&w.focus_handle(cx), cx);
+        w
+    });
+    let folder = t.nas().join("Pre").join("撮影").display().to_string();
+    win.update(|w, _, cx| {
+        w.set_reading(
+            Some(Reading {
+                folder: Some(folder),
+                selected: Vec::new(),
+            }),
+            cx,
+        )
+    });
+    win.draw();
+    win
+}
+
+#[test]
+fn the_watch_window_moves_to_a_candidate_and_takes_it_back() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "watch");
+    let mut win = watch(&mut app, &s, &t);
+    let shoot = t.nas().join("Pre").join("撮影");
+    let dest = t.nas().join("人物別").join("山田");
+    win.read(|w, cx| {
+        let v = w.view();
+        assert_eq!(v.title, "撮影");
+        assert_eq!(v.files, [1, 2]);
+        assert_eq!(
+            s.read(cx).index.person(v.cands[0].person).unwrap().name,
+            "山田"
+        );
+    });
+
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(
+        dest.join("a.jpg").is_file()
+            && dest.join("a.jpg.xmp").is_file()
+            && dest.join("b.jpg").is_file()
+    );
+    assert!(
+        !shoot.exists(),
+        "the emptied folder is cleaned up (Thumbs.db is retreated)"
+    );
+    let batch = app.read(|cx| {
+        let s = s.read(cx);
+        assert!(s.note.as_ref().unwrap().text.contains("2 件移しました"));
+        s.undo_offer()
+    });
+    assert_eq!(batch, Some(1));
+
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert!(
+        shoot.join("a.jpg").is_file()
+            && shoot.join("a.jpg.xmp").is_file()
+            && shoot.join("b.jpg").is_file()
+    );
+    assert!(!dest.join("a.jpg").exists());
+}
+
+#[test]
+fn outside_the_sorting_places_nothing_moves() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "outside");
+    let mut win = watch(&mut app, &s, &t);
+    let person = t.nas().join("人物別").join("山田").display().to_string();
+    win.update(|w, _, cx| {
+        w.set_reading(
+            Some(Reading {
+                folder: Some(person),
+                selected: Vec::new(),
+            }),
+            cx,
+        )
+    });
+    win.read(|w, _| assert_eq!(w.view().title, "振り分ける場所の外"));
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(t.nas().join("Pre").join("撮影").join("a.jpg").is_file());
+    // N asks Explorer for the folder with a candidate
+    win.simulate_keystrokes("n");
+    let shoot = t.nas().join("Pre").join("撮影").display().to_string();
+    win.read(|w, _| assert_eq!(w.navigated.as_deref(), Some(shoot.as_str())));
+}
+
+#[test]
+fn dry_moves_only_plan() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "dry");
+    app.update(|cx| s.update(cx, |s, _| s.dry_moves = true));
+    let mut win = watch(&mut app, &s, &t);
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(t.nas().join("Pre").join("撮影").join("a.jpg").is_file());
+    app.read(|cx| {
+        let s = s.read(cx);
+        let n = s.note.as_ref().unwrap();
+        assert!(n.text.contains("2 件を移す予定"), "{}", n.text);
+        assert_eq!(n.batch, None);
+        let ro = s.ro();
+        assert!(
+            pmm_db::reads::batches(&ro.lock().unwrap(), 10)
+                .unwrap()
+                .is_empty(),
+            "nothing in move_log"
+        );
+    });
+}
+
+#[test]
+fn a_migrated_database_moves_nothing_until_the_owner_says_so() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "migrated");
+    app.update(|cx| s.update(cx, |s, _| s.migrated = true));
+    let mut win = watch(&mut app, &s, &t);
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(t.nas().join("Pre").join("撮影").join("a.jpg").is_file());
+    app.update(|cx| s.update(cx, |s, cx| s.confirm_real_moves(cx)));
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(t.nas().join("人物別").join("山田").join("a.jpg").is_file());
+}
+
+#[test]
+fn the_record_lists_operations_and_undoes_the_chosen_one() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "record");
+    let mut w = watch(&mut app, &s, &t);
+    w.simulate_keystrokes("1");
+    app.run_until_parked();
+
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| {
+        let r = RecordScreen::new(s2, cx);
+        window.focus(&r.focus_handle(cx), cx);
+        r
+    });
+    win.draw();
+    win.read(|r, cx| {
+        assert_eq!(r.batches().len(), 1);
+        let b = r.selected_batch().unwrap();
+        assert_eq!(
+            (b.reason.as_str(), b.n_done),
+            ("sort", b.n_steps - b.n_failed)
+        );
+        assert!(r.blockers().is_empty());
+        assert!(r.can_undo(cx).is_ok());
+    });
+    // a later operation that moved a.jpg on: the first one waits for it (as if made by another screen)
+    let later_dst = t.0.join("elsewhere.jpg").display().to_string();
+    let a_now = t
+        .nas()
+        .join("人物別")
+        .join("山田")
+        .join("a.jpg")
+        .display()
+        .to_string();
+    {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute(
+            "INSERT INTO move_log (batch, seq, action, file_id, src, dst, state, reason, created_at, updated_at) \
+             VALUES (2, 1, 'move', 1, ?1, ?2, 'done', 'manual', 't', 't')",
+            [&a_now, &later_dst],
+        )
+        .unwrap();
+    }
+    win.update(|r, _, cx| r.reload(cx));
+    win.simulate_keystrokes("down");
+    win.read(|r, cx| {
+        assert_eq!(r.selected_batch().unwrap().batch, 1);
+        assert_eq!(r.blockers(), [2]);
+        assert!(
+            r.can_undo(cx)
+                .unwrap_err()
+                .contains("先に操作 2 を戻してください")
+        );
+    });
+    win.simulate_keystrokes("u");
+    app.run_until_parked();
+    assert!(
+        !t.nas().join("Pre").join("撮影").join("b.jpg").exists(),
+        "refused as a whole"
+    );
+    {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute("DELETE FROM move_log WHERE batch = 2", [])
+            .unwrap();
+    }
+    win.update(|r, _, cx| r.reload(cx));
+    win.simulate_keystrokes("u");
+    app.run_until_parked();
+    assert!(t.nas().join("Pre").join("撮影").join("b.jpg").is_file());
+    win.read(|r, cx| {
+        let b = r.selected_batch().unwrap();
+        assert_eq!(b.n_done + b.n_undo_failed, 0, "{b:?}");
+        assert_eq!(r.can_undo(cx).unwrap_err(), "戻すものがありません");
+    });
+}
+
+#[test]
+fn the_process_screen_drafts_pmm_toml_from_the_old_config() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "process");
+    let old = t.0.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(
+        old.join("config.toml"),
+        "data_dir = 'X:\\old'\n\n[[roots]]\nname = \"Pre\"\npath = 'X:\\Pre'\nkind = \"unsorted\"\n\n[cleanup]\njunk_names = [\"Thumbs.db\"]\n\n[web]\nport = 1\n",
+    )
+    .unwrap();
+    let new_data = t.0.join("new");
+    let mut win = app.open_window(move |_, cx| ProcessScreen::new(s, cx));
+    win.draw();
+    win.read(|p, cx| {
+        assert_eq!(p.runs().len(), 1, "the demo run");
+        assert!(p.migrate_ready(cx).is_err());
+    });
+    let (cfg, newd) = (
+        old.join("config.toml").display().to_string(),
+        new_data.display().to_string(),
+    );
+    win.update(|p, _, cx| {
+        p.inputs
+            .old_config
+            .update(cx, |i, cx| i.set_text(&format!("\"{cfg}\""), cx));
+        p.inputs
+            .old_db
+            .update(cx, |i, cx| i.set_text("X:\\old\\pmm.sqlite", cx));
+        p.inputs
+            .old_data
+            .update(cx, |i, cx| i.set_text("X:\\old", cx));
+        p.inputs.new_data.update(cx, |i, cx| i.set_text(&newd, cx));
+        p.make_draft(cx);
+    });
+    let written = std::fs::read_to_string(new_data.join("pmm.toml")).unwrap();
+    assert!(
+        written.contains("web.port"),
+        "what was left behind is listed: {written}"
+    );
+    win.read(|p, cx| {
+        assert!(p.draft.as_ref().unwrap().0.contains("下書きを書きました"));
+        assert!(p.migrate_ready(cx).is_ok());
+    });
+    // a second draft never overwrites
+    win.update(|p, _, cx| p.make_draft(cx));
+    win.read(|p, _| {
+        assert!(
+            p.draft
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("もうあるので書きませんでした")
+        )
+    });
+}
+
+#[test]
+fn the_main_window_switches_screens_with_ctrl_and_a_number() {
+    let mut app = TestApp::new();
+    let (_t, s) = session(&mut app, "main");
+    let mut win = app.open_window(move |window, cx| MainWindow::new(s, window, cx));
+    win.draw();
+    win.read(|m, _| assert_eq!(m.screen, Screen::Process));
+    win.simulate_keystrokes("ctrl-8");
+    win.read(|m, _| assert_eq!(m.screen, Screen::Record));
+    // a screen not made yet does nothing
+    win.simulate_keystrokes("ctrl-1");
+    win.read(|m, _| assert_eq!(m.screen, Screen::Record));
+    win.simulate_keystrokes("ctrl-9");
+    win.read(|m, _| assert_eq!(m.screen, Screen::Process));
+}

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 pub mod reads;
+pub mod sorting;
 
 /// The whole schema of a new database, version [`SCHEMA_VERSION`].
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/pmm.sql");

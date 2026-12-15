@@ -1,0 +1,72 @@
+//! A made-up data_dir for the screens' TestApp tests: a pmm.toml, a database and folders in a temporary
+//! folder, removed when the test ends. Nothing real is read.
+//!
+//!   nas\Pre\撮影\a.jpg, b.jpg (+ a.jpg.xmp, Thumbs.db)   both: 山田 (0.8)
+//!   nas\人物別\山田\                                     山田's primary folder
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
+use crate::session::{self, Parts};
+
+pub struct Temp(pub PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Temp {
+    pub fn data(&self) -> PathBuf {
+        self.0.join("data")
+    }
+    pub fn nas(&self) -> PathBuf {
+        self.0.join("nas")
+    }
+}
+
+fn toml_str(p: &Path) -> String {
+    format!("'{}'", p.display())
+}
+
+pub fn make(name: &str) -> (Temp, Parts) {
+    let dir = std::env::temp_dir().join(format!("pmm-ui-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let t = Temp(dir);
+    let (data, nas) = (t.data(), t.nas());
+    let shoot = nas.join("Pre").join("撮影");
+    std::fs::create_dir_all(&shoot).unwrap();
+    std::fs::create_dir_all(nas.join("人物別").join("山田")).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    for f in ["a.jpg", "b.jpg", "a.jpg.xmp", "Thumbs.db"] {
+        std::fs::write(shoot.join(f), f).unwrap();
+    }
+    std::fs::write(
+        data.join("pmm.toml"),
+        format!(
+            "[[roots]]\nname = \"人物別\"\npath = {}\nkind = \"person\"\n\n[[roots]]\nname = \"Pre\"\npath = {}\nkind = \"unsorted\"\n",
+            toml_str(&nas.join("人物別")),
+            toml_str(&nas.join("Pre")),
+        ),
+    )
+    .unwrap();
+    let mut c = Connection::open(data.join(pmm_db::DB_NAME)).unwrap();
+    pmm_db::create_schema(&mut c).unwrap();
+    c.execute_batch(
+        "INSERT INTO worker_runs (id, command, args_json, started_at, status) VALUES (1, 'demo', '{}', 't', 'done');
+         INSERT INTO persons (id, name, created_at) VALUES (1, '山田', 't');
+         INSERT INTO folders (root, rel_dir, role, person_id, is_primary) VALUES ('人物別', '山田', 'person', 1, 1);
+         INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES
+             (1, 'Pre', '撮影\\a.jpg', 'image', 'done'),
+             (2, 'Pre', '撮影\\b.jpg', 'image', 'done'),
+             (3, 'Pre', '撮影\\a.jpg.xmp', 'sidecar', 'pending');
+         UPDATE files SET parent_id = 1 WHERE id = 3;
+         INSERT INTO match_candidates VALUES (1, 1, 1, 0.8, 'face', NULL, NULL, 1), (2, 1, 1, 0.8, 'face', NULL, NULL, 1);",
+    )
+    .unwrap();
+    drop(c);
+    let parts = session::open(&data, false, None).unwrap();
+    (t, parts)
+}

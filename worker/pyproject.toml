@@ -23,7 +23,7 @@ dev = [
 ]
 
 [project.scripts]
-pmm-worker = "pmm_worker.cli:main"
+pmm-worker = "pmm_worker.cli:entry"
 
 [tool.uv]
 # The ML packages of M2 (insightface) depend on the CPU onnxruntime and the GUI opencv-python, which would replace

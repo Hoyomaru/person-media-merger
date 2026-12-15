@@ -1,4 +1,5 @@
 //! Sorting decisions (`judge`), the next candidate folders, and the plans for merging, splitting and
-//! regrouping people (design doc 6.1). The highest crate that does not know GPUI.
+//! regrouping persons (design doc 6.1). The highest crate that does not know GPUI.
 
 pub mod lookup;
+pub mod sorting;

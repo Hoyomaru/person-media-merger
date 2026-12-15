@@ -3767,6 +3767,9 @@ name = "pmm-domain"
 version = "0.0.0"
 dependencies = [
  "pmm-core",
+ "pmm-db",
+ "pmm-fs",
+ "rusqlite",
  "serde_json",
 ]
 
@@ -3801,8 +3804,14 @@ dependencies = [
  "gpui_platform",
  "gpui_platform_windows",
  "pmm-core",
+ "pmm-db",
+ "pmm-domain",
+ "pmm-fs",
  "pmm-media",
+ "pmm-shell",
+ "pmm-worker-client",
  "raw-window-handle",
+ "rusqlite",
  "serde",
  "serde_json",
  "unicode-segmentation",
