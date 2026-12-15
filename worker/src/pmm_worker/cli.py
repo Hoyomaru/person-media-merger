@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
-from pmm_worker import config, db, locks, migrate, scan
+from pmm_worker import config, db, demo, locks, migrate, scan
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 from pmm_worker.protocol import Emitter, take_stdout
@@ -90,10 +90,16 @@ def _migrate(ctx: Context) -> dict[str, Any]:
     )
 
 
+def _demo(ctx: Context) -> dict[str, Any]:
+    return demo.make(ctx.data_dir, ctx.emit, ctx.cancel, _args_json(ctx.args))
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
     "scan": Command(_scan, lock="fs"),
     "migrate": Command(_migrate, lock="fs", opens_db=False),
+    # no lock: a lock file would be written into the folder that has to stay empty until demo checks it
+    "demo": Command(_demo, lock=None, opens_db=False),
 }
 
 
@@ -122,6 +128,10 @@ def _parser() -> argparse.ArgumentParser:
     # the new data_dir is this command's --data-dir: an existing folder without pmm.sqlite (the config may be in it)
     mg.add_argument("--to-data", dest="data_dir", type=Path, required=True, help="新しい data_dir（あるフォルダ）")
     mg.add_argument("--dry-run", action="store_true", help="検査と件数だけ（何も作らない）")
+    dm = sub.add_parser("demo", help="作り物のデモ（data_dir と最上位フォルダ）を空のフォルダに作る")
+    # the folder is this command's --data-dir; the data_dir itself is made inside it (<to>\data)
+    dm.add_argument("--to", dest="data_dir", type=Path, required=True, help="空のフォルダ（あるもの）")
+    dm.set_defaults(config=None)
     return p
 
 
