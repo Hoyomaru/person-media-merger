@@ -1,0 +1,179 @@
+"""`pmm-worker <command> --data-dir <path> [--config <path>] [command arguments]` (design doc 4.2).
+
+Every run: take stdout for JSON Lines, parse the arguments, take the command's lock, open the DB and check its
+version, record the run in worker_runs, write `hello`, run the command, then `result` and `bye`. Any way of ending
+writes `bye` last, and the exit code says how it ended (errors.ExitCode).
+"""
+
+import argparse
+import importlib.metadata
+import os
+import sys
+import time
+import tomllib
+import traceback
+from collections.abc import Callable
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, NoReturn
+
+from pmm_worker import db, locks
+from pmm_worker.cancel import CancelWatch
+from pmm_worker.errors import Cancelled, ExitCode, WorkerError
+from pmm_worker.protocol import Emitter, take_stdout
+
+
+@dataclass
+class Context:
+    args: argparse.Namespace
+    data_dir: Path
+    config: dict[str, Any]
+    conn: Any  # sqlite3.Connection
+    run_id: int
+    emit: Emitter
+    cancel: CancelWatch
+
+
+@dataclass(frozen=True)
+class Command:
+    run: Callable[[Context], dict[str, Any]]
+    lock: str | None  # a key of locks.LOCK_FILES, or None
+
+
+class _Parser(argparse.ArgumentParser):
+    # argparse's own exit code 2 would read as "GPU failure": report wrong arguments as exit code 4
+    def error(self, message: str) -> NoReturn:
+        raise WorkerError(ExitCode.BAD_ARGS, "config", "引数が正しくありません", message)
+
+
+def _ping(ctx: Context) -> dict[str, Any]:
+    """Checks the worker end to end without touching any media: used by the tests here and by pmm-worker-client's."""
+    a = ctx.args
+    if a.noise:
+        # must end up in the log, not on the JSON Lines stdout
+        print("noise from print()")
+        os.write(1, b"noise from fd 1\n")
+    ctx.emit.phase("ping", "確かめ", a.steps)
+    for done in range(1, a.steps + 1):
+        ctx.cancel.check()
+        if a.step_ms:
+            time.sleep(a.step_ms / 1000)
+        ctx.emit.progress("ping", done, a.steps, counts={"ok": done}, force=done == a.steps)
+    if a.fail == "gpu":
+        raise WorkerError(ExitCode.GPU_ABORTED, "gpu", "GPU が使えなくなったので止めました", "ping --fail gpu")
+    if a.fail == "internal":
+        raise RuntimeError("ping --fail internal")
+    return {"steps": a.steps}
+
+
+COMMANDS: dict[str, Command] = {
+    "ping": Command(_ping, lock=None),
+}
+
+
+def _parser() -> argparse.ArgumentParser:
+    common = _Parser(add_help=False)
+    common.add_argument("--data-dir", type=Path, required=True)
+    common.add_argument("--config", type=Path, help="既定は <data-dir>/pmm.toml")
+    p = _Parser(prog="pmm-worker", description="pmm のワーカー（stdout は JSON Lines だけ）")
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
+    ping = sub.add_parser("ping", parents=[common], help="ワーカーが動くかを確かめる（ファイルには触らない）")
+    ping.add_argument("--steps", type=int, default=3)
+    ping.add_argument("--step-ms", type=int, default=0)
+    ping.add_argument("--lock", choices=sorted(locks.LOCK_FILES), help=argparse.SUPPRESS)
+    ping.add_argument("--fail", choices=["gpu", "internal"], help=argparse.SUPPRESS)
+    ping.add_argument("--noise", action="store_true", help=argparse.SUPPRESS)
+    return p
+
+
+def _load_config(data_dir: Path, given: Path | None) -> dict[str, Any]:
+    path = given if given is not None else data_dir / "pmm.toml"
+    if not path.is_file():
+        if given is not None:
+            raise WorkerError(ExitCode.BAD_ARGS, "config", "設定ファイルがありません", f"no config at {path}")
+        return {}
+    try:
+        with path.open("rb") as f:
+            return tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        raise WorkerError(ExitCode.BAD_ARGS, "config", "設定ファイルを読めません", f"{path}: {e}") from e
+
+
+def _args_json(args: argparse.Namespace) -> dict[str, Any]:
+    return {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
+
+
+def _worker_version() -> str:
+    try:
+        return importlib.metadata.version("pmm-worker")
+    except importlib.metadata.PackageNotFoundError:
+        return "0+unknown"
+
+
+_BYE_STATUS = {ExitCode.GPU_ABORTED: "aborted", ExitCode.CANCELLED: "cancelled"}
+
+
+def _status_of(e: BaseException) -> str:
+    if isinstance(e, Cancelled):
+        return "cancelled"
+    if isinstance(e, WorkerError):
+        return _BYE_STATUS.get(e.code, "failed")
+    return "failed"
+
+
+def _run(argv: list[str] | None, emit: Emitter) -> tuple[ExitCode, str]:
+    try:
+        with ExitStack() as stack:
+            args = _parser().parse_args(argv)
+            command = COMMANDS[args.cmd]
+            data_dir: Path = args.data_dir
+            if not data_dir.is_dir():
+                raise WorkerError(ExitCode.BAD_ARGS, "config", "データの場所がありません", f"no directory {data_dir}")
+            config = _load_config(data_dir, args.config)
+            lock = command.lock or getattr(args, "lock", None)
+            if lock is not None:
+                stack.enter_context(locks.hold(data_dir, lock))
+            conn = db.open_db(data_dir)
+            stack.callback(conn.close)
+            run_id = db.start_run(conn, args.cmd, _args_json(args))
+            emit.hello(cmd=args.cmd, run_id=run_id, worker_version=_worker_version(), schema_version=db.SCHEMA_VERSION)
+            cancel = CancelWatch()
+            cancel.start()
+            try:
+                summary = command.run(Context(args, data_dir, config, conn, run_id, emit, cancel))
+            except BaseException as e:
+                try:
+                    db.finish_run(conn, run_id, _status_of(e), None)
+                except Exception:  # noqa: BLE001 - keep the original failure; this one only goes to the log
+                    traceback.print_exc()
+                raise
+            emit.result(summary)
+            db.finish_run(conn, run_id, "done", summary)
+        return ExitCode.OK, "done"
+    except Cancelled:
+        return ExitCode.CANCELLED, "cancelled"
+    except WorkerError as e:
+        emit.error(code=e.code, kind=e.kind, message=e.message, detail=e.detail)
+        return e.code, _status_of(e)
+    except Exception as e:  # noqa: BLE001 - any other failure is exit code 1 with an `error` line, as the protocol says
+        traceback.print_exc()
+        emit.error(
+            code=ExitCode.FAILED,
+            kind="internal",
+            message="想定外のエラーで止まりました",
+            detail=f"{type(e).__name__}: {e}",
+        )
+        return ExitCode.FAILED, "failed"
+
+
+def main(argv: list[str] | None = None) -> int:
+    started = time.monotonic()
+    emit = Emitter(take_stdout())
+    code, status = _run(argv, emit)
+    emit.bye(status, time.monotonic() - started)
+    return int(code)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

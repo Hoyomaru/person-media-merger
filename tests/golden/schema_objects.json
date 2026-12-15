@@ -1,0 +1,1277 @@
+{
+ "tables": {
+  "faces": [
+   {
+    "name": "id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "file_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "frame_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "x1",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "y1",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "x2",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "y2",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "det_score",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "face_px",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "blur",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "yaw",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "pitch",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "roll",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "emb_shard",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "emb_row",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "feature_shards": [
+   {
+    "name": "id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "kind",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "path",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "dim",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "committed_rows",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "files": [
+   {
+    "name": "id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "root",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "rel_path",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "kind",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "parent_id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "size",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "mtime_ns",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "fp",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "full_hash",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "width",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "height",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "duration",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "codec",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "keyframe_interval_s",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "frame_interval_s",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "audio_bps",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "analysis_state",
+    "type": "TEXT",
+    "notnull": true,
+    "default": "'pending'",
+    "pk": 0
+   },
+   {
+    "name": "analysis_error",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "model_failures",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": "0",
+    "pk": 0
+   },
+   {
+    "name": "analyzed_at",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "present",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": "1",
+    "pk": 0
+   }
+  ],
+  "folders": [
+   {
+    "name": "id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "root",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "rel_dir",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "present",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": "1",
+    "pk": 0
+   },
+   {
+    "name": "role",
+    "type": "TEXT",
+    "notnull": true,
+    "default": "'unset'",
+    "pk": 0
+   },
+   {
+    "name": "role_source",
+    "type": "TEXT",
+    "notnull": true,
+    "default": "'estimated'",
+    "pk": 0
+   },
+   {
+    "name": "needs_check",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": "0",
+    "pk": 0
+   },
+   {
+    "name": "person_id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "is_primary",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": "0",
+    "pk": 0
+   },
+   {
+    "name": "n_direct",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "n_tree",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "n_faced_tree",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "top_share",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "second_share",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "n_clusters",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "top_face_ids",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "stats_at",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "framegrab_checked": [
+   {
+    "name": "image_id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "fp",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "checked_at",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "matched",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "framegrab_matches": [
+   {
+    "name": "id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "image_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "video_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "pts",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "coarse_sim",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "ncc",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "inliers",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "scale",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "not_grab",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "frame_thumb",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "status",
+    "type": "TEXT",
+    "notnull": true,
+    "default": "'open'",
+    "pk": 0
+   },
+   {
+    "name": "decided_at",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "frames": [
+   {
+    "name": "id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "file_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "idx",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "pts",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "phash",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "dino_shard",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "dino_row",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "match_candidates": [
+   {
+    "name": "file_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "rank",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 2
+   },
+   {
+    "name": "person_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "score",
+    "type": "REAL",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "via",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "q_face_id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "ref_face_id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "run_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "member_outliers": [
+   {
+    "name": "file_id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "person_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "own_score",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "best_other_person",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "best_other_score",
+    "type": "REAL",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "reason",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "run_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "meta": [
+   {
+    "name": "key",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "value",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "move_log": [
+   {
+    "name": "id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "batch",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "seq",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "action",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "file_id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "src",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "dst",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "state",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "error",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "reason",
+    "type": "TEXT",
+    "notnull": true,
+    "default": "''",
+    "pk": 0
+   },
+   {
+    "name": "created_at",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "updated_at",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "person_pairs": [
+   {
+    "name": "a_person",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "b_person",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 2
+   },
+   {
+    "name": "score",
+    "type": "REAL",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "n_matched",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "n_reps",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "a_face_id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "b_face_id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "run_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "persons": [
+   {
+    "name": "id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "name",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "cover_face_id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "merged_into",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "note",
+    "type": "TEXT",
+    "notnull": true,
+    "default": "''",
+    "pk": 0
+   },
+   {
+    "name": "created_at",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "verdicts": [
+   {
+    "name": "id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "kind",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "a_person",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "b_person",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": "0",
+    "pk": 0
+   },
+   {
+    "name": "file_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": "0",
+    "pk": 0
+   },
+   {
+    "name": "file_fp",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "decided_at",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "revoked_at",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "worker_runs": [
+   {
+    "name": "id",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "command",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "args_json",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "started_at",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "finished_at",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "status",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "data_version",
+    "type": "INTEGER",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "summary_json",
+    "type": "TEXT",
+    "notnull": false,
+    "default": null,
+    "pk": 0
+   }
+  ]
+ },
+ "indexes": {
+  "idx_faces_file": {
+   "table": "faces",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "file_id"
+   ]
+  },
+  "idx_faces_frame": {
+   "table": "faces",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "frame_id"
+   ]
+  },
+  "idx_fgm_image": {
+   "table": "framegrab_matches",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "image_id"
+   ]
+  },
+  "idx_fgm_status": {
+   "table": "framegrab_matches",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "status"
+   ]
+  },
+  "idx_fgm_video": {
+   "table": "framegrab_matches",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "video_id"
+   ]
+  },
+  "idx_files_fp": {
+   "table": "files",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "fp"
+   ]
+  },
+  "idx_files_full_hash": {
+   "table": "files",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "full_hash"
+   ]
+  },
+  "idx_files_parent": {
+   "table": "files",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "parent_id"
+   ]
+  },
+  "idx_files_state": {
+   "table": "files",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "analysis_state"
+   ]
+  },
+  "idx_folders_person": {
+   "table": "folders",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "person_id"
+   ]
+  },
+  "idx_folders_primary": {
+   "table": "folders",
+   "unique": true,
+   "origin": "c",
+   "partial": true,
+   "columns": [
+    "person_id"
+   ]
+  },
+  "idx_folders_role": {
+   "table": "folders",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "role"
+   ]
+  },
+  "idx_frames_file": {
+   "table": "frames",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "file_id"
+   ]
+  },
+  "idx_match_person": {
+   "table": "match_candidates",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "person_id"
+   ]
+  },
+  "idx_move_log_batch": {
+   "table": "move_log",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "batch",
+    "seq"
+   ]
+  },
+  "idx_move_log_dst": {
+   "table": "move_log",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "dst"
+   ]
+  },
+  "idx_move_log_file": {
+   "table": "move_log",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "file_id"
+   ]
+  },
+  "idx_move_log_src": {
+   "table": "move_log",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "src"
+   ]
+  },
+  "idx_outliers_person": {
+   "table": "member_outliers",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "person_id"
+   ]
+  },
+  "idx_persons_merged": {
+   "table": "persons",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "merged_into"
+   ]
+  },
+  "idx_verdicts_file": {
+   "table": "verdicts",
+   "unique": false,
+   "origin": "c",
+   "partial": false,
+   "columns": [
+    "file_id"
+   ]
+  },
+  "sqlite_autoindex_files_1": {
+   "table": "files",
+   "unique": true,
+   "origin": "u",
+   "partial": false,
+   "columns": [
+    "root",
+    "rel_path"
+   ]
+  },
+  "sqlite_autoindex_folders_1": {
+   "table": "folders",
+   "unique": true,
+   "origin": "u",
+   "partial": false,
+   "columns": [
+    "root",
+    "rel_dir"
+   ]
+  },
+  "sqlite_autoindex_frames_1": {
+   "table": "frames",
+   "unique": true,
+   "origin": "u",
+   "partial": false,
+   "columns": [
+    "file_id",
+    "idx"
+   ]
+  },
+  "sqlite_autoindex_match_candidates_1": {
+   "table": "match_candidates",
+   "unique": true,
+   "origin": "pk",
+   "partial": false,
+   "columns": [
+    "file_id",
+    "rank"
+   ]
+  },
+  "sqlite_autoindex_meta_1": {
+   "table": "meta",
+   "unique": true,
+   "origin": "pk",
+   "partial": false,
+   "columns": [
+    "key"
+   ]
+  },
+  "sqlite_autoindex_person_pairs_1": {
+   "table": "person_pairs",
+   "unique": true,
+   "origin": "pk",
+   "partial": false,
+   "columns": [
+    "a_person",
+    "b_person"
+   ]
+  },
+  "sqlite_autoindex_verdicts_1": {
+   "table": "verdicts",
+   "unique": true,
+   "origin": "u",
+   "partial": false,
+   "columns": [
+    "kind",
+    "a_person",
+    "b_person",
+    "file_id"
+   ]
+  }
+ }
+}

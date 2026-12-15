@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pmm.invalid/schema/worker_protocol.json",
+  "title": "pmm-worker JSON Lines (design doc 4.4)",
+  "description": "One line of pmm-worker's stdout. Python checks every line it writes against this in its tests; Rust checks the lines it reads (pmm-worker-client).",
+  "oneOf": [
+    { "$ref": "#/$defs/hello" },
+    { "$ref": "#/$defs/phase" },
+    { "$ref": "#/$defs/progress" },
+    { "$ref": "#/$defs/item" },
+    { "$ref": "#/$defs/result" },
+    { "$ref": "#/$defs/error" },
+    { "$ref": "#/$defs/bye" }
+  ],
+  "$defs": {
+    "v": { "const": 1 },
+    "ts": {
+      "description": "Local time, ISO 8601 with milliseconds",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}$"
+    },
+    "count": { "type": "integer", "minimum": 0 },
+    "hello": {
+      "description": "Once, right after the DB is open",
+      "type": "object",
+      "required": ["v", "t", "ts", "cmd", "run_id", "worker_version", "schema_version", "pid"],
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "t": { "const": "hello" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "cmd": { "type": "string", "minLength": 1 },
+        "run_id": { "type": "integer", "minimum": 1 },
+        "worker_version": { "type": "string", "minLength": 1 },
+        "schema_version": { "type": "string", "minLength": 1 },
+        "pid": { "type": "integer", "minimum": 1 },
+        "ready": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "phase": {
+      "description": "When the stage changes",
+      "type": "object",
+      "required": ["v", "t", "ts", "id", "label", "total"],
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "t": { "const": "phase" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "label": { "type": "string", "minLength": 1 },
+        "total": { "oneOf": [{ "$ref": "#/$defs/count" }, { "type": "null" }] }
+      },
+      "additionalProperties": false
+    },
+    "progress": {
+      "description": "At most every 200 ms",
+      "type": "object",
+      "required": ["v", "t", "ts", "phase", "done", "total"],
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "t": { "const": "progress" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "phase": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "done": { "$ref": "#/$defs/count" },
+        "total": { "oneOf": [{ "$ref": "#/$defs/count" }, { "type": "null" }] },
+        "rate": { "type": "number", "minimum": 0 },
+        "eta_s": { "type": "number", "minimum": 0 },
+        "counts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/count" } }
+      },
+      "additionalProperties": false
+    },
+    "item": {
+      "description": "One error or warning (successes are not reported)",
+      "type": "object",
+      "required": ["v", "t", "ts", "level", "message", "retry"],
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "t": { "const": "item" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "level": { "enum": ["warn", "error"] },
+        "file_id": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
+        "path": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "message": { "type": "string", "minLength": 1 },
+        "retry": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "result": {
+      "description": "Once, just before the end; the rest is each command's summary (design doc 4.4)",
+      "type": "object",
+      "required": ["v", "t", "ts"],
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "t": { "const": "result" },
+        "ts": { "$ref": "#/$defs/ts" }
+      }
+    },
+    "error": {
+      "description": "When ending in failure: code is the exit code (design doc 4.2). 'busy' is another worker holding the lock (exit code 6)",
+      "type": "object",
+      "required": ["v", "t", "ts", "code", "kind", "message", "detail"],
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "t": { "const": "error" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "code": { "enum": [1, 2, 4, 5, 6] },
+        "kind": { "enum": ["gpu", "db", "config", "busy", "internal"] },
+        "message": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "bye": {
+      "description": "The last line",
+      "type": "object",
+      "required": ["v", "t", "ts", "status", "elapsed_s"],
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "t": { "const": "bye" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "status": { "enum": ["done", "failed", "cancelled", "aborted"] },
+        "elapsed_s": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

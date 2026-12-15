@@ -8,7 +8,7 @@ NAS 上の人物別の写真・動画の重複を退避し、顔で人物をま�
 変えたら push の前にこれを通す。pre-push フック（`.githooks/pre-push`）も同じものを回し、通らなければ push しない。
 
 ```
-pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、gpu・twodrives 以外のテスト（8 並列、約 1 分）
+pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、gpu・twodrives 以外のテスト（8 並列、約 1 分）、worker/ の ruff と pytest
 pwsh -File scripts\ui_test.ps1    # 画面を変えたとき：Playwright でデモ画面を確かめる（約 35 秒。1 つずつは -n 0）
 ```
 
@@ -26,7 +26,7 @@ pwsh -File scripts\ui_test.ps1    # 画面を変えたとき：Playwright でデ
 
 - 大原則は **消さない・全部記録・取り消せる**（PRODUCT.md）。写真・動画を消す・上書きする処理を足さない。動かすのは持ち主が確かめたものだけで、記録（journal）を残し、まとめて取り消せるようにする。
 - 本物の写真・動画、`config.toml`、DB に触るテストやデモを書かない。データは `tests/*_fixtures.py` と `scripts\ui_demo.py` の作り物だけを使う。
-- 部品は `uv add 名前`（テスト・lint 用は `uv add --dev 名前`）のあと `scripts\setup_env.ps1`。CPU 版の `onnxruntime`・`opencv-python` は入れない（`[tool.uv] exclude-dependencies`。`tests/test_uv_lock.py` が確かめる）。
+- 部品は `uv add 名前`（テスト・lint 用は `uv add --dev 名前`）のあと `scripts\setup_env.ps1`。作り直しのワーカー（`worker/`）は uv の別のプロジェクトなので、`worker\` の中で `uv add` する。CPU 版の `onnxruntime`・`opencv-python` は入れない（`[tool.uv] exclude-dependencies`。`tests/test_uv_lock.py` が確かめる）。
 - GPU とモデルが要るテストには `@pytest.mark.gpu`、C: と D: の両方が要るテストには `@pytest.mark.twodrives` を付ける。マーカーの書き間違いはエラーになる（`--strict-markers`）。
 - pytest の並列は 8〜14。`-n auto`（20 並列）は `can't start new thread` で落ちる。
 - テスト用の動画は `%TEMP%\pmm-test-clips` に残して使い回す（消しても作り直すだけ）。

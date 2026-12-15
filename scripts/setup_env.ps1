@@ -30,6 +30,10 @@ try { Invoke-Checked { rustup toolchain install } } finally { Pop-Location }
 
 # --locked: stop if uv.lock does not match pyproject.toml (run `uv lock` after editing the dependencies by hand)
 Invoke-Checked { uv sync --locked }
+# The rewrite's Python worker is a uv project of its own (worker/.venv, worker/uv.lock); add to it with
+# `uv add <name>` inside worker\, then run this script.
+Push-Location worker
+try { Invoke-Checked { uv sync --locked } } finally { Pop-Location }
 
 $py = ".venv\Scripts\python.exe"
 # Post-check: fail loudly if the environment is not as required.

@@ -516,7 +516,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `progress` | 最短 200ms おき | `phase`, `done`, `total`, `rate`（任意）, `eta_s`（任意）, `counts`（例 `{"ok":120,"error":2,"retry":1}`） |
 | `item` | エラー・警告を 1 件ずつ（成功は出さない） | `level`（`warn`/`error`）, `file_id`, `path`, `message`, `retry` |
 | `result` | 終わる直前に 1 回 | コマンドごとの集計 |
-| `error` | 失敗で終わるとき | `code`, `kind`（`gpu`,`db`,`config`,`internal`）, `message`（日本語）, `detail`（英語の例外文） |
+| `error` | 失敗で終わるとき | `code`, `kind`（`gpu`,`db`,`config`,`busy`（ロックが取れない）,`internal`）, `message`（日本語）, `detail`（英語の例外文） |
 | `bye` | 最後の行 | `status`（`done`/`failed`/`cancelled`/`aborted`）, `elapsed_s` |
 
 ```jsonl

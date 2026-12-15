@@ -35,6 +35,8 @@ gpui_platform_windows = { version = "0.3.0", default-features = false }
 # The same major version as GPUI's, so pmm-media's frames are the ones GPUI's RenderImage takes.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 raw-window-handle = "0.6"
+# bundled: the SQLite built into the app, the same on every machine (the worker's comes with its Python)
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-segmentation = "1"
