@@ -34,7 +34,8 @@ foreach ($h in [CW]::Find($pids)) {
   $w = $r.Ri - $r.L; $hh = $r.B - $r.T
   $ex = [CW]::GetWindowLong($h, -20)
   Write-Output "hwnd=$h rect=$($r.L),$($r.T),$($r.Ri),$($r.B) size=${w}x${hh} topmost=$([bool]($ex -band 8))"
-  if ($Out) {
+  # Zero-sized helper windows (e.g. IME ones) cannot be captured.
+  if ($Out -and $w -gt 1 -and $hh -gt 1) {
     $bmp = New-Object System.Drawing.Bitmap $w, $hh
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $hdc = $g.GetHdc()
