@@ -8,7 +8,8 @@
 | [../DESIGN.md](../DESIGN.md) | 画面の見た目の決まりごと |
 | [rewrite-design.md](rewrite-design.md) | 作り直しの設計書（Rust + GPUI 本体と Python ワーカー。承認済み、これから実装） |
 | [rewrite-m0-plan.md](rewrite-m0-plan.md) | 作り直しの M0 の計画（GPUI が使えるかを試作で確かめる） |
-| [rewrite-m0-result.md](rewrite-m0-result.md) | M0 の結果（測った数字と合否。試作は ../spikes/）。GPUI に決まった |
+| [rewrite-m0-result.md](rewrite-m0-result.md) | M0 の結果（測った数字と合否。試作の `spikes/` は M1 で取り除き、git の履歴にある）。GPUI に決まった |
 | [rewrite-m1-plan.md](rewrite-m1-plan.md) | 作り直しの M1 の計画（移行・走査・watch 小窓・基本の移動・記録） |
+| [rewrite-migration-rehearsal.md](rewrite-migration-rehearsal.md) | 移行のリハーサルの手順（旧 DB から新しいアプリの data_dir を作って試す。写真・動画は動かない） |
 
 コードのコメントにある「設計書 〇章」などは、公開していない設計書を指しています。

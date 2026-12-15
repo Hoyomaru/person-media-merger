@@ -1,5 +1,5 @@
 //! A folder tree drawn as a flat virtualised list (M1 plan, A6), the minimum of M0's
-//! `spikes/m0-gpui/src/tree.rs` that the main window's lists (1.16) start from.
+//! `spikes/m0-gpui/src/tree.rs` (in git history) that the main window's lists (1.16) start from.
 //!
 //! Keys: `↑` `↓` `Home` `End` move, `→` opens (or goes into an open folder), `←` closes (or goes to the
 //! parent), `*` opens everything, `-` closes everything but the root, `F2` renames the selected row.

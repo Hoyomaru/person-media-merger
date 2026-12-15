@@ -23,7 +23,7 @@ person-media-merger/
 ├─ schema/           pmm.sql・worker_protocol.json・config_defaults.toml
 ├─ tests/golden/     Rust と Python で同じ答えになるべき例
 ├─ src/pmm/          旧 pmm（触らない。M5 まで今のまま動かす）
-└─ spikes/           M0 の試作（見本として残し、M1 の最後に取り除く）
+└─ spikes/           M0 の試作（見本として残し、M1 の最後に取り除く → E1 で取り除いた。git の履歴にある）
 ```
 
 - **旧 pmm（`src/pmm/`・`tests/`）は変えない。** 本番はまだ旧 pmm なので、`check.ps1` は旧 pmm のテストも今までどおり回す
@@ -183,6 +183,14 @@ PR は A1 が #23、A2・A5・A6 が #25、A3・A4・A7 が #27（#22 の上に�
 |---|---|---|
 | 1.19 | 手順書: 移行のリハーサル（読むだけで試す）。新 data_dir を旧と同じドライブに作る理由（サムネのハードリンク）と、`--dry-moves` を必ず付けることを先頭に書く | 持ち主が読んで実行できる |
 | E1 | `spikes/` を取り除く（見本の役目が終わったため。必要になれば git の履歴から見られる） | `check.ps1` が通る |
+
+#### 段 E で決めたこと（2026-12-16）
+
+| 何を | どうした |
+|---|---|
+| 手順書 | [rewrite-migration-rehearsal.md](rewrite-migration-rehearsal.md)。アプリは data_dir を開いて起動するので、移行の前は `pmm-worker demo` の作り物の data_dir を作業台にして「処理」画面を開き、移行の後に新しい data_dir を `--dry-moves` 付きで開き直す |
+| 「処理」の結果の件数 | `migrate` の `counts`・`thumbs`・`shards` は入れ子なので出ていなかった。1 段下の数も `counts.files` の形で出す |
+| `spikes/` | 取り除いた。`app/` の見本にした場所はコメントに「git の履歴にある」と書いた |
 
 ## 5. 確かめ方
 

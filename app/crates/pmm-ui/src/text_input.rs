@@ -1,4 +1,4 @@
-//! A single-line text input with IME support (M1 plan, A2), from M0's `spikes/m0-gpui/src/input.rs`,
+//! A single-line text input with IME support (M1 plan, A2), from M0's `spikes/m0-gpui/src/input.rs` (in git history),
 //! which was adapted from GPUI's `examples/input.rs`.
 //!
 //! - The caret moves and deletes by grapheme cluster, so a letter with a combining mark or a ZWJ emoji

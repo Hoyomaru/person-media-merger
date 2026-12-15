@@ -239,9 +239,7 @@ pub fn job_lines(job: &Job) -> Vec<String> {
         out.push(exit.outcome.label().to_owned());
     }
     if let Some(r) = &s.result {
-        let mut keys: Vec<_> = r.iter().filter(|(_, v)| v.is_number()).collect();
-        keys.sort_by(|a, b| a.0.cmp(b.0));
-        let parts: Vec<String> = keys.iter().map(|(k, v)| format!("{k} {v}")).collect();
+        let parts = result_numbers(r);
         if !parts.is_empty() {
             out.push(parts.join("・"));
         }
@@ -257,6 +255,22 @@ pub fn job_lines(job: &Job) -> Vec<String> {
         ));
     }
     out
+}
+
+/// A result's numbers, and the numbers one level down (migrate's `counts` and `thumbs`) as `outer.inner`.
+fn result_numbers(r: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let mut parts = Vec::new();
+    for (k, v) in r {
+        if v.is_number() {
+            parts.push(format!("{k} {v}"));
+        } else if let Some(inner) = v.as_object() {
+            for (ik, iv) in inner.iter().filter(|(_, iv)| iv.is_number()) {
+                parts.push(format!("{k}.{ik} {iv}"));
+            }
+        }
+    }
+    parts.sort();
+    parts
 }
 
 fn status_label(status: &str) -> &str {
@@ -433,5 +447,31 @@ impl Render for ProcessScreen {
                     })),
             )
             .child(theme::key_hints(&[("S", "走査する"), ("Esc", "止める")]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::result_numbers;
+
+    #[test]
+    fn result_numbers_take_one_level_down() {
+        let r = serde_json::json!({
+            "dry_run": false,
+            "free_bytes": 5,
+            "counts": {"files": 3, "faces": 2},
+            "thumbs": {"linked": 4, "copied": 0},
+            "unknown_roots": ["x"],
+        });
+        assert_eq!(
+            result_numbers(r.as_object().unwrap()),
+            [
+                "counts.faces 2",
+                "counts.files 3",
+                "free_bytes 5",
+                "thumbs.copied 0",
+                "thumbs.linked 4"
+            ]
+        );
     }
 }

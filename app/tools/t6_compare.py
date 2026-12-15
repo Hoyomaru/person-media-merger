@@ -1,7 +1,7 @@
 """M1 plan 1.12: compare pmm-shell's ShellExplorer (pmm --explorer-serve) with the old pmm's.
 
 Both read the foreground Explorer window at the same moment; every reading is compared. Moved from
-spikes/m0-gpui/scripts (M0 T6); it goes with the old pmm in M5.
+spikes/m0-gpui/scripts (M0 T6, now in git history); it goes with the old pmm in M5.
 
     app\\target\\debug\\pmm --make-data                                        # the fake folders, once
     .venv\\Scripts\\python app\\tools\\t6_compare.py app\\target\\debug\\pmm.exe          # watch: browse by hand, 60 s

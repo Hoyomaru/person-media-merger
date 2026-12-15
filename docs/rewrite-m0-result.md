@@ -1,7 +1,7 @@
 # M0 結果：GPUI の見極め
 
 - 計画: [rewrite-m0-plan.md](rewrite-m0-plan.md)
-- 試作: `spikes/m0-gpui/`（動かし方は [spikes/README.md](../spikes/README.md)）
+- 試作: `spikes/m0-gpui/`（動かし方は `spikes/README.md`）。M1 の終わりに取り除いたので、git の履歴（`git log -- spikes` で取り除く前のコミットを探す）で見る
 - 状態: **T0〜T10 済み**（2026-12-15）。結論は **GPUI を推す**（14 章）。持ち主が **GPUI に決めた**（2026-12-15。設計書 12 章の Q11）。続きは [rewrite-m1-plan.md](rewrite-m1-plan.md)
 
 ## 1. まとめ
