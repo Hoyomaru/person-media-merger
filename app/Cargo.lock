@@ -3691,7 +3691,14 @@ dependencies = [
 name = "pmm-app"
 version = "0.0.0"
 dependencies = [
+ "gpui",
+ "gpui_platform",
+ "image",
+ "pmm-shell",
+ "pmm-ui",
+ "serde",
  "serde_json",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3713,10 +3720,16 @@ version = "0.0.0"
 [[package]]
 name = "pmm-media"
 version = "0.0.0"
+dependencies = [
+ "image",
+]
 
 [[package]]
 name = "pmm-shell"
 version = "0.0.0"
+dependencies = [
+ "windows 0.62.2",
+]
 
 [[package]]
 name = "pmm-ui"
@@ -3726,6 +3739,7 @@ dependencies = [
  "gpui_platform",
  "gpui_platform_windows",
  "pmm-core",
+ "pmm-media",
  "raw-window-handle",
  "serde",
  "serde_json",
