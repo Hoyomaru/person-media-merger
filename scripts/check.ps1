@@ -1,6 +1,7 @@
 ﻿#Requires -Version 7
-# The checks to pass before pushing: ruff; cargo fmt, clippy and test for the Rust workspace in app/;
-# then the tests that need neither the GPU nor both drives (about 1-2 min once app/target is built).
+# The checks to pass before pushing: ruff (the old pmm and worker/); cargo fmt, clippy and test for the Rust
+# workspace in app/; then the tests that need neither the GPU nor both drives, and worker/'s tests
+# (about 1-2 min once app/target is built).
 #   pwsh -File scripts\check.ps1
 # The pre-push hook (.githooks/pre-push, turned on by scripts\setup_env.ps1) runs this and stops the push if it fails.
 # To push once without it (e.g. a docs-only fix while the NAS is away): git push --no-verify
@@ -13,6 +14,13 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 Write-Host "== ruff" -ForegroundColor Cyan
 & $py -m ruff check src tests scripts tools
 if ($LASTEXITCODE -ne 0) { Write-Host "ruff の指摘があります（上を見てください）" -ForegroundColor Red; exit 1 }
+
+# The rewrite's Python worker (worker/) is a uv project of its own with its own .venv and ruff settings.
+$wpy = "worker\.venv\Scripts\python.exe"
+if (-not (Test-Path $wpy)) { Write-Error "worker\.venv がありません。先に pwsh -File scripts\setup_env.ps1 を実行してください"; exit 2 }
+Write-Host "== ruff（worker/）" -ForegroundColor Cyan
+& $wpy -m ruff check worker
+if ($LASTEXITCODE -ne 0) { Write-Host "ruff の指摘があります（worker/。上を見てください）" -ForegroundColor Red; exit 1 }
 
 # The Rust workspace of the rewrite (app/). app/target is kept between runs: the first build takes minutes,
 # later ones only rebuild our own crates. --locked: stop if Cargo.lock does not match the manifests.
@@ -40,6 +48,10 @@ Write-Host "== pytest（gpu・twodrives 以外、8 並列）" -ForegroundColor C
 foreach ($v in "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS") { Set-Item "env:$v" "1" }
 & $py -m pytest -m "not gpu and not twodrives" -q -p no:cacheprovider -n 8 --dist worksteal --durations=10  # the slowest ten, to watch
 if ($LASTEXITCODE -ne 0) { Write-Host "テストが通りません（上を見てください）" -ForegroundColor Red; exit 1 }
+
+Write-Host "== pytest（worker/）" -ForegroundColor Cyan
+& $wpy -m pytest worker\tests -q -p no:cacheprovider
+if ($LASTEXITCODE -ne 0) { Write-Host "ワーカーのテストが通りません（上を見てください）" -ForegroundColor Red; exit 1 }
 
 Write-Host ("== 全部通りました（{0:N0} 秒）" -f $sw.Elapsed.TotalSeconds) -ForegroundColor Green
 exit 0

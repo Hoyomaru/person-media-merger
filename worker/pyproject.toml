@@ -1,0 +1,42 @@
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "pmm-worker"
+version = "2.0.0"
+description = "pmm's Python worker: scan, analysis and matching for the Rust app (design doc 4)"
+requires-python = ">=3.14,<3.15"
+# A uv project of its own (worker/.venv), kept apart from the old pmm's dependencies (M1 plan, section 3).
+# In M1 it needs only SQLite and the standard library; the ML packages come in M2 with `uv add <name>`.
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",  # lint (scripts/check.ps1; settings below)
+    "jsonschema",  # the tests check every stdout line against schema/worker_protocol.json
+]
+
+[project.scripts]
+pmm-worker = "pmm_worker.cli:main"
+
+[tool.uv]
+# The ML packages of M2 (insightface) depend on the CPU onnxruntime and the GUI opencv-python, which would replace
+# onnxruntime-gpu / the headless OpenCV (same import names). Never install them (tests/test_uv_lock.py checks the lock).
+exclude-dependencies = ["onnxruntime", "opencv-python"]
+# older uv versions ignore exclude-dependencies (with only a warning); stop them instead
+required-version = ">=0.13.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+# the same rule set as the old pmm (../pyproject.toml)
+select = ["F", "E9", "B", "BLE001", "S110", "UP", "RET", "ASYNC", "PLW2901", "RUF100"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers"]
+faulthandler_timeout = 600
