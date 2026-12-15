@@ -256,6 +256,7 @@ impl TextInput {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
         cx.notify()
     }
 
@@ -295,6 +296,7 @@ impl TextInput {
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
         window.notify_text_selection_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
         cx.notify()
     }
 
@@ -385,6 +387,7 @@ impl EntityInputHandler for TextInput {
         self.selected_range = self.range_from_utf16(&range_utf16);
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
         cx.notify();
     }
 
@@ -400,6 +403,9 @@ impl EntityInputHandler for TextInput {
         self.marked_range = None;
         self.trace("unmark");
         window.notify_text_input_changed(&self.focus_handle);
+        // Tell the IME where the caret is after the next frame, so its
+        // candidate window opens under the text (not in a screen corner).
+        window.invalidate_character_coordinates();
         cx.notify();
     }
 
@@ -427,6 +433,9 @@ impl EntityInputHandler for TextInput {
         let was_marked = self.marked_range.take().is_some();
         self.trace(if was_marked { "commit" } else { "insert" });
         window.notify_text_input_changed(&self.focus_handle);
+        // Tell the IME where the caret is after the next frame, so its
+        // candidate window opens under the text (not in a screen corner).
+        window.invalidate_character_coordinates();
         cx.notify();
     }
 
@@ -464,6 +473,9 @@ impl EntityInputHandler for TextInput {
         self.selection_reversed = false;
         self.trace("mark");
         window.notify_text_input_changed(&self.focus_handle);
+        // Tell the IME where the caret is after the next frame, so its
+        // candidate window opens under the text (not in a screen corner).
+        window.invalidate_character_coordinates();
         cx.notify();
     }
 
@@ -475,13 +487,15 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
-            return None;
-        }
+        // The IME asks while composing, before the new text is laid out.
+        // Answer from the previous layout (clamped) rather than with None:
+        // None leaves the candidate window in a corner of the screen.
         let range = self.range_from_utf16(&range_utf16);
+        let len = last_layout.text.len();
+        let x = |i: usize| bounds.left() + last_layout.x_for_index(i.min(len));
         Some(Bounds::from_corners(
-            point(bounds.left() + last_layout.x_for_index(range.start), bounds.top()),
-            point(bounds.left() + last_layout.x_for_index(range.end), bounds.bottom()),
+            point(x(range.start), bounds.top()),
+            point(x(range.end), bounds.bottom()),
         ))
     }
 

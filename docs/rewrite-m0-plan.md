@@ -3,7 +3,7 @@
 - 日付: 2026-12-15
 - 元の設計書: [rewrite-design.md](rewrite-design.md)（7 章 M0、8 章、10 章、13 章の 2）
 - 期間の目安: 1〜2 週
-- 状態: T0〜T7 済み（結果は [rewrite-m0-result.md](rewrite-m0-result.md)）。次は T8〜T10
+- 状態: T0〜T10 済み（結果は [rewrite-m0-result.md](rewrite-m0-result.md)）。結果は GPUI を推す。持ち主の判断待ち
 
 ## 1. 何を決めるか
 

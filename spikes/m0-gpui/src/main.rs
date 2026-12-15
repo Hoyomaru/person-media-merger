@@ -20,6 +20,8 @@ mod explorer;
 mod grid;
 mod input;
 mod mini;
+#[cfg(test)]
+mod snapshot_test;
 mod stats;
 mod tree;
 mod worker;

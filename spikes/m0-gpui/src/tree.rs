@@ -288,6 +288,7 @@ impl Tree {
             cx.notify();
         });
         window.focus(&input.focus_handle(cx), cx);
+        window.invalidate_character_coordinates();
         input.read(cx).trace("start");
         self.editing = Some(Editing { node, input, _sub: sub });
         cx.notify();
@@ -401,6 +402,129 @@ mod tests {
         assert!(check_name("a:b").is_some());
         assert!(check_name("末尾.").is_some());
         assert!(check_name("末尾 ").is_some());
+    }
+}
+
+/// T9: drive the real Tree view with GPUI's headless TestApp (fake platform,
+/// no window on screen) and check its state after simulated keys.
+#[cfg(test)]
+mod ui_tests {
+    use gpui::{EntityInputHandler, TestApp, TestAppWindow};
+
+    use super::Tree;
+
+    fn open() -> (TestApp, TestAppWindow<Tree>) {
+        let mut app = TestApp::new();
+        app.update(crate::input::bind_keys);
+        let mut win = app.open_window(|window, cx| {
+            let t = Tree::new(false, cx);
+            window.focus(&t.focus, cx);
+            t
+        });
+        win.draw();
+        (app, win)
+    }
+
+    fn state(win: &TestAppWindow<Tree>) -> (usize, usize, String) {
+        win.read(|t, _| {
+            let node = t.visible[t.selected];
+            (t.visible.len(), t.selected, t.nodes[node as usize].name.clone())
+        })
+    }
+
+    #[test]
+    fn keys_move_expand_and_collapse() {
+        let (_app, mut win) = open();
+        let (rows, sel, _) = state(&win);
+        assert_eq!(sel, 0);
+        assert!(rows > 1, "the root starts expanded");
+
+        win.simulate_keystrokes("down down");
+        assert_eq!(state(&win).1, 2);
+        win.simulate_keystrokes("up");
+        assert_eq!(state(&win).1, 1);
+
+        // `*` opens every folder: one row per node.
+        win.simulate_keystrokes("*");
+        let total = win.read(|t, _| t.nodes.len());
+        assert_eq!(state(&win).0, total);
+        win.simulate_keystrokes("end");
+        assert_eq!(state(&win).1, total - 1);
+
+        // `-` closes everything but the root and goes back to the top.
+        win.simulate_keystrokes("-");
+        assert_eq!(state(&win), (rows, 0, state(&win).2));
+
+        // Right on a closed folder opens it (more rows), left closes it again.
+        let folder = win.read(|t, _| {
+            t.visible
+                .iter()
+                .position(|&v| !t.nodes[v as usize].children.is_empty() && v != 0)
+                .unwrap()
+        });
+        for _ in 0..folder {
+            win.simulate_keystrokes("down");
+        }
+        win.simulate_keystrokes("right");
+        let opened = state(&win).0;
+        assert!(opened > rows);
+        win.simulate_keystrokes("left");
+        assert_eq!(state(&win).0, rows);
+        assert_eq!(state(&win).1, folder);
+    }
+
+    #[test]
+    fn f2_renames_and_escape_cancels() {
+        let (_app, mut win) = open();
+        win.simulate_keystrokes("f2");
+        assert!(win.read(|t, _| t.is_editing()));
+        // Starts with the whole name selected, so typing replaces it.
+        win.simulate_input("日本😀か\u{3099}");
+        win.simulate_keystrokes("backspace enter");
+        assert!(!win.read(|t, _| t.is_editing()));
+        assert_eq!(state(&win).2, "日本😀");
+
+        win.simulate_keystrokes("f2");
+        win.simulate_input("取り消す名前");
+        win.simulate_keystrokes("escape");
+        assert!(!win.read(|t, _| t.is_editing()));
+        assert_eq!(state(&win).2, "日本😀");
+
+        // A name Windows refuses is not applied.
+        win.simulate_keystrokes("f2");
+        win.simulate_input("a:b");
+        win.simulate_keystrokes("enter");
+        assert_eq!(state(&win).2, "日本😀");
+    }
+
+    /// The IME's composing text is drawn underlined; checked on the painted
+    /// scene (no pixels needed).
+    #[test]
+    fn composing_text_is_underlined() {
+        let (_app, mut win) = open();
+        win.simulate_keystrokes("f2");
+        let underlines =
+            |win: &mut TestAppWindow<Tree>| win.update(|_, window, _| window.painted_underlines().len());
+        assert_eq!(underlines(&mut win), 0);
+
+        // What the platform layer calls while the IME composes / commits.
+        win.update(|t, window, cx| {
+            let input = t.editing.as_ref().unwrap().input.clone();
+            input.update(cx, |i, cx| {
+                i.replace_and_mark_text_in_range(None, "にほん", None, window, cx)
+            });
+        });
+        win.draw();
+        assert_eq!(underlines(&mut win), 1);
+
+        win.update(|t, window, cx| {
+            let input = t.editing.as_ref().unwrap().input.clone();
+            input.update(cx, |i, cx| i.replace_text_in_range(None, "日本", window, cx));
+        });
+        win.draw();
+        assert_eq!(underlines(&mut win), 0);
+        win.simulate_keystrokes("enter");
+        assert_eq!(state(&win).2, "日本");
     }
 }
 

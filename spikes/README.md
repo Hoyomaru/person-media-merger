@@ -6,7 +6,7 @@ GPUI が使えるかを確かめるための、使い捨ての試作です。計
 - 使うのは、試作が `%TEMP%\pmm-m0\` に作る作り物のデータだけです。NAS・本物の DB・`config.toml`・写真・動画は読みません。
 - `%TEMP%\pmm-m0\` は消してもかまいません。次に動かしたときに作り直します。
 
-## m0-gpui（T0〜T7）
+## m0-gpui（T0〜T7・T9）
 
 単独の cargo のプロジェクトです。GPUI は crates.io の 0.3.0 を使います。
 
@@ -29,8 +29,8 @@ target\release\m0-gpui.exe --bench grid --worker flood   # T7: 毎秒 1,000 行�
 
 | 道具 | 確かめること |
 |---|---|
-| `pwsh -File scripts\t1-check.ps1 target\release\m0-gpui.exe` | T1: 小窓が常に手前か、位置と大きさが戻るか、画面の外の位置が見える所へ戻るか。`%TEMP%\pmm-m0\window.json` だけを書き換える |
-| `pwsh -File scripts\t4-ime.ps1 target\release\m0-gpui.exe` | T4: Microsoft IME で木の行の名前を変える（変換中の Enter と Esc、絵文字・濁点・サロゲートペア）。入力欄の変化は `results\ime.jsonl` |
+| `pwsh -File scripts\t1-check.ps1 target\release\m0-gpui.exe` | T1: 小窓が常に手前か、位置と大きさが戻るか、画面の外の位置が見える所へ戻るか。`%TEMP%\pmm-m0\window.json` だけを書き換える。egui の試作は `..\m0-egui\target\release\m0-egui.exe window-egui.json` |
+| `pwsh -File scripts\t4-ime.ps1 target\release\m0-gpui.exe [撮る先]` | T4: Microsoft IME で木の行の名前を変える（変換中の Enter と Esc、絵文字・濁点・サロゲートペアを打つ・貼り付ける）。入力欄の変化は `results\ime.jsonl`。撮る先を付けると、変換中の画面と候補の窓を撮り、窓の位置を出す。貼り付けの間だけクリップボードを使い、終わったら元の文字に戻す。egui の試作の exe も渡せる |
 | `pwsh -File scripts\t5-drop.ps1 target\release\m0-gpui.exe` | T5: エクスプローラーから格子へ 7 通りのドロップをする。受け取ったものは `results\drop.jsonl` |
 | `..\..\.venv\Scripts\python scripts\t6_compare.py target\release\m0-gpui.exe --auto` | T6: Rust 版と今の Python 版（`ShellExplorer`）の答えを 22 の場面で突き合わせる。`--auto` を外すと、60 秒の間、手で開いたエクスプローラーを読んで突き合わせる |
 | `pwsh -File scripts\t7-check.ps1 target\release\m0-gpui.exe` | T7: 窓を閉じたとき・強制終了したときに子プロセスも止まるか、子が落ちたら記録されるか |
@@ -56,6 +56,28 @@ target\release\m0-gpui.exe --bench grid --worker flood   # T7: 毎秒 1,000 行�
 - `M0_DROP_LIMIT`: キャッシュから外した画像を、1 フレームに何枚まで手放すか（既定は 64。0 で無制限＝前の動き）
 - `M0_PYTHON`: 作り物のワーカーを動かす python（既定は PATH の `python`）
 - `--print-mem`: 作業セットと確保したメモリの量を 1 秒ごとに出す
+
+### 自動のテスト（T9）
+
+```
+cargo test                                   # 窓を出さないテスト（GPUI の TestApp）。木のキー操作・F2 の名前の変更・変換中の下線
+cargo test snapshot -- --ignored --nocapture # 本物の描画（Direct3D）で木の絵を撮る。%TEMP%\pmm-m0\results\snapshot-tree.png
+```
+
+2 つめは、窓を作った直後に画面のずっと外へ動かしてから描くので、画面には出ません。
+
+## m0-egui（T8）
+
+egui（eframe 0.38）で、T1 の常に手前の小窓と T4 の名前の変更だけを作った比べ用の試作です。
+
+```
+cd spikes\m0-egui
+cargo build --release
+target\release\m0-egui.exe              # メイン窓（作り物の名前が 5 行）と、常に手前の小窓
+target\release\m0-egui.exe --mini none  # 小窓なし
+```
+
+`↑` `↓` で行を選び、`F2` で名前を変えます（`Enter` で決める、`Esc` で取り消す）。小窓の位置は `%TEMP%\pmm-m0\window-egui.json` に書きます。確かめる道具は m0-gpui の `t1-check.ps1`・`t4-ime.ps1` をそのまま使います。
 
 ## fake-worker（T7）
 
