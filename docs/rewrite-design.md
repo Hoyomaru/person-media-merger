@@ -397,7 +397,7 @@ pmm-worker migrate --from <旧 pmm.sqlite> --from-data <旧 data_dir> --to-data 
 
 ## 3. 新しい設定ファイル
 
-`pmm.toml`（新 data_dir に置く。旧 `config.toml` から必要な節だけ写した下書きを `migrate` が作り、持ち主が確かめる）。
+`pmm.toml`（新 data_dir に置く。旧 `config.toml` から必要な節だけ写した下書きを `pmm-core` の `config::draft_from_old` が作り、持ち主が確かめる。「処理」画面の移行のリハーサルが、`migrate` の前に呼ぶ。`migrate` は `--config` にこの下書きを受け取る）。下書きでは、写さなかった旧キーを先頭のコメントに並べる。節は、使うコードができたときに既定値と一緒に足し、そのとき旧キーからの写し方も足す。
 
 ```toml
 data_dir = "D:\\pmm-data2"
@@ -425,7 +425,7 @@ junk_names = ["Thumbs.db", "desktop.ini", ".DS_Store"]
 
 捨てる節: `[pre]`・`[scene]`・`[cleanup]`（`junk_names` は `[move]` へ）・`[dup]`・`[snapshot]`・`[web]`・`[search]`・`[tags]`・`[people] target_dir/unknown_dir/genre_unsorted/bulk_*`。
 
-Rust と Python の両方がこのファイルを読む。**設定の正本は Rust 側の型**（`pmm-core::config`）。Python 側は自分が使うキーだけを読み、知らないキーは無視する。既定値は `schema/config_defaults.toml` に 1 つ置き、両方のテストで突き合わせる。
+Rust と Python の両方がこのファイルを読む。**設定の正本は Rust 側の型**（`pmm-core::config`）。Python 側は自分が使うキーだけを読み、知らないキーは無視する。Rust 側は既定値にないキーを止める（書き間違いを黙って捨てないため）。既定値は `schema/config_defaults.toml` に 1 つ置き、両方のテストで突き合わせる。
 
 ---
 

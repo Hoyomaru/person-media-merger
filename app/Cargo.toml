@@ -29,6 +29,8 @@ pmm-ui = { path = "crates/pmm-ui" }
 
 # External crates, at the versions M0 passed with (M1 plan, section 3); Cargo.lock fixes the exact build.
 # Raise GPUI and the rest together, in a PR of its own.
+# Full case folding, as Python's str.casefold (name_key, design doc 6.2).
+caseless = "0.2"
 gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { version = "0.3.0", default-features = false }
 gpui_platform_windows = { version = "0.3.0", default-features = false }
@@ -39,6 +41,9 @@ raw-window-handle = "0.6"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# pmm.toml (design doc 3)
+toml = "1"
+unicode-normalization = "0.1"
 unicode-segmentation = "1"
 # Each crate names the Win32 features it uses.
 windows = "0.62"

@@ -2,4 +2,6 @@
 //!
 //! The bottom of the workspace: knows neither the UI nor the database.
 
+pub mod config;
 pub mod naming;
+pub mod paths;

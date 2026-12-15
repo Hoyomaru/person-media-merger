@@ -1,9 +1,51 @@
-//! What Windows accepts as a file or folder name (M1 plan, A2).
+//! What Windows accepts as a file or folder name (M1 plan, A2), how names are compared ([`name_key`]) and
+//! how a free name is picked when one is taken ([`pick_free_name`]; design doc 6.2).
 //!
 //! The text input only calls [`check_name`]; the rule itself lives here so the UI, the planner and the
-//! tests all refuse the same names.
+//! tests all refuse the same names. `name_key` and the numbering give the old pmm's answers
+//! (`pmm.fs.naming`), checked against tests/golden/name_key.json and numbering.json.
 
+use std::collections::HashSet;
 use std::fmt;
+
+use unicode_normalization::UnicodeNormalization;
+
+/// The longest name the mover gives, in UTF-8 bytes (the old pmm's `MAX_NAME_BYTES`).
+pub const MAX_NAME_BYTES: usize = 255;
+
+/// How many names [`pick_free_name`] tries by default: the name itself, then `(2)` to `(100)`.
+pub const NUMBERING_LIMIT: usize = 100;
+
+/// The key two names are compared by: NFC, then full Unicode case folding (Python's
+/// `unicodedata.normalize("NFC", s).casefold()`). Windows and SMB ignore case, and a name typed on a Mac may
+/// come decomposed, so two names with the same key are the same place.
+pub fn name_key(name: &str) -> String {
+    let nfc: String = name.nfc().collect();
+    caseless::default_case_fold_str(&nfc)
+}
+
+/// `stem (n).ext` for n = 2, 3, ...: the extension is from the last dot, and a dot at the start is not one.
+fn numbered(name: &str, n: usize) -> String {
+    match name.rfind('.') {
+        Some(i) if i > 0 => format!("{} ({n}){}", &name[..i], &name[i..]),
+        _ => format!("{name} ({n})"),
+    }
+}
+
+/// The first of `name`, `stem (2).ext`, `stem (3).ext`, ... (`limit` names in all) whose [`name_key`] is not
+/// in `taken` and that is at most [`MAX_NAME_BYTES`] long; `None` when none is. `taken` holds the folder's
+/// names as `name_key`s already.
+pub fn pick_free_name(name: &str, taken: &HashSet<String>, limit: usize) -> Option<String> {
+    (1..=limit)
+        .map(|n| {
+            if n == 1 {
+                name.to_owned()
+            } else {
+                numbered(name, n)
+            }
+        })
+        .find(|cand| cand.len() <= MAX_NAME_BYTES && !taken.contains(&name_key(cand)))
+}
 
 /// Characters Windows refuses anywhere in a name (control characters are refused as well).
 pub const FORBIDDEN_CHARS: [char; 9] = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];

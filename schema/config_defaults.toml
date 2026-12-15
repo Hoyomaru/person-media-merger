@@ -22,6 +22,11 @@ use_fp16 = false
 # never walked into; the retreat folders of [move] are added whatever they are called
 exclude_dirnames = ["_重複退避", "_フレーム切り抜き退避", ".zfs", "#recycle", "$RECYCLE.BIN", "System Volume Information"]
 
+[lookup]
+high = 0.7          # this alike or more: 「高」
+mid = 0.6           # this alike or more: 「中」; below, the person is not a candidate
+folder_share = 0.3  # a folder has a candidate when its top person holds this share of its files
+
 [media]
 image_exts = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif", ".tif", ".tiff"]
 video_exts = [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".flv", ".ts", ".m2ts", ".mpg", ".mpeg", ".3gp"]
