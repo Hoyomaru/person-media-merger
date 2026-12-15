@@ -86,6 +86,42 @@ fn the_watch_window_moves_to_a_candidate_and_takes_it_back() {
 }
 
 #[test]
+fn the_watch_window_takes_the_keys_when_it_comes_to_the_front() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "watch_front");
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| {
+        let mut w = WatchWindow::new(s2, None, cx);
+        w.focus_when_active(window, cx);
+        w
+    });
+    let folder = t.nas().join("Pre").join("撮影").display().to_string();
+    win.update(|w, window, cx| {
+        assert!(w.focus_handle(cx).is_focused(window), "focused when opened");
+        w.set_reading(
+            Some(Reading {
+                folder: Some(folder),
+                selected: Vec::new(),
+            }),
+            cx,
+        );
+        // as after the owner worked in another window
+        window.blur(cx);
+    });
+    let mut other = app.open_window(|_, cx| RecordScreen::new(s.clone(), cx));
+    other.update(|_, window, _| window.activate_window());
+    app.run_until_parked();
+
+    win.update(|_, window, _| window.activate_window());
+    app.run_until_parked();
+    win.update(|w, window, cx| assert!(w.focus_handle(cx).is_focused(window)));
+    win.draw();
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(t.nas().join("人物別").join("山田").join("a.jpg").is_file());
+}
+
+#[test]
 fn outside_the_sorting_places_nothing_moves() {
     let mut app = TestApp::new();
     let (t, s) = session(&mut app, "outside");

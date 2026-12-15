@@ -138,6 +138,7 @@ pub fn run(opts: Options) {
         let mini = cx.open_window(titled(watch::TITLE, bounds, false), move |window, cx| {
             cx.new(|cx| {
                 let mut w = WatchWindow::new(s, Some(ExplorerFeed::start()), cx);
+                w.focus_when_active(window, cx);
                 if let Some(store) = store {
                     let (_, sub) = restore_and_remember(store, watch::STORE_NAME, true, window, cx);
                     w.keep(sub);

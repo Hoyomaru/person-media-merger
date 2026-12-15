@@ -104,6 +104,18 @@ impl WatchWindow {
         }
     }
 
+    /// Takes the keyboard focus now and every time the window comes to the front (a click on the
+    /// title bar, Alt+Tab), so `1` `2` `3` `N` and Ctrl+Z work without a click inside first.
+    pub fn focus_when_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let sub = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                window.focus(&this.focus, cx);
+            }
+        });
+        self._subs.push(sub);
+    }
+
     /// Keeps a subscription as long as the window (e.g. the one that remembers its position).
     pub fn keep(&mut self, sub: Option<Subscription>) {
         self._subs.extend(sub);
