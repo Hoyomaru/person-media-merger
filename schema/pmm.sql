@@ -11,7 +11,8 @@ CREATE TABLE meta (
     value TEXT
 );
 -- keys: schema_version='1', migrated_from_v25 (JSON: the old DB's path, size, mtime and row counts per table),
---       data_version (a number: +1 on every change that makes the candidates stale; design doc 6.4)
+--       data_version (a number: +1 on every change that makes the candidates stale; design doc 6.4),
+--       video_fp_settings (JSON: the [analysis] settings the video fingerprints were taken with; written by scan)
 
 -- ===== the analysis core (compatible with the old pmm; ids are carried over as they are) =====
 CREATE TABLE files (

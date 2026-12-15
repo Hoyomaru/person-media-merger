@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
-from pmm_worker import db, locks
+from pmm_worker import config, db, locks, scan
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 from pmm_worker.protocol import Emitter, take_stdout
@@ -67,8 +67,15 @@ def _ping(ctx: Context) -> dict[str, Any]:
     return {"steps": a.steps}
 
 
+def _scan(ctx: Context) -> dict[str, Any]:
+    settings = config.load(ctx.config)
+    roots = scan.pick_roots(settings, ctx.args.roots)
+    return scan.scan_roots(ctx.conn, settings, ctx.emit, ctx.cancel, roots).summary()
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
+    "scan": Command(_scan, lock="fs"),
 }
 
 
@@ -84,6 +91,8 @@ def _parser() -> argparse.ArgumentParser:
     ping.add_argument("--lock", choices=sorted(locks.LOCK_FILES), help=argparse.SUPPRESS)
     ping.add_argument("--fail", choices=["gpu", "internal"], help=argparse.SUPPRESS)
     ping.add_argument("--noise", action="store_true", help=argparse.SUPPRESS)
+    sc = sub.add_parser("scan", parents=[common], help="最上位フォルダを歩いて files と folders を合わせる（読むだけ）")
+    sc.add_argument("--roots", help="走査する最上位フォルダの名前（カンマ区切り。既定はすべて）")
     return p
 
 
