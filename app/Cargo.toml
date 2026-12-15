@@ -1,0 +1,45 @@
+# The pmm Rust workspace (design doc 6.1). The plan for M1 is docs/rewrite-m1-plan.md.
+#
+# Dependency direction (a crate may only depend on crates further down; tests/deps.rs in pmm-app checks it):
+#
+#   pmm-app -> pmm-ui -> pmm-domain -> {pmm-db, pmm-fs, pmm-media, pmm-shell, pmm-worker-client} -> pmm-core
+#
+# A crate may also skip levels (pmm-ui may use pmm-media or pmm-core directly), but never point upwards,
+# and the five crates in the middle do not depend on each other. Only pmm-ui and pmm-app may depend on GPUI,
+# so everything up to pmm-domain is tested with a plain `cargo test`. The crates are still empty, so each
+# one adds its dependencies when it first uses them (cargo warns about unused ones).
+
+[workspace]
+resolver = "3"
+members = ["crates/*", "pmm-app"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+
+[workspace.dependencies]
+# Add an entry here when a crate first uses it (cargo warns about unused ones), and use it from the crate
+# with `name.workspace = true`. Our own crates: `pmm-core = { path = "crates/pmm-core" }` and so on.
+#
+# External crates, at the versions M0 passed with (M1 plan, section 3); Cargo.lock fixes the exact build.
+# Raise GPUI and the rest together, in a PR of its own.
+#   gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest"] }
+#   gpui_platform = { version = "0.3.0", default-features = false }
+#   windows = "0.62"
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+# Keep dependencies fast even in debug builds, as in M0, so frame timings in debug runs mean something.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"
