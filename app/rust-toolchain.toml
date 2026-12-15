@@ -1,0 +1,5 @@
+# The same Rust as M0. Raise it together with GPUI (M1 plan, section 3).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

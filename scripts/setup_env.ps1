@@ -17,6 +17,17 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     exit 2
 }
 
+# The Rust workspace of the rewrite (app/) needs rustup; it then installs the Rust that app/rust-toolchain.toml pins
+# (with rustfmt and clippy, which scripts\check.ps1 runs).
+if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+    Write-Host "rustup（Rust）がありません。次のコマンドで入れてから、新しい PowerShell でもう一度実行してください：" -ForegroundColor Red
+    Write-Host "  winget install Rustlang.Rustup"
+    Write-Host "  （Visual Studio の C++ ビルドツールも要ります。無ければ rustup の案内に従って入れてください）"
+    exit 2
+}
+Push-Location app
+try { Invoke-Checked { rustup toolchain install } } finally { Pop-Location }
+
 # --locked: stop if uv.lock does not match pyproject.toml (run `uv lock` after editing the dependencies by hand)
 Invoke-Checked { uv sync --locked }
 
