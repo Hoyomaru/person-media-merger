@@ -2,14 +2,83 @@
 //!
 //! The schema's master copy is `schema/pmm.sql` (design doc 2.3), built in with `include_str!`. This crate owns
 //! its versions; pmm-worker only checks `meta.schema_version` and stops on a mismatch.
+//!
+//! The app opens an existing database (pmm-worker `migrate` or `demo` makes it): [`open`] for writing, which
+//! upgrades an older version first, and [`open_read_only`] for the screens' reads (design doc 5.1).
 
-use rusqlite::{Connection, OptionalExtension};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+
+pub mod reads;
 
 /// The whole schema of a new database, version [`SCHEMA_VERSION`].
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/pmm.sql");
 
 /// `meta.schema_version` of a database made from [`SCHEMA_SQL`].
 pub const SCHEMA_VERSION: &str = "1";
+
+/// The database's file name in data_dir.
+pub const DB_NAME: &str = "pmm.sqlite";
+
+/// One step from version `from` to `from + 1`, run in the same transaction as the version change.
+#[derive(Debug, Clone, Copy)]
+pub struct Upgrade {
+    pub from: u32,
+    pub sql: &'static str,
+}
+
+/// The steps from each older version. To change the schema: change schema/pmm.sql and [`SCHEMA_VERSION`],
+/// add the step here, and update tests/golden/schema_objects.json (its tests compare a new and an upgraded
+/// database against it).
+pub const UPGRADES: &[Upgrade] = &[];
+
+/// Why the database could not be used. `Display` is the message shown on screen (Japanese).
+#[derive(Debug)]
+pub enum DbError {
+    /// No database at the path (the app never makes one: `pmm-worker migrate` or `demo` does).
+    Missing(PathBuf),
+    /// No `meta.schema_version`: not a pmm database, or the old pmm's.
+    NoVersion,
+    /// A version this app cannot read (newer than it, or not a number).
+    Unsupported(String),
+    /// No upgrade step from this version.
+    NoUpgrade(u32),
+    Sqlite(rusqlite::Error),
+}
+
+impl fmt::Display for DbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DbError::Missing(p) => write!(f, "DB がありません: {}", p.display()),
+            DbError::NoVersion => f.write_str(
+                "DB の版がわかりません（新しい pmm の DB ではありません。旧 pmm の DB は移行してから使います）",
+            ),
+            DbError::Unsupported(v) => write!(
+                f,
+                "DB の版 {v} はこのアプリでは開けません（このアプリは版 {SCHEMA_VERSION} まで）"
+            ),
+            DbError::NoUpgrade(v) => write!(f, "DB の版 {v} から上げる手順がありません"),
+            DbError::Sqlite(e) => write!(f, "DB を読み書きできません: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for DbError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            DbError::Sqlite(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for DbError {
+    fn from(e: rusqlite::Error) -> Self {
+        DbError::Sqlite(e)
+    }
+}
 
 /// The connection rules of design doc 5.1, for every connection the app opens.
 pub fn apply_pragmas(conn: &Connection) -> rusqlite::Result<()> {
@@ -25,12 +94,116 @@ pub fn create_schema(conn: &mut Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// `meta.schema_version`, or `None` if the row is missing.
+/// `meta.schema_version`, or `None` if the row (or the table) is missing.
 pub fn schema_version(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        return Ok(None);
+    }
     conn.query_row(
         "SELECT value FROM meta WHERE key = 'schema_version'",
         [],
         |r| r.get(0),
     )
     .optional()
+}
+
+fn current() -> u32 {
+    SCHEMA_VERSION.parse().expect("SCHEMA_VERSION is a number")
+}
+
+fn version_of(conn: &Connection) -> Result<u32, DbError> {
+    let v = schema_version(conn)?.ok_or(DbError::NoVersion)?;
+    v.parse().map_err(|_| DbError::Unsupported(v))
+}
+
+/// Bring the database to version `target` with `steps`, one transaction per step. Returns the versions run
+/// from (empty when it was already at `target`).
+pub fn upgrade_with(
+    conn: &mut Connection,
+    target: u32,
+    steps: &[Upgrade],
+) -> Result<Vec<u32>, DbError> {
+    let mut done = Vec::new();
+    loop {
+        let v = version_of(conn)?;
+        if v == target {
+            return Ok(done);
+        }
+        if v > target {
+            return Err(DbError::Unsupported(v.to_string()));
+        }
+        let step = steps
+            .iter()
+            .find(|s| s.from == v)
+            .ok_or(DbError::NoUpgrade(v))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // the version is read again inside the write lock: another process may have upgraded meanwhile
+        if version_of(&tx)? == v {
+            tx.execute_batch(step.sql)?;
+            tx.execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+                [(v + 1).to_string()],
+            )?;
+            done.push(v);
+        }
+        tx.commit()?;
+    }
+}
+
+/// Open the database at `path` for writing: the connection rules, then the version is checked and an older
+/// one upgraded ([`UPGRADES`]). A missing file is an error, never a new empty database.
+pub fn open(path: &Path) -> Result<Connection, DbError> {
+    if !path.is_file() {
+        return Err(DbError::Missing(path.to_owned()));
+    }
+    let mut conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    apply_pragmas(&conn)?;
+    upgrade_with(&mut conn, current(), UPGRADES)?;
+    Ok(conn)
+}
+
+/// A read-only connection for the screens (design doc 5.1): it never writes, even by mistake. Open it after
+/// [`open`] has checked and upgraded the database; it only checks that the version is this app's.
+pub fn open_read_only(path: &Path) -> Result<Connection, DbError> {
+    if !path.is_file() {
+        return Err(DbError::Missing(path.to_owned()));
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA query_only=ON;")?;
+    let v = version_of(&conn)?;
+    if v != current() {
+        return Err(DbError::Unsupported(v.to_string()));
+    }
+    Ok(conn)
+}
+
+/// `meta.data_version`: raised by every change that makes the candidates stale (design doc 6.4). The screens
+/// poll it and read again when it moves.
+pub fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'data_version'",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// Raise `meta.data_version` by one; call it inside the transaction of the change. Returns the new value.
+pub fn bump_data_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'data_version' \
+         RETURNING CAST(value AS INTEGER)",
+        [],
+        |r| r.get(0),
+    )
 }
