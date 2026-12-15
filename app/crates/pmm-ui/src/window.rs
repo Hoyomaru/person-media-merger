@@ -1,4 +1,4 @@
-//! Window helpers (M1 plan, A5), from M0's `spikes/m0-gpui/src/mini.rs`: the HWND of a GPUI window,
+//! Window helpers (M1 plan, A5), from M0's `spikes/m0-gpui/src/mini.rs` (in git history): the HWND of a GPUI window,
 //! always-on-top, and a window's position and size kept across restarts.
 //!
 //! Positions are screen coordinates in physical pixels, as `GetWindowRect` and `SetWindowPos` use them.
