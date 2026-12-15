@@ -1,0 +1,161 @@
+{
+ "about": "made by scripts/export_golden.py from the old pmm's code; do not edit by hand (on Windows)",
+ "rule": "pmm.move.relocate.split",
+ "roots": [
+  {
+   "name": "\u4eba\u7269",
+   "path": "X:\\Media\\\u4eba\u7269"
+  },
+  {
+   "name": "Pre",
+   "path": "X:\\Media\\Pre"
+  },
+  {
+   "name": "PreSub",
+   "path": "X:\\Media\\Pre\\sub"
+  },
+  {
+   "name": "Share",
+   "path": "\\\\server\\share\\photos"
+  },
+  {
+   "name": "Slash",
+   "path": "Y:/Data/\u00c4/"
+  }
+ ],
+ "cases": [
+  {
+   "path": "X:\\Media\\Pre\\a.jpg",
+   "out": [
+    "Pre",
+    "a.jpg"
+   ]
+  },
+  {
+   "path": "x:\\media\\pre\\A.JPG",
+   "out": [
+    "Pre",
+    "A.JPG"
+   ]
+  },
+  {
+   "path": "X:/Media/Pre/a/b.jpg",
+   "out": [
+    "Pre",
+    "a\\b.jpg"
+   ]
+  },
+  {
+   "path": "X:\\Media\\Pre\\\\a\\\\b.jpg",
+   "out": [
+    "Pre",
+    "a\\b.jpg"
+   ]
+  },
+  {
+   "path": "X:\\Media\\Pre\\x\\..\\y.jpg",
+   "out": [
+    "Pre",
+    "y.jpg"
+   ]
+  },
+  {
+   "path": "X:\\Media\\Pre\\.\\y.jpg",
+   "out": [
+    "Pre",
+    "y.jpg"
+   ]
+  },
+  {
+   "path": "X:\\Media\\Pre",
+   "out": null
+  },
+  {
+   "path": "X:\\Media\\Pre\\",
+   "out": null
+  },
+  {
+   "path": "X:\\Media\\Pre2\\a.jpg",
+   "out": null
+  },
+  {
+   "path": "X:\\Media\\Prefix.jpg",
+   "out": null
+  },
+  {
+   "path": "X:\\Media\\Pre\\sub\\a.jpg",
+   "out": [
+    "PreSub",
+    "a.jpg"
+   ]
+  },
+  {
+   "path": "X:\\Media\\Pre\\subway\\a.jpg",
+   "out": [
+    "Pre",
+    "subway\\a.jpg"
+   ]
+  },
+  {
+   "path": "X:\\Media\\PRE\\SUB\\a.jpg",
+   "out": [
+    "PreSub",
+    "a.jpg"
+   ]
+  },
+  {
+   "path": "X:\\Media\\\u4eba\u7269\\\u5973\u512a\\\u82b1\u5b50\\\u5199\u771f.jpg",
+   "out": [
+    "\u4eba\u7269",
+    "\u5973\u512a\\\u82b1\u5b50\\\u5199\u771f.jpg"
+   ]
+  },
+  {
+   "path": "X:\\Media\\\u4eba\u7269\\\ud83d\ude00\\\u304b\u3099.jpg",
+   "out": [
+    "\u4eba\u7269",
+    "\ud83d\ude00\\\u304b\u3099.jpg"
+   ]
+  },
+  {
+   "path": "\\\\server\\share\\photos\\2024\\a.jpg",
+   "out": [
+    "Share",
+    "2024\\a.jpg"
+   ]
+  },
+  {
+   "path": "\\\\SERVER\\Share\\Photos\\a.jpg",
+   "out": [
+    "Share",
+    "a.jpg"
+   ]
+  },
+  {
+   "path": "Y:\\Data\\\u00c4\\a.jpg",
+   "out": [
+    "Slash",
+    "a.jpg"
+   ]
+  },
+  {
+   "path": "Y:\\data\\\u00e4\\a.jpg",
+   "out": [
+    "Slash",
+    "a.jpg"
+   ]
+  },
+  {
+   "path": "W:\\Media\\Pre\\a.jpg",
+   "out": null
+  },
+  {
+   "path": "Media\\Pre\\a.jpg",
+   "out": null
+  },
+  {
+   "path": "",
+   "out": null
+  }
+ ]
+}

@@ -62,7 +62,7 @@ class Emitter:
             self._out.write(data.encode("utf-8"))
             self._out.flush()
 
-    def hello(self, *, cmd: str, run_id: int, worker_version: str, schema_version: str) -> None:
+    def hello(self, *, cmd: str, run_id: int | None, worker_version: str, schema_version: str) -> None:
         self.emit(
             "hello",
             cmd=cmd,

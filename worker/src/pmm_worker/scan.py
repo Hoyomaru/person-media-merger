@@ -460,11 +460,16 @@ def _classify_sidecars(run: _Run, root: Root) -> None:
             run.tx.execute("UPDATE files SET kind='other', parent_id=NULL WHERE id=?", (r["id"],))
 
 
+def fp_settings_json(settings: Settings) -> str:
+    """meta.video_fp_settings for these settings, spelled as the old pmm's fpsettings did (migrate copies its value)."""
+    return json.dumps({"points": list(settings.video_fp_points), "chunk_bytes": settings.video_fp_chunk_bytes})
+
+
 def check_fp_settings(conn: sqlite3.Connection, settings: Settings) -> None:
     """The video fingerprint settings the database's fingerprints were taken with, kept in meta: with other settings
     every recorded video would read as changed. Recorded the first time; afterwards a difference stops the scan
     before anything is read (exit code 4)."""
-    now = json.dumps({"points": list(settings.video_fp_points), "chunk_bytes": settings.video_fp_chunk_bytes})
+    now = fp_settings_json(settings)
     conn.execute("BEGIN IMMEDIATE")
     try:
         conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", (FP_SETTINGS_KEY, now))

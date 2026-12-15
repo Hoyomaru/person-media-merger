@@ -362,8 +362,9 @@ pmm-worker migrate --from <旧 pmm.sqlite> --from-data <旧 data_dir> --to-data 
 
 **守ること**
 
-- 旧 DB は `?mode=ro` で開く。旧 data_dir には書かない
-- 新 data_dir に `pmm.sqlite` が既にあれば止まる（上書きしない）。新 DB はまず `pmm.sqlite.partial` に作り、最後の検査が通ってから名前を変える
+- 旧 DB は `?mode=ro&immutable=1` で開く。旧 data_dir には書かない（WAL の DB は `mode=ro` だけでも隣に `-shm`・`-wal` ができるので `immutable` を付ける）。その代わり、旧 DB に中身のある `-wal` があれば始めずに止まり（旧 pmm が開いている）、終わったときに旧 DB の大きさ・更新時刻・`-wal` が始めと違えば名前を変えずに止まる
+- 新 data_dir は既にある空のフォルダにする（`pmm.toml` とロックのファイルはあってよい）。`pmm.sqlite` が既にあれば止まる（上書きしない）。前の試しの残り（`pmm.sqlite.partial`・`features/`・`thumbs/`）があっても止まる。新 DB はまず `pmm.sqlite.partial` に作り、最後の検査が通ってから名前を変える
+- `hello` の `run_id` は `null`（その時点では新 DB がない）。`worker_runs` の行は手順 2 で作り、その id は `result` の `run_id` で返す
 - 旧 DB の版が `25` でなければ止まる
 - 何度でもやり直せる（毎回、新しい data_dir に作る）。本番の切り替えまでは、この移行を**リハーサル**として繰り返す
 
@@ -390,7 +391,7 @@ pmm-worker migrate --from <旧 pmm.sqlite> --from-data <旧 data_dir> --to-data 
 
 `--dry-run` は手順 1 と各表の件数だけを出し、何も書かない。
 
-**テスト**: `tests/fixtures/schema_v25.sql`（`git show HEAD:src/pmm/schema.sql` で作る）と作り物の行・作り物のシャードで旧 DB を組み、移行の結果を確かめる。本物の DB は使わない。
+**テスト**: `worker/tests/fixtures/schema_v25.sql`（`git show HEAD:src/pmm/schema.sql` で作る。旧 pmm の `tests/` は変えないのでワーカーの側に置く）と作り物の行・作り物のシャードで旧 DB を組み、移行の結果を確かめる。本物の DB は使わない。
 
 ---
 
@@ -512,7 +513,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 
 | t | いつ | 中身 |
 |---|---|---|
-| `hello` | 起動して DB を開いた直後に 1 回 | `cmd`, `run_id`, `worker_version`, `schema_version`, `pid` |
+| `hello` | 起動して DB を開いた直後に 1 回 | `cmd`, `run_id`（`migrate` は `null`）, `worker_version`, `schema_version`, `pid` |
 | `phase` | 段階が変わるとき | `id`（機械用の名前）, `label`（画面に出す日本語）, `total`（わからなければ null） |
 | `progress` | 最短 200ms おき | `phase`, `done`, `total`, `rate`（任意）, `eta_s`（任意）, `counts`（例 `{"ok":120,"error":2,"retry":1}`） |
 | `item` | エラー・警告を 1 件ずつ（成功は出さない） | `level`（`warn`/`error`）, `file_id`, `path`, `message`, `retry` |
@@ -530,7 +531,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 {"v":1,"t":"bye","ts":"...","status":"done","elapsed_s":131.5}
 ```
 
-`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, pairs, outliers}`、`framegrab` は `{candidates, matched, not_grab, errors, processed}`、`thumbs`/`crops` は `{made, failed}`。
+`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, pairs, outliers}`、`framegrab` は `{candidates, matched, not_grab, errors, processed}`、`thumbs`/`crops` は `{made, failed}`、`migrate` は `{dry_run, counts:{files, frames, faces, feature_shards, framegrab_matches, framegrab_checked}, framegrab_skipped, shards:{files, bytes}, free_bytes, unknown_roots, fp_settings_differ}`（`--dry-run` でないときは加えて `run_id, thumbs:{linked, copied}, fp_settings_copied, vectors_checked`。`unknown_roots` は新しい設定の `[[roots]]` にない旧 DB のルート、`fp_settings_differ` は動画の指紋の設定が旧 DB と違うこと。どちらも `item` の `warn` 行も出し、止まらない）。
 
 形式は `schema/worker_protocol.json`（JSON Schema）に書き、Python は出す行を、Rust は受け取る行をテストで突き合わせる。
 
@@ -629,10 +630,12 @@ person-media-merger/
 
 | 処理 | 現行 | 合わせ方 |
 |---|---|---|
-| `name_key` | `unicodedata.normalize("NFC", s).casefold()` | `unicode-normalization` の NFC ＋ `caseless` の case folding。`tests/golden/name_key.json`（Python で作る） |
-| 連番の名前 | `name (2).ext`…、UTF-8 で 255 バイトまで、100 回まで | golden |
-| フォルダ単位の候補の判定 | `lookup/view.judge` | golden（入力の候補と出力） |
-| パスとルートの対応 | `move/relocate.split` | golden |
+| `name_key` | `unicodedata.normalize("NFC", s).casefold()` | `unicode-normalization` の NFC ＋ `caseless` の case folding。`tests/golden/name_key.json` |
+| 連番の名前 | `name (2).ext`…、UTF-8 で 255 バイトまで、100 回まで | `tests/golden/numbering.json` |
+| フォルダ単位の候補の判定 | `lookup/view.judge` | `tests/golden/judge.json`（入力の候補と出力） |
+| パスとルートの対応 | `move/relocate.split` | `tests/golden/path_root.json`（Windows で作る。`ntpath.normcase` は OS の規則で小文字にする） |
+
+golden は `scripts/export_golden.py` が旧 pmm のコードで作る（旧 pmm の環境で動かす。入力はすべてその中の作り物）。`check.ps1` が `--check` で、今のファイルが書き出し直しと同じかを確かめる。JSON は ASCII（`\u` で書く）にして、エディタなどが名前の正規化を変えられないようにする。
 
 ### 6.3 画面の構成
 

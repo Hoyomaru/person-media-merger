@@ -140,7 +140,7 @@ PR は A1 が #23、A2・A5・A6 が #25、A3・A4・A7 が #27（#22 の上に�
 | 1.1 | `schema/pmm.sql` は設計書 2.3 節の DDL をそのまま正本にする。版は `meta.schema_version='1'` | Rust（`include_str!` で流す）と Python（読んで流す）の両方のテストで、同じ表と索引ができる |
 | 1.2 | `worker/` の骨組み。stdout を専用の書き手に差し替え、JSON Lines は `schema/worker_protocol.json` で検査する。取り消しは stdin の `{"t":"cancel"}`、終了コードとロックは設計書 4.2 節 | pytest。出した行をすべて JSON Schema で検査する |
 | 1.3 | `scan`。旧 `scan/scanner.py` から `moved_away` を外し、`folders` の行と `present` を足す | 旧 pmm の走査のテストを写して直す。分類フォルダが 2 段以上ある作り物のフォルダ木 |
-| 1.4 | `migrate`。設計書 2.6 節の手順 1〜10 と `--dry-run` | 作り物の v25 DB（`tests/fixtures/schema_v25.sql` から）と作り物のシャード。件数・ベクトルの一致・FK 検査・既に `pmm.sqlite` があれば止まる・旧 DB に書かない |
+| 1.4 | `migrate`。設計書 2.6 節の手順 1〜10 と `--dry-run` | 作り物の v25 DB（`worker/tests/fixtures/schema_v25.sql` から）と作り物のシャード。件数・ベクトルの一致・FK 検査・既に `pmm.sqlite` があれば止まる・旧 DB に書かない |
 | 1.5 | golden を書き出す仕組み。`name_key`・連番・`judge`・パスとルートの対応を、旧 pmm のコードで答えを作って `tests/golden/*.json` に置く | 書き出しを 2 回して同じ。入力に日本語・絵文字・結合文字・255 バイト近くの名前を混ぜる |
 | 1.17 | デモ DB とデモフォルダ。`worker/` に置く（`pmm-worker demo --to <フォルダ>`。本番の DB には書けないよう、行き先が空のフォルダでなければ止まる）。M1 では候補（`match_candidates`）もここで書く | 作ったデモを `scan` すると、フォルダの数と `present` が合う |
 

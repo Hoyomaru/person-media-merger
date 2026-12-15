@@ -1,0 +1,98 @@
+{
+ "about": "made by scripts/export_golden.py from the old pmm's code; do not edit by hand",
+ "rule": "pmm.fs.naming.name_key: NFC, then casefold",
+ "cases": [
+  {
+   "in": "",
+   "out": ""
+  },
+  {
+   "in": "IMG_0001.JPG",
+   "out": "img_0001.jpg"
+  },
+  {
+   "in": "img_0001.jpg",
+   "out": "img_0001.jpg"
+  },
+  {
+   "in": "Stra\u00dfe.png",
+   "out": "strasse.png"
+  },
+  {
+   "in": "STRASSE.png",
+   "out": "strasse.png"
+  },
+  {
+   "in": "\ufb01le.jpg",
+   "out": "file.jpg"
+  },
+  {
+   "in": "\uff21\uff22\uff23\uff11\uff12\uff13.jpg",
+   "out": "\uff41\uff42\uff43\uff11\uff12\uff13.jpg"
+  },
+  {
+   "in": "\u82b1\u5b50",
+   "out": "\u82b1\u5b50"
+  },
+  {
+   "in": "\u5973\u512a\\\u82b1\u5b50",
+   "out": "\u5973\u512a\\\u82b1\u5b50"
+  },
+  {
+   "in": "\u304b\u3099.jpg",
+   "out": "\u304c.jpg"
+  },
+  {
+   "in": "\u304c.jpg",
+   "out": "\u304c.jpg"
+  },
+  {
+   "in": "e\u0301clair.jpg",
+   "out": "\u00e9clair.jpg"
+  },
+  {
+   "in": "\u212b.jpg",
+   "out": "\u00e5.jpg"
+  },
+  {
+   "in": "\u01c5",
+   "out": "\u01c6"
+  },
+  {
+   "in": "\u03a3\u0391\u03a3",
+   "out": "\u03c3\u03b1\u03c3"
+  },
+  {
+   "in": "\u0130stanbul",
+   "out": "i\u0307stanbul"
+  },
+  {
+   "in": "\u13a0",
+   "out": "\u13a0"
+  },
+  {
+   "in": "\u1100\u1161.jpg",
+   "out": "\uac00.jpg"
+  },
+  {
+   "in": "\ud83d\ude00Smile.JPG",
+   "out": "\ud83d\ude00smile.jpg"
+  },
+  {
+   "in": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67.jpg",
+   "out": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67.jpg"
+  },
+  {
+   "in": "a b\u3000c.jpg",
+   "out": "a b\u3000c.jpg"
+  },
+  {
+   "in": "\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042aa.jpg",
+   "out": "\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042aa.jpg"
+  },
+  {
+   "in": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.JPG",
+   "out": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg"
+  }
+ ]
+}
