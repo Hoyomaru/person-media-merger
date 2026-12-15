@@ -23,12 +23,17 @@ publish = false
 # Add an entry here when a crate first uses it (cargo warns about unused ones), and use it from the crate
 # with `name.workspace = true`.
 pmm-core = { path = "crates/pmm-core" }
+pmm-media = { path = "crates/pmm-media" }
+pmm-shell = { path = "crates/pmm-shell" }
+pmm-ui = { path = "crates/pmm-ui" }
 
 # External crates, at the versions M0 passed with (M1 plan, section 3); Cargo.lock fixes the exact build.
 # Raise GPUI and the rest together, in a PR of its own.
 gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { version = "0.3.0", default-features = false }
 gpui_platform_windows = { version = "0.3.0", default-features = false }
+# The same major version as GPUI's, so pmm-media's frames are the ones GPUI's RenderImage takes.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

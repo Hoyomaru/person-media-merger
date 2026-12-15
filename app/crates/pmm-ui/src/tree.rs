@@ -8,6 +8,7 @@
 //! the new name.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy,
@@ -15,7 +16,7 @@ use gpui::{
     uniform_list,
 };
 
-use crate::text_input::{InputEvent, TextInput};
+use crate::text_input::{InputEvent, InputTrace, TextInput};
 
 pub const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 18.0;
@@ -69,7 +70,11 @@ pub struct Tree {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     editing: Option<Editing>,
+    editor_trace: Option<EditorTrace>,
 }
+
+/// Passed on to every name input the tree opens (see [`TextInput::set_trace`]).
+type EditorTrace = Rc<dyn Fn(&InputTrace<'_>)>;
 
 impl EventEmitter<TreeEvent> for Tree {}
 
@@ -94,6 +99,7 @@ impl Tree {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             editing: None,
+            editor_trace: None,
         };
         t.rebuild();
         t
@@ -138,6 +144,11 @@ impl Tree {
     pub fn set_name(&mut self, node: u32, name: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.nodes[node as usize].name = name.into();
         cx.notify();
+    }
+
+    /// Calls `f` after every change in the name inputs this tree opens from now on (for `t4-ime.ps1`).
+    pub fn set_editor_trace(&mut self, f: impl Fn(&InputTrace<'_>) + 'static) {
+        self.editor_trace = Some(Rc::new(f));
     }
 
     /// Opens every folder, keeping the selected node selected.
@@ -229,7 +240,14 @@ impl Tree {
     fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let node = self.selected_node();
         let name = self.nodes[node as usize].name.clone();
-        let input = cx.new(|cx| TextInput::for_name(&name, cx));
+        let trace = self.editor_trace.clone();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::for_name(&name, cx);
+            if let Some(trace) = trace {
+                input.set_trace(move |t| trace(t));
+            }
+            input
+        });
         let sub = cx.subscribe_in(
             &input,
             window,
@@ -402,6 +420,28 @@ mod ui_tests {
 
     fn editing(win: &TestAppWindow<Host>) -> bool {
         win.read(|h, cx| h.tree.read(cx).is_editing())
+    }
+
+    #[test]
+    fn the_editor_trace_reaches_every_name_input() {
+        let (_app, mut win) = open();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        win.update(|h, _, cx| {
+            h.tree.update(cx, |t, _| {
+                t.set_editor_trace(move |tr| {
+                    sink.borrow_mut().push(format!("{} {}", tr.event, tr.text))
+                });
+            });
+        });
+        win.simulate_keystrokes("down f2");
+        win.simulate_input("名前");
+        win.simulate_keystrokes("enter f2 escape");
+        assert_eq!(
+            *seen.borrow(),
+            // simulate_input types one character at a time.
+            ["insert 名", "insert 名前", "submit 名前", "cancel 名前"]
+        );
     }
 
     #[test]
