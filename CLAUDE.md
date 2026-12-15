@@ -8,7 +8,7 @@ NAS 上の人物別の写真・動画の重複を退避し、顔で人物をま�
 変えたら push の前にこれを通す。pre-push フック（`.githooks/pre-push`）も同じものを回し、通らなければ push しない。
 
 ```
-pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、gpu・twodrives 以外のテスト（8 並列、約 1 分）、worker/ の ruff と pytest
+pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、gpu・twodrives 以外のテスト（8 並列、約 1 分）、tests/golden の確かめ、worker/ の ruff と pytest
 pwsh -File scripts\ui_test.ps1    # 画面を変えたとき：Playwright でデモ画面を確かめる（約 35 秒。1 つずつは -n 0）
 ```
 

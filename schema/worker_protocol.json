@@ -21,7 +21,7 @@
     },
     "count": { "type": "integer", "minimum": 0 },
     "hello": {
-      "description": "Once, right after the DB is open",
+      "description": "Once, right after the DB is open (migrate: before it starts; run_id is null, the run row is in the DB it makes and its id comes in result)",
       "type": "object",
       "required": ["v", "t", "ts", "cmd", "run_id", "worker_version", "schema_version", "pid"],
       "properties": {
@@ -29,7 +29,7 @@
         "t": { "const": "hello" },
         "ts": { "$ref": "#/$defs/ts" },
         "cmd": { "type": "string", "minLength": 1 },
-        "run_id": { "type": "integer", "minimum": 1 },
+        "run_id": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
         "worker_version": { "type": "string", "minLength": 1 },
         "schema_version": { "type": "string", "minLength": 1 },
         "pid": { "type": "integer", "minimum": 1 },

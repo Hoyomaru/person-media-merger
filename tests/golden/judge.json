@@ -1,0 +1,1618 @@
+{
+ "about": "made by scripts/export_golden.py from the old pmm's code; do not edit by hand",
+ "rule": "pmm.lookup.view.judge",
+ "lookup": {
+  "high": 0.7,
+  "mid": 0.6,
+  "folder_share": 0.3
+ },
+ "cases": [
+  {
+   "title": "empty",
+   "files": [],
+   "rows": {},
+   "same": {},
+   "out": {
+    "cands": [],
+    "has_candidate": false
+   }
+  },
+  {
+   "title": "one face file, mid",
+   "files": [
+    1
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.65,
+     11,
+     21
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u4e2d",
+      "n_files": 1,
+      "n_same": 0,
+      "pre_face": 11,
+      "ref_face": 21
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "one face file, below mid",
+   "files": [
+    1
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.55,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [],
+    "has_candidate": false
+   }
+  },
+  {
+   "title": "exactly mid counts",
+   "files": [
+    1
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.6,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u4e2d",
+      "n_files": 1,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "faceless files do not count",
+   "files": [
+    1,
+    2,
+    3
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 1,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "2 of 10: below folder_share",
+   "files": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.9,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.9,
+     null,
+     null
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "4": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "5": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "6": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "7": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "8": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "9": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "10": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 2,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": false
+   }
+  },
+  {
+   "title": "3 of 10: at folder_share",
+   "files": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.9,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.9,
+     null,
+     null
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.9,
+     null,
+     null
+    ],
+    "4": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "5": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "6": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "7": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "8": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "9": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "10": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 3,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "2 of 7: need 2.1",
+   "files": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.1,
+     null,
+     null
+    ],
+    "4": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.1,
+     null,
+     null
+    ],
+    "5": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.1,
+     null,
+     null
+    ],
+    "6": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.1,
+     null,
+     null
+    ],
+    "7": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.1,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 2,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": false
+   }
+  },
+  {
+   "title": "3 of 7",
+   "files": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "4": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.1,
+     null,
+     null
+    ],
+    "5": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.1,
+     null,
+     null
+    ],
+    "6": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.1,
+     null,
+     null
+    ],
+    "7": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.1,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 3,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "median at high",
+   "files": [
+    1,
+    2
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.65,
+     1,
+     2
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.75,
+     3,
+     4
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 2,
+      "n_same": 0,
+      "pre_face": 3,
+      "ref_face": 4
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "median below high",
+   "files": [
+    1,
+    2,
+    3
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.62,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.69,
+     null,
+     null
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.95,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u4e2d",
+      "n_files": 3,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "the best pair is kept",
+   "files": [
+    1,
+    2,
+    3
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.7,
+     10,
+     20
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.9,
+     11,
+     21
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     12,
+     22
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 3,
+      "n_same": 0,
+      "pre_face": 11,
+      "ref_face": 21
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "tie on files: higher median first",
+   "files": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.61,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.62,
+     null,
+     null
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "4": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.9,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u685c"
+      ],
+      "name": "\u685c",
+      "level": "\u9ad8",
+      "n_files": 2,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     },
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u4e2d",
+      "n_files": 2,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "tie on everything: person key order",
+   "files": [
+    1,
+    2
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u685c"
+      ],
+      "name": "\u685c",
+      "level": "\u9ad8",
+      "n_files": 1,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     },
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 1,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": false
+   }
+  },
+  {
+   "title": "tie on everything: key order of roots too",
+   "files": [
+    1,
+    2
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "x"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "Pre",
+      "x"
+     ],
+     0.8,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "Pre",
+       "x"
+      ],
+      "name": "x",
+      "level": "\u9ad8",
+      "n_files": 1,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     },
+     {
+      "person": [
+       "\u4eba\u7269",
+       "x"
+      ],
+      "name": "x",
+      "level": "\u9ad8",
+      "n_files": 1,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": false
+   }
+  },
+  {
+   "title": "top 3 only",
+   "files": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "4": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.7,
+     null,
+     null
+    ],
+    "5": [
+     [
+      "\u4eba\u7269",
+      "\u30e2\u30c7\u30eb\\B"
+     ],
+     0.9,
+     null,
+     null
+    ],
+    "6": [
+     [
+      "\u4eba\u7269",
+      "A"
+     ],
+     0.99,
+     null,
+     null
+    ],
+    "7": [
+     [
+      "\u4eba\u7269",
+      "A"
+     ],
+     0.98,
+     null,
+     null
+    ]
+   },
+   "same": {},
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "A"
+      ],
+      "name": "A",
+      "level": "\u9ad8",
+      "n_files": 2,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     },
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 2,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     },
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u685c"
+      ],
+      "name": "\u685c",
+      "level": "\u9ad8",
+      "n_files": 2,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": false
+   }
+  },
+  {
+   "title": "same file only",
+   "files": [
+    1
+   ],
+   "rows": {},
+   "same": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ]
+    ]
+   },
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "",
+      "n_files": 1,
+      "n_same": 1,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "same file makes the top a candidate",
+   "files": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "rows": {
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "4": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "5": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "6": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "7": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "8": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "9": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "10": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.5,
+     null,
+     null
+    ]
+   },
+   "same": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ]
+    ]
+   },
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "",
+      "n_files": 1,
+      "n_same": 1,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "same file of the second does not",
+   "files": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "4": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "6": [
+     [
+      "\u4eba\u7269",
+      "\u30e2\u30c7\u30eb\\B"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "7": [
+     [
+      "\u4eba\u7269",
+      "\u30e2\u30c7\u30eb\\B"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "8": [
+     [
+      "\u4eba\u7269",
+      "\u30e2\u30c7\u30eb\\B"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "9": [
+     [
+      "\u4eba\u7269",
+      "\u30e2\u30c7\u30eb\\B"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "10": [
+     [
+      "\u4eba\u7269",
+      "\u30e2\u30c7\u30eb\\B"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "11": [
+     [
+      "\u4eba\u7269",
+      "\u30e2\u30c7\u30eb\\B"
+     ],
+     0.5,
+     null,
+     null
+    ],
+    "12": [
+     [
+      "\u4eba\u7269",
+      "\u30e2\u30c7\u30eb\\B"
+     ],
+     0.5,
+     null,
+     null
+    ]
+   },
+   "same": {
+    "5": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ]
+    ]
+   },
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 3,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     },
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u685c"
+      ],
+      "name": "\u685c",
+      "level": "\u9ad8",
+      "n_files": 2,
+      "n_same": 1,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": false
+   }
+  },
+  {
+   "title": "a same file breaks a tie of files",
+   "files": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.9,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.9,
+     null,
+     null
+    ],
+    "3": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ],
+     0.6,
+     null,
+     null
+    ]
+   },
+   "same": {
+    "4": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ]
+    ]
+   },
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u685c"
+      ],
+      "name": "\u685c",
+      "level": "\u4e2d",
+      "n_files": 2,
+      "n_same": 1,
+      "pre_face": null,
+      "ref_face": null
+     },
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 2,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "same beats face on a tie of files",
+   "files": [
+    1
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ]
+   },
+   "same": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ]
+    ]
+   },
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u685c"
+      ],
+      "name": "\u685c",
+      "level": "",
+      "n_files": 1,
+      "n_same": 1,
+      "pre_face": null,
+      "ref_face": null
+     },
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 1,
+      "n_same": 0,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "same and face of one person count once",
+   "files": [
+    1,
+    2
+   ],
+   "rows": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.8,
+     null,
+     null
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     0.7,
+     null,
+     null
+    ]
+   },
+   "same": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ]
+    ]
+   },
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "\u9ad8",
+      "n_files": 2,
+      "n_same": 1,
+      "pre_face": null,
+      "ref_face": null
+     },
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u685c"
+      ],
+      "name": "\u685c",
+      "level": "",
+      "n_files": 1,
+      "n_same": 1,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  },
+  {
+   "title": "a file with two same persons",
+   "files": [
+    1,
+    2,
+    3
+   ],
+   "rows": {},
+   "same": {
+    "1": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u82b1\u5b50"
+     ],
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ]
+    ],
+    "2": [
+     [
+      "\u4eba\u7269",
+      "\u5973\u512a\\\u685c"
+     ]
+    ]
+   },
+   "out": {
+    "cands": [
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u685c"
+      ],
+      "name": "\u685c",
+      "level": "",
+      "n_files": 2,
+      "n_same": 2,
+      "pre_face": null,
+      "ref_face": null
+     },
+     {
+      "person": [
+       "\u4eba\u7269",
+       "\u5973\u512a\\\u82b1\u5b50"
+      ],
+      "name": "\u82b1\u5b50",
+      "level": "",
+      "n_files": 1,
+      "n_same": 1,
+      "pre_face": null,
+      "ref_face": null
+     }
+    ],
+    "has_candidate": true
+   }
+  }
+ ]
+}

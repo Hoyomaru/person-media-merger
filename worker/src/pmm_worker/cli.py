@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
-from pmm_worker import config, db, locks, scan
+from pmm_worker import config, db, locks, migrate, scan
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 from pmm_worker.protocol import Emitter, take_stdout
@@ -39,6 +39,9 @@ class Context:
 class Command:
     run: Callable[[Context], dict[str, Any]]
     lock: str | None  # a key of locks.LOCK_FILES, or None
+    # False: the command makes its own DB (migrate). No DB is opened, `hello` has run_id null and the command
+    # records its own worker_runs row; Context.conn is None and Context.run_id 0
+    opens_db: bool = True
 
 
 class _Parser(argparse.ArgumentParser):
@@ -73,16 +76,32 @@ def _scan(ctx: Context) -> dict[str, Any]:
     return scan.scan_roots(ctx.conn, settings, ctx.emit, ctx.cancel, roots).summary()
 
 
+def _migrate(ctx: Context) -> dict[str, Any]:
+    a = ctx.args
+    return migrate.migrate(
+        a.from_db,
+        a.from_data,
+        ctx.data_dir,
+        config.load(ctx.config),
+        ctx.emit,
+        ctx.cancel,
+        _args_json(a),
+        dry_run=a.dry_run,
+    )
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
     "scan": Command(_scan, lock="fs"),
+    "migrate": Command(_migrate, lock="fs", opens_db=False),
 }
 
 
 def _parser() -> argparse.ArgumentParser:
-    common = _Parser(add_help=False)
+    config_arg = _Parser(add_help=False)
+    config_arg.add_argument("--config", type=Path, help="既定は <data-dir>/pmm.toml")
+    common = _Parser(add_help=False, parents=[config_arg])
     common.add_argument("--data-dir", type=Path, required=True)
-    common.add_argument("--config", type=Path, help="既定は <data-dir>/pmm.toml")
     p = _Parser(prog="pmm-worker", description="pmm のワーカー（stdout は JSON Lines だけ）")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
     ping = sub.add_parser("ping", parents=[common], help="ワーカーが動くかを確かめる（ファイルには触らない）")
@@ -93,6 +112,16 @@ def _parser() -> argparse.ArgumentParser:
     ping.add_argument("--noise", action="store_true", help=argparse.SUPPRESS)
     sc = sub.add_parser("scan", parents=[common], help="最上位フォルダを歩いて files と folders を合わせる（読むだけ）")
     sc.add_argument("--roots", help="走査する最上位フォルダの名前（カンマ区切り。既定はすべて）")
+    mg = sub.add_parser(
+        "migrate",
+        parents=[config_arg],
+        help="旧 pmm（版 25）の DB と data_dir から新しい data_dir を作る（旧には書かない）",
+    )
+    mg.add_argument("--from", dest="from_db", type=Path, required=True, help="旧 pmm.sqlite")
+    mg.add_argument("--from-data", type=Path, required=True, help="旧 data_dir")
+    # the new data_dir is this command's --data-dir: an existing folder without pmm.sqlite (the config may be in it)
+    mg.add_argument("--to-data", dest="data_dir", type=Path, required=True, help="新しい data_dir（あるフォルダ）")
+    mg.add_argument("--dry-run", action="store_true", help="検査と件数だけ（何も作らない）")
     return p
 
 
@@ -143,6 +172,15 @@ def _run(argv: list[str] | None, emit: Emitter) -> tuple[ExitCode, str]:
             lock = command.lock or getattr(args, "lock", None)
             if lock is not None:
                 stack.enter_context(locks.hold(data_dir, lock))
+            if not command.opens_db:
+                emit.hello(
+                    cmd=args.cmd, run_id=None, worker_version=_worker_version(), schema_version=db.SCHEMA_VERSION
+                )
+                cancel = CancelWatch()
+                cancel.start()
+                summary = command.run(Context(args, data_dir, config, None, 0, emit, cancel))
+                emit.result(summary)
+                return ExitCode.OK, "done"
             conn = db.open_db(data_dir)
             stack.callback(conn.close)
             run_id = db.start_run(conn, args.cmd, _args_json(args))

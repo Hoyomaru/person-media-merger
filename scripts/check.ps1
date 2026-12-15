@@ -49,6 +49,10 @@ foreach ($v in "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS") { S
 & $py -m pytest -m "not gpu and not twodrives" -q -p no:cacheprovider -n 8 --dist worksteal --durations=10  # the slowest ten, to watch
 if ($LASTEXITCODE -ne 0) { Write-Host "テストが通りません（上を見てください）" -ForegroundColor Red; exit 1 }
 
+Write-Host "== golden（tests/golden が旧 pmm の答えと同じか）" -ForegroundColor Cyan
+& $py scripts\export_golden.py --check
+if ($LASTEXITCODE -ne 0) { Write-Host "tests/golden が旧 pmm の答えと違います（上を見てください）" -ForegroundColor Red; exit 1 }
+
 Write-Host "== pytest（worker/）" -ForegroundColor Cyan
 & $wpy -m pytest worker\tests -q -p no:cacheprovider
 if ($LASTEXITCODE -ne 0) { Write-Host "ワーカーのテストが通りません（上を見てください）" -ForegroundColor Red; exit 1 }
