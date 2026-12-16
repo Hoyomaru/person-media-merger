@@ -7,6 +7,7 @@ writes `bye` last, and the exit code says how it ended (errors.ExitCode).
 
 import argparse
 import importlib.metadata
+import json
 import os
 import sys
 import time
@@ -99,15 +100,71 @@ def _probe(ctx: Context) -> dict[str, Any]:
     return probe.probe(models.path(ctx.data_dir), models.use_fp16, ctx.emit, ctx.cancel)
 
 
+def _file_ids(text: str | None) -> list[int] | None:
+    if text is None:
+        return None
+    try:
+        ids = json.loads(text)
+    except ValueError:
+        ids = None
+    if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) and i > 0 for i in ids):
+        raise WorkerError(ExitCode.BAD_ARGS, "config", "--file-ids は正の整数の JSON 配列にしてください", repr(text))
+    return ids
+
+
+def _analyze(ctx: Context) -> dict[str, Any]:
+    settings = config.load(ctx.config)
+    file_ids = _file_ids(ctx.args.file_ids)
+    models_dir = settings.models.path(ctx.data_dir)
+    probe.check_model_files(models_dir, settings.models.use_fp16)
+    # heavy (onnxruntime, PyAV, OpenCV): only for this command
+    from pmm_worker.analysis import models, pipeline
+
+    try:
+        loaded = pipeline.Models(
+            face=models.load_face_model(models_dir), dino=models.load_dino(models_dir, settings.models.use_fp16)
+        )
+    except Exception as e:
+        raise WorkerError(
+            ExitCode.GPU_ABORTED,
+            "gpu",
+            "モデルを GPU に読み込めませんでした。worker probe で確かめてください",
+            f"{type(e).__name__}: {e}",
+        ) from e
+    try:
+        report = pipeline.analyze(
+            ctx.conn, settings, ctx.data_dir, loaded, ctx.emit, ctx.cancel, limit=ctx.args.limit, file_ids=file_ids
+        )
+    except pipeline.AnalysisAborted as e:
+        raise WorkerError(
+            ExitCode.GPU_ABORTED,
+            "gpu",
+            "GPU で解析できなくなったので止めました（解析の済んだファイルは残っています）",
+            str(e),
+        ) from e
+    return report.summary()
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
     # writes nothing, so no DB (it can run before migrate); the GPU lock keeps it off a running analysis
     "probe": Command(_probe, lock="gpu", opens_db=False),
     "scan": Command(_scan, lock="fs"),
+    "analyze": Command(_analyze, lock="gpu"),
     "migrate": Command(_migrate, lock="fs", opens_db=False),
     # no lock: a lock file would be written into the folder that has to stay empty until demo checks it
     "demo": Command(_demo, lock=None, opens_db=False),
 }
+
+
+def _positive(text: str) -> int:
+    try:
+        n = int(text)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"not a positive integer: {text!r}")
+    return n
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -126,6 +183,9 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("probe", parents=[common], help="解析できるかを確かめる（CUDA・モデルファイル・PyAV。何も書かない）")
     sc = sub.add_parser("scan", parents=[common], help="最上位フォルダを歩いて files と folders を合わせる（読むだけ）")
     sc.add_argument("--roots", help="走査する最上位フォルダの名前（カンマ区切り。既定はすべて）")
+    an = sub.add_parser("analyze", parents=[common], help="未解析の画像と動画を解析する（顔・場面のベクトル・サムネ）")
+    an.add_argument("--file-ids", help="解析するファイルの id（JSON の配列。既定は未解析のすべて）")
+    an.add_argument("--limit", type=_positive, help="解析するファイルの数の上限")
     mg = sub.add_parser(
         "migrate",
         parents=[config_arg],

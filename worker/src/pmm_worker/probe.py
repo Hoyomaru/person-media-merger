@@ -104,11 +104,8 @@ def _pyav(emit: Emitter) -> dict[str, Any]:
     return {"version": av.__version__, "decoders": decoders}
 
 
-def probe(
-    models_dir: Path, use_fp16: bool, emit: Emitter, cancel: CancelWatch, machine: Machine = REAL
-) -> dict[str, Any]:
-    """Returns the `result` summary; a missing model is exit code 4, no CUDA exit code 2."""
-    emit.phase("check", "モデルファイルと CUDA の確認", None)
+def check_model_files(models_dir: Path, use_fp16: bool) -> None:
+    """Exit code 4 when a model file is missing (before anything heavy is imported; analyze checks this too)."""
     files = model_files(models_dir, use_fp16)
     missing = [p for paths in files.values() for p in paths if not p.is_file()]
     if missing:
@@ -118,6 +115,14 @@ def probe(
             f"モデルファイルがありません（{models_dir}）。設定の analysis.models_dir か data_dir の models を確かめてください",
             "missing: " + ", ".join(str(p) for p in missing),
         )
+
+
+def probe(
+    models_dir: Path, use_fp16: bool, emit: Emitter, cancel: CancelWatch, machine: Machine = REAL
+) -> dict[str, Any]:
+    """Returns the `result` summary; a missing model is exit code 4, no CUDA exit code 2."""
+    emit.phase("check", "モデルファイルと CUDA の確認", None)
+    check_model_files(models_dir, use_fp16)
     pyav = _pyav(emit)
     cancel.check()
     providers = machine.providers()
