@@ -2,4 +2,5 @@
 //! regrouping persons (design doc 6.1). The highest crate that does not know GPUI.
 
 pub mod lookup;
+pub mod persons;
 pub mod sorting;
