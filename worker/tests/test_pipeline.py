@@ -20,6 +20,7 @@ from pmm_worker.analysis import pipeline
 from pmm_worker.analysis.models import RawFace
 from pmm_worker.analysis.pipeline import Models, is_transient
 from pmm_worker.analysis.store import FeatureStore
+from pmm_worker.analysis.thumbs import thumb_path
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.errors import Cancelled
 
@@ -264,6 +265,83 @@ def test_changed_file_is_reanalyzed_without_leftover_rows(env):
     r = frow(conn, "a.jpg")
     assert r["fp"] != old_fp and r["analysis_state"] == "done"
     assert count(conn, "frames", fid) == 1 and count(conn, "faces", fid) == 1
+
+
+class RewritingFace(FakeFace):
+    """Rewrites `path` (new content, new mtime) when it is handed that file's frame (told apart by its 800 px width):
+    after the IO stage has read the file, before the writer writes it. `then` runs right after, e.g. a scan on its
+    own connection."""
+
+    def __init__(self, path: Path, then=None):
+        self.path, self.then, self.done = path, then, False
+
+    def detect(self, rgb):
+        if not self.done and rgb.shape[1] == 800:
+            self.done = True
+            make_image(self.path, (640, 480), seed=42)
+            os.utime(self.path, ns=(10**18, 10**18))
+            if self.then:
+                self.then()
+        return super().detect(rgb)
+
+
+def test_file_rewritten_after_reading_is_left_pending(env):
+    root, _, conn = env
+    make_image(root / "a.jpg", (800, 600), seed=1)
+    make_image(root / "b.jpg", (640, 480), seed=2)
+    env.scan()
+    rep = env.analyze(Models(face=RewritingFace(root / "a.jpg"), dino=FakeDino()))
+    assert (rep.done, rep.errors, rep.retried) == (1, 0, 1)
+    a = frow(conn, "a.jpg")
+    assert a["analysis_state"] == "pending" and a["fp"] is None and a["analysis_error"] is None
+    assert count(conn, "frames", a["id"]) == 0 and count(conn, "faces", a["id"]) == 0
+    assert not thumb_path(env.data_dir, a["id"]).exists()
+    assert frow(conn, "b.jpg")["analysis_state"] == "done"
+    assert committed_rows(conn, "dino") == 1
+    (item,) = env.out.items()
+    assert item["level"] == "warn" and item["retry"] and item["file_id"] == a["id"] and "changed" in item["message"]
+    env.scan()
+    assert env.analyze().done == 1
+    assert frow(conn, "a.jpg")["analysis_state"] == "done"
+
+
+def test_scan_during_analysis_wins_over_the_old_result(env):
+    root, _, conn = env
+    make_image(root / "a.jpg", (800, 600), seed=1)
+    env.scan()
+
+    def scan_elsewhere():
+        other = db.open_db(env.data_dir)
+        try:
+            other.row_factory = sqlite3.Row
+            scan.scan_roots(other, env.settings, env.out.emit, CancelWatch())
+        finally:
+            other.close()
+
+    rep = env.analyze(Models(face=RewritingFace(root / "a.jpg", scan_elsewhere), dino=FakeDino()))
+    assert (rep.done, rep.retried) == (0, 1)
+    a = frow(conn, "a.jpg")
+    assert a["analysis_state"] == "pending" and a["mtime_ns"] == 10**18 and a["size"] == (root / "a.jpg").stat().st_size
+    assert count(conn, "frames", a["id"]) == 0
+    # the scan recorded the new content, so the next run analyzes it without another scan
+    assert env.analyze().done == 1
+
+
+def test_file_rewritten_before_a_content_error_is_not_marked_error(env, monkeypatch):
+    root, _, conn = env
+    (root / "bad.jpg").write_bytes(b"not a jpeg")
+    env.scan()
+
+    def rewrite_then_fail(job):
+        make_image(Path(job.path), (320, 240), seed=3)
+        os.utime(job.path, ns=(10**18, 10**18))
+        return pipeline.DecodeOut("error", "image decode failed: made up")
+
+    monkeypatch.setattr(pipeline, "_decode_fn", rewrite_then_fail)
+    rep = env.analyze()
+    assert (rep.errors, rep.retried) == (0, 1)
+    r = frow(conn, "bad.jpg")
+    assert r["analysis_state"] == "pending" and r["analysis_error"] is None
 
 
 def test_crash_mid_file_leaves_no_partial_rows(env, monkeypatch):
