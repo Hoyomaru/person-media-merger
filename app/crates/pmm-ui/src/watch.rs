@@ -363,6 +363,8 @@ impl Render for WatchWindow {
                 t.push('）');
                 if v.cands.is_empty() {
                     t.push_str(" 候補なし");
+                } else if let Some(stale) = s.stale_candidates() {
+                    t.push_str(&format!(" {stale}"));
                 }
                 t
             }

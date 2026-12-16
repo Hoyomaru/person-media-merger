@@ -367,6 +367,7 @@ impl Render for ProcessScreen {
         });
         let no_worker = s.worker.is_none();
         let error = s.error.clone();
+        let stale = s.stale_candidates();
         let ready = self.migrate_ready(cx);
         let section = |title: &'static str| {
             div()
@@ -402,6 +403,9 @@ impl Render for ProcessScreen {
                     .child(div().text_xs().text_color(theme::dim()).child(
                         "走査は最上位フォルダを歩いて DB をフォルダに合わせます（読むだけ）。解析・推定・候補作りは GPU の枠で 1 つずつ、走査はファイルの枠で、並んで動きます",
                     ))
+                    .when_some(stale, |d, t| {
+                        d.child(div().text_sm().text_color(theme::warn()).child(t))
+                    })
                     .child(
                         div().flex().flex_row().flex_wrap().gap_2().children(
                             runnable.into_iter().zip(RUNNABLE).map(|((kind, free), (_, label))| {

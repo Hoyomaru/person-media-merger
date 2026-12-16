@@ -229,6 +229,8 @@ pub struct Session {
     pub moves_confirmed: bool,
     pub index: Arc<SortIndex>,
     pub data_version: i64,
+    /// changes since the last finished `match-people` (`None`: no candidates yet)
+    pub candidates_behind: Option<i64>,
     /// raised whenever the database may have changed: the screens read again when it moves
     pub generation: u64,
     pub note: Option<Note>,
@@ -251,6 +253,7 @@ impl Session {
     pub fn new(parts: Parts, cx: &mut Context<Self>) -> Self {
         let index = SortIndex::load(&parts.ro, &parts.settings);
         let data_version = pmm_db::data_version(&parts.ro).unwrap_or(0);
+        let candidates_behind = pmm_db::reads::candidates_behind(&parts.ro).ok().flatten();
         let (index, error) = match index {
             Ok(i) => (i, None),
             Err(e) => (SortIndex::default(), Some(format!("DB を読めません: {e}"))),
@@ -289,6 +292,7 @@ impl Session {
             moves_confirmed: false,
             index: Arc::new(index),
             data_version,
+            candidates_behind,
             generation: 0,
             note: None,
             busy: false,
@@ -551,6 +555,13 @@ impl Session {
         });
     }
 
+    /// 「候補が古い（N 件動かしたあと）」 when something changed since the candidates were made (design doc 5.3).
+    pub fn stale_candidates(&self) -> Option<String> {
+        self.candidates_behind
+            .filter(|&n| n > 0)
+            .map(|n| format!("候補が古い（{n} 件動かしたあと）"))
+    }
+
     fn check_data_version(&mut self, cx: &mut Context<Self>) {
         let v = pmm_db::data_version(&self.ro.lock().unwrap()).unwrap_or(self.data_version);
         if v != self.data_version {
@@ -565,15 +576,17 @@ impl Session {
         let read = cx.background_executor().spawn(async move {
             let conn = ro.lock().unwrap();
             let v = pmm_db::data_version(&conn)?;
-            Ok::<_, rusqlite::Error>((SortIndex::load(&conn, &settings)?, v))
+            let behind = pmm_db::reads::candidates_behind(&conn)?;
+            Ok::<_, rusqlite::Error>((SortIndex::load(&conn, &settings)?, v, behind))
         });
         cx.spawn(async move |this, cx| {
             let got = read.await;
             let _ = this.update(cx, |s, cx| {
                 match got {
-                    Ok((index, v)) => {
+                    Ok((index, v, behind)) => {
                         s.index = Arc::new(index);
                         s.data_version = v;
+                        s.candidates_behind = behind;
                     }
                     Err(e) => s.error = Some(format!("DB を読めません: {e}")),
                 }
