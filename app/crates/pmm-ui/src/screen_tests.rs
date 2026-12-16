@@ -5,9 +5,9 @@ use gpui::{AppContext, Entity, Focusable, TestApp, TestAppWindow};
 use pmm_shell::Reading;
 
 use crate::main_window::{MainWindow, Screen};
-use crate::process::ProcessScreen;
+use crate::process::{ProcessScreen, chain_line};
 use crate::record::RecordScreen;
-use crate::session::{Session, WorkerCommand};
+use crate::session::{ChainState, JobKind, Session, WorkerCommand};
 use crate::test_support::{self, Temp};
 use crate::text_input::bind_keys;
 use crate::watch::WatchWindow;
@@ -294,6 +294,117 @@ fn the_record_lists_operations_and_undoes_the_chosen_one() {
         assert_eq!(b.n_done + b.n_undo_failed, 0, "{b:?}");
         assert_eq!(r.can_undo(cx).unwrap_err(), "戻すものがありません");
     });
+}
+
+/// Runs the app (its timers too) until `f` holds, at most 30 s: the workers are real processes.
+fn until(app: &mut TestApp, what: &str, mut f: impl FnMut(&mut TestApp) -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        app.advance_clock(std::time::Duration::from_millis(100));
+        app.run_until_parked();
+        if f(app) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A session on the fake worker, with a person folder that has no person yet, and the 「処理」 screen.
+fn process_on_fake(
+    app: &mut TestApp,
+    name: &str,
+) -> (Temp, Entity<Session>, TestAppWindow<ProcessScreen>) {
+    let (t, mut parts) = test_support::make(name);
+    parts.worker = Some(test_support::fake_worker(&t));
+    parts
+        .db
+        .execute_batch(
+            "INSERT INTO folders (root, rel_dir, role, present) VALUES ('人物別', '鈴木', 'person', 1);",
+        )
+        .unwrap();
+    app.update(bind_keys);
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| {
+        let p = ProcessScreen::new(s2, cx);
+        window.focus(&p.focus_handle(cx), cx);
+        p
+    });
+    win.draw();
+    (t, s, win)
+}
+
+#[test]
+fn all_at_once_runs_every_step_in_turn() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = process_on_fake(&mut app, "all-done");
+    win.simulate_keystrokes("a");
+    until(&mut app, "the chain ends", |app| {
+        app.read(|cx| !s.read(cx).chain.as_ref().unwrap().running())
+    });
+    assert_eq!(
+        test_support::fake_ran(&t),
+        ["scan", "analyze", "folder-stats", "match-people"]
+    );
+    let chain = app.read(|cx| s.read(cx).chain.clone().unwrap());
+    assert_eq!(chain.state, ChainState::Done);
+    assert_eq!(chain.persons_made, Some(1), "鈴木 got a person");
+    let (line, bad) = chain_line(&chain);
+    assert!(!bad && line.ends_with("終わりました"), "{line}");
+    // every job is over and listed, newest first
+    let kinds: Vec<JobKind> = app.read(|cx| s.read(cx).jobs.iter().map(|j| j.kind).collect());
+    assert_eq!(
+        kinds,
+        [
+            JobKind::MatchPeople,
+            JobKind::FolderStats,
+            JobKind::Analyze,
+            JobKind::Scan
+        ]
+    );
+}
+
+#[test]
+fn all_at_once_stops_where_a_step_failed() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = process_on_fake(&mut app, "all-failed");
+    std::fs::write(t.0.join("fail-analyze"), "").unwrap();
+    win.simulate_keystrokes("a");
+    until(&mut app, "the chain stops", |app| {
+        app.read(|cx| !s.read(cx).chain.as_ref().unwrap().running())
+    });
+    // let a wrongly started next step show up
+    app.advance_clock(std::time::Duration::from_secs(1));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    app.run_until_parked();
+    assert_eq!(test_support::fake_ran(&t), ["scan", "analyze"]);
+    let chain = app.read(|cx| s.read(cx).chain.clone().unwrap());
+    assert_eq!(chain.at, 1);
+    assert_eq!(chain.persons_made, None, "the sync did not run");
+    let (line, bad) = chain_line(&chain);
+    assert!(bad, "{line}");
+    assert!(
+        line.contains("解析で止まりました（失敗しました）") && line.contains("解析（止まった）"),
+        "{line}"
+    );
+}
+
+#[test]
+fn the_process_screen_runs_one_job_and_shows_it() {
+    let mut app = TestApp::new();
+    let (t, s, _win) = process_on_fake(&mut app, "one-job");
+    app.update(|cx| s.update(cx, |s, cx| s.start(JobKind::FolderStats, cx)));
+    until(&mut app, "the job ends", |app| {
+        app.read(|cx| s.read(cx).jobs.iter().all(|j| j.over()))
+    });
+    assert_eq!(test_support::fake_ran(&t), ["folder-stats"]);
+    let lines = app.read(|cx| crate::process::job_lines(s.read(cx).shown_job().unwrap()));
+    assert_eq!(lines[0], "推定");
+    assert!(lines.contains(&"終わりました".to_owned()), "{lines:?}");
 }
 
 #[test]

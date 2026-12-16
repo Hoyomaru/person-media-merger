@@ -21,7 +21,7 @@ use rusqlite::Connection;
 use pmm_core::config::Settings;
 use pmm_domain::sorting::SortIndex;
 use pmm_fs::{Report, Unsure, plan_moves};
-use pmm_worker_client::{Hold, JobId, Queue, Slot, Spec, State, Status};
+use pmm_worker_client::{Hold, JobId, Outcome, Queue, Slot, Spec, State, Status};
 
 /// How often `meta.data_version` is looked at.
 pub const DATA_POLL: Duration = Duration::from_secs(2);
@@ -101,6 +101,9 @@ pub struct Note {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
     Scan,
+    Analyze,
+    FolderStats,
+    MatchPeople,
     MigrateCheck,
     Migrate,
 }
@@ -109,6 +112,9 @@ impl JobKind {
     pub fn label(self) -> &'static str {
         match self {
             JobKind::Scan => "走査",
+            JobKind::Analyze => "解析",
+            JobKind::FolderStats => "推定",
+            JobKind::MatchPeople => "候補作り",
             JobKind::MigrateCheck => "移行の検査（--dry-run）",
             JobKind::Migrate => "移行",
         }
@@ -119,7 +125,72 @@ impl JobKind {
     pub fn slot(self) -> Slot {
         match self {
             JobKind::Scan | JobKind::MigrateCheck | JobKind::Migrate => Slot::File,
+            JobKind::Analyze | JobKind::FolderStats | JobKind::MatchPeople => Slot::Gpu,
         }
+    }
+
+    /// The pmm-worker command of a job that runs on this data_dir; `None` for the migration (its arguments
+    /// come from the 「処理」 screen).
+    pub fn command(self) -> Option<&'static str> {
+        match self {
+            JobKind::Scan => Some("scan"),
+            JobKind::Analyze => Some("analyze"),
+            JobKind::FolderStats => Some("folder-stats"),
+            JobKind::MatchPeople => Some("match-people"),
+            JobKind::MigrateCheck | JobKind::Migrate => None,
+        }
+    }
+}
+
+/// One step of 「全部まとめて」.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Job(JobKind),
+    /// persons for the person folders (pmm-domain::persons, in this process)
+    SyncPersons,
+}
+
+impl Step {
+    pub fn label(self) -> &'static str {
+        match self {
+            Step::Job(k) => k.label(),
+            Step::SyncPersons => "人物の同期",
+        }
+    }
+}
+
+/// 「全部まとめて」 (design doc 5.4, M2 plan 2.9): each step starts when the one before it is done.
+pub const ALL_STEPS: [Step; 5] = [
+    Step::Job(JobKind::Scan),
+    Step::Job(JobKind::Analyze),
+    Step::Job(JobKind::FolderStats),
+    Step::SyncPersons,
+    Step::Job(JobKind::MatchPeople),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChainState {
+    Running,
+    Done,
+    /// a step did not end well; the rest were not run (the text says where and why)
+    Stopped(String),
+}
+
+/// A run of 「全部まとめて」.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain {
+    /// the step running, or where it stopped (`ALL_STEPS.len()` once done)
+    pub at: usize,
+    /// the queue's job of the step, when it is a job
+    pub job: Option<JobId>,
+    pub state: ChainState,
+    /// persons made by the sync step
+    pub persons_made: Option<usize>,
+}
+
+impl Chain {
+    pub fn running(&self) -> bool {
+        self.state == ChainState::Running
     }
 }
 
@@ -168,6 +239,8 @@ pub struct Session {
     kinds: HashMap<JobId, JobKind>,
     /// the queue's jobs as last taken in: running, waiting (in order), then ended (newest first)
     pub jobs: Vec<Job>,
+    /// the last 「全部まとめて」
+    pub chain: Option<Chain>,
     pub worker: Option<WorkerCommand>,
     pub error: Option<String>,
     _poll: Task<()>,
@@ -223,6 +296,7 @@ impl Session {
             queue: Queue::default(),
             kinds: HashMap::new(),
             jobs: Vec::new(),
+            chain: None,
             worker: parts.worker,
             error,
             _poll: poll,
@@ -294,7 +368,156 @@ impl Session {
         if ended {
             self.reload(cx);
         }
+        self.chain_on(cx);
         cx.notify();
+    }
+
+    /// Starts 「全部まとめて」, unless it already runs.
+    pub fn start_all(&mut self, cx: &mut Context<Self>) {
+        if self.chain.as_ref().is_some_and(Chain::running) {
+            return;
+        }
+        if self.worker.is_none() {
+            self.no_worker(cx);
+            return;
+        }
+        self.chain = Some(Chain {
+            at: 0,
+            job: None,
+            state: ChainState::Running,
+            persons_made: None,
+        });
+        self.run_step(cx);
+    }
+
+    /// Moves 「全部まとめて」 on when its job ended: to the next step when it is done, else stops there.
+    fn chain_on(&mut self, cx: &mut Context<Self>) {
+        let Some(chain) = &mut self.chain else {
+            return;
+        };
+        let Some(id) = chain.job.filter(|_| chain.running()) else {
+            return;
+        };
+        let Some(job) = self.jobs.iter().find(|j| j.id == id) else {
+            return;
+        };
+        let why = match &job.status {
+            Status::Waiting | Status::Running => return,
+            Status::Ended(e) if e.outcome == Outcome::Done => None,
+            Status::Ended(e) => Some(e.outcome.label().to_owned()),
+            Status::Withdrawn => Some("取り消しました".to_owned()),
+            Status::NotStarted(e) => Some(format!("起動できません: {e}")),
+        };
+        chain.job = None;
+        match why {
+            None => {
+                chain.at += 1;
+                self.run_step(cx);
+            }
+            Some(why) => self.stop_chain(why),
+        }
+    }
+
+    fn stop_chain(&mut self, why: String) {
+        if let Some(c) = self.chain.as_mut().filter(|c| c.running()) {
+            let label = ALL_STEPS.get(c.at).map_or("", |s| s.label());
+            c.state = ChainState::Stopped(format!("{label}で止まりました（{why}）"));
+        }
+    }
+
+    /// Starts the chain's current step, or marks the chain done after the last.
+    fn run_step(&mut self, cx: &mut Context<Self>) {
+        let Some(chain) = self.chain.as_mut().filter(|c| c.running()) else {
+            return;
+        };
+        let Some(&step) = ALL_STEPS.get(chain.at) else {
+            chain.state = ChainState::Done;
+            cx.notify();
+            return;
+        };
+        match step {
+            Step::Job(kind) => match self.push_job(kind, self.data_dir_args(kind)) {
+                Ok(id) => {
+                    if let Some(c) = &mut self.chain {
+                        c.job = Some(id);
+                    }
+                }
+                Err(why) => self.stop_chain(why),
+            },
+            Step::SyncPersons => {
+                let db = self.db.clone();
+                let work = cx.background_executor().spawn(async move {
+                    let mut conn = db.lock().unwrap();
+                    pmm_domain::persons::sync_persons(&mut conn)
+                });
+                cx.spawn(async move |this, cx| {
+                    let got = work.await;
+                    let _ = this.update(cx, |s, cx| {
+                        match got {
+                            Ok(r) => {
+                                if let Some(c) = s.chain.as_mut().filter(|c| c.running()) {
+                                    c.persons_made = Some(r.created.len());
+                                    c.at += 1;
+                                }
+                                // the database changed under the screens
+                                s.reload(cx);
+                                s.run_step(cx);
+                            }
+                            Err(e) => s.stop_chain(e.to_string()),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    /// `<command> --data-dir <data_dir>` of `kind`.
+    fn data_dir_args(&self, kind: JobKind) -> Vec<OsString> {
+        let mut args: Vec<OsString> = kind.command().into_iter().map(Into::into).collect();
+        args.push("--data-dir".into());
+        args.push(self.data_dir.clone().into());
+        args
+    }
+
+    fn no_worker(&mut self, cx: &mut Context<Self>) {
+        self.error =
+            Some("pmm-worker が見つかりません（--worker で場所を指定してください）".into());
+        cx.notify();
+    }
+
+    /// Queues pmm-worker for `kind`. Err: why it cannot.
+    fn push_job(&mut self, kind: JobKind, args: Vec<OsString>) -> Result<JobId, String> {
+        let Some(w) = &self.worker else {
+            return Err("pmm-worker が見つかりません".into());
+        };
+        let mut spec = Spec::new(kind.slot(), kind.label(), &w.program)
+            .args(w.args.iter().cloned())
+            .args(args);
+        spec.stderr_log = Some(self.log_path());
+        let id = self.queue.push(spec);
+        self.kinds.insert(id, kind);
+        Ok(id)
+    }
+
+    /// Where the workers' stderr goes.
+    pub fn log_path(&self) -> PathBuf {
+        self.data_dir.join("logs").join("worker.log")
+    }
+
+    /// Takes a waiting job off the queue, or asks a running one to stop.
+    pub fn cancel(&mut self, id: JobId, cx: &mut Context<Self>) {
+        self.queue.cancel(id);
+        cx.notify();
+    }
+
+    /// Moves a waiting job ahead of the one before it in its slot.
+    pub fn raise(&mut self, id: JobId, cx: &mut Context<Self>) {
+        if self.queue.raise(id) {
+            self.take_jobs(cx);
+        }
     }
 
     /// The read-only connection, for the screens' reads (held briefly, on any thread).
@@ -498,36 +721,36 @@ impl Session {
         if self.queued(kind) {
             return;
         }
-        let Some(w) = &self.worker else {
-            self.error =
-                Some("pmm-worker が見つかりません（--worker で場所を指定してください）".into());
-            cx.notify();
+        if self.worker.is_none() {
+            self.no_worker(cx);
             return;
-        };
-        let mut spec = Spec::new(kind.slot(), kind.label(), &w.program)
-            .args(w.args.iter().cloned())
-            .args(args);
-        spec.stderr_log = Some(self.data_dir.join("logs").join("worker.log"));
-        let id = self.queue.push(spec);
-        self.kinds.insert(id, kind);
-        self.error = None;
+        }
+        if self.push_job(kind, args).is_ok() {
+            self.error = None;
+        }
         self.take_jobs(cx);
     }
 
-    /// Takes the waiting jobs off the queue and asks the running ones to stop.
+    /// Queues `kind` on this data_dir (scan, analyze, folder-stats, match-people).
+    pub fn start(&mut self, kind: JobKind, cx: &mut Context<Self>) {
+        if kind.command().is_some() {
+            let args = self.data_dir_args(kind);
+            self.start_job(kind, args, cx);
+        }
+    }
+
+    /// Takes the waiting jobs off the queue and asks the running ones to stop; 「全部まとめて」 stops there.
     pub fn cancel_job(&mut self, cx: &mut Context<Self>) {
         self.queue.cancel_all();
+        if self.chain.as_ref().is_some_and(Chain::running) {
+            self.stop_chain("取り消しました".into());
+        }
         cx.notify();
     }
 
     /// `scan` of every root.
     pub fn start_scan(&mut self, cx: &mut Context<Self>) {
-        let args = vec![
-            "scan".into(),
-            "--data-dir".into(),
-            self.data_dir.clone().into(),
-        ];
-        self.start_job(JobKind::Scan, args, cx);
+        self.start(JobKind::Scan, cx);
     }
 }
 
