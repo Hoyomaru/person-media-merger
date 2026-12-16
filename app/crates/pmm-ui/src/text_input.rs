@@ -23,6 +23,8 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::theme;
+
 actions!(
     text_input,
     [
@@ -105,6 +107,8 @@ pub struct TextInput {
     validator: Option<Validator>,
     error: Option<SharedString>,
     trace: Option<TraceFn>,
+    /// drawn with the focus frame last time
+    framed: bool,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -124,7 +128,13 @@ impl TextInput {
             validator: None,
             error: None,
             trace: None,
+            framed: false,
         }
+    }
+
+    /// Whether the last drawing showed the focus frame.
+    pub fn framed(&self) -> bool {
+        self.framed
     }
 
     /// An input for a file or folder name: `Enter` is refused for names Windows does not accept
@@ -782,8 +792,11 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = self.error.clone();
+        // only the input that has the focus is framed in blue, so a screen of several shows where typing goes
+        let focused = self.focus_handle.is_focused(window);
+        self.framed = focused;
         div()
             .flex()
             .flex_col()
@@ -817,8 +830,10 @@ impl Render for TextInput {
                     .border_1()
                     .border_color(if error.is_some() {
                         rgb(0xe57373)
-                    } else {
+                    } else if focused {
                         rgb(0x3d5afe)
+                    } else {
+                        theme::line()
                     })
                     .line_height(px(20.))
                     .child(TextElement { input: cx.entity() }),

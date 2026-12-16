@@ -94,7 +94,10 @@ impl MainWindow {
         let focus = match screen {
             Screen::Sort => self.sort.focus_handle(cx),
             Screen::Roles => self.roles.focus_handle(cx),
-            Screen::Record => self.record.focus_handle(cx),
+            Screen::Record => {
+                self.record.update(cx, |r, cx| r.opened(cx));
+                self.record.focus_handle(cx)
+            }
             Screen::Process => self.process.focus_handle(cx),
         };
         window.focus(&focus, cx);
