@@ -680,6 +680,40 @@ impl SortScreen {
             .update(cx, |s, cx| s.set_skip(files, on, title, cx));
     }
 
+    /// 「メインで開く」: shows folder `key` (a sorting place key): itself when it holds files to sort, otherwise
+    /// the first folder under it that does (「残り」 goes off when it hides them). Nothing changes when none is.
+    pub fn open_folder(&mut self, key: &Key, cx: &mut Context<Self>) {
+        if !self.reveal_under(key, cx) && self.rest {
+            self.rest = false;
+            self.rebuild(cx);
+            self.reveal_under(key, cx);
+        }
+    }
+
+    fn reveal_under(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
+        let inside = |k: &Key| {
+            k.0 == key.0
+                && (key.1.is_empty()
+                    || k.1 == key.1
+                    || k.1
+                        .strip_prefix(key.1.as_str())
+                        .is_some_and(|r| r.starts_with('\\')))
+        };
+        let found = self
+            .node_key
+            .iter()
+            .enumerate()
+            .filter_map(|(n, k)| k.as_ref().filter(|k| inside(k)).map(|k| (k, n)))
+            .min();
+        match found {
+            Some((_, n)) => {
+                self.tree.update(cx, |t, cx| t.reveal(n as u32, cx));
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn toggle_rest(&mut self, cx: &mut Context<Self>) {
         self.rest = !self.rest;
         self.rebuild(cx);
@@ -960,7 +994,7 @@ impl Render for SortScreen {
             (false, _) => {
                 "左の木でフォルダを選んでください（J で次の候補ありのフォルダ）".to_owned()
             }
-            (true, ViewKind::Empty | ViewKind::Outside) => {
+            (true, ViewKind::Empty | ViewKind::Outside | ViewKind::Unchecked) => {
                 "ここに振り分けるファイルはありません".to_owned()
             }
             (true, ViewKind::NotAnalysed) => {

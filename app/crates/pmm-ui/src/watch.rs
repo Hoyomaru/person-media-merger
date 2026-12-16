@@ -1,10 +1,11 @@
 //! The watch window (design doc 6.3, M1 plan 1.15): always on top, small, it follows the foreground Explorer
 //! window. Inside a sorting place (an `unsorted` root or a `sort` folder) it shows the folder's (or the
-//! selection's) candidates, three persons with faces; outside it only says so.
+//! selection's) candidates, three persons with faces; outside it only says so, and in a folder whose role the
+//! owner still has to decide (`needs_check`, M2 plan 2.14) it says that.
 //!
 //! Keys while it has the focus: `1` `2` `3` move to that candidate, `N` opens the next folder with a candidate
-//! in Explorer, `Ctrl+Z` takes back the move just made. A move says what it did in one line, with
-//! 「元に戻す」 for a few seconds.
+//! in Explorer, `M` (「メインで開く」) shows the same folder on the main window's 振り分け screen, `Ctrl+Z` takes
+//! back the move just made. A move says what it did in one line, with 「元に戻す」 for a few seconds.
 
 use std::time::Duration;
 
@@ -175,6 +176,22 @@ impl WatchWindow {
         }
     }
 
+    /// The sorting place key of the folder open in Explorer, when the main window can show its files.
+    fn main_key(&self, cx: &App) -> Option<(String, String)> {
+        if !matches!(self.view.kind, ViewKind::Ready | ViewKind::NotAnalysed) {
+            return None;
+        }
+        let folder = self.reading.as_ref()?.folder.as_deref()?;
+        self.session.read(cx).index.folder_key(folder)
+    }
+
+    /// 「メインで開く」: the main window shows the same folder on its 振り分け screen.
+    pub fn open_in_main(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.main_key(cx) {
+            self.session.update(cx, |s, cx| s.open_in_main(key, cx));
+        }
+    }
+
     pub fn undo_last(&mut self, cx: &mut Context<Self>) {
         let offer = self.session.read(cx).undo_offer();
         if let Some(batch) = offer {
@@ -190,6 +207,7 @@ impl WatchWindow {
                 self.move_to(n - 1, cx);
             }
             (false, "n") => self.next_folder(cx),
+            (false, "m") => self.open_in_main(cx),
             (true, "z") => self.undo_last(cx),
             _ => return,
         }
@@ -291,6 +309,10 @@ impl Render for WatchWindow {
         let v = &self.view;
         let summary = match v.kind {
             ViewKind::Outside => String::new(),
+            ViewKind::Unchecked => {
+                "役割が決まっていないフォルダです。メインの「フォルダの役割」で決めると振り分けられます"
+                    .to_owned()
+            }
             ViewKind::Empty => "ここに振り分けるファイルはありません".to_owned(),
             ViewKind::NotAnalysed => format!("{} 件はまだ解析していません", v.n_unanalysed),
             ViewKind::Ready => {
@@ -320,6 +342,7 @@ impl Render for WatchWindow {
             .map(|(i, c)| self.cand_row(i, c, busy, cx).into_any_element())
             .collect();
         let has_next = self.session.read(cx).index.next_folder(None).is_some();
+        let can_open = self.main_key(cx).is_some();
         div()
             .id("watch")
             .track_focus(&self.focus)
@@ -334,10 +357,10 @@ impl Render for WatchWindow {
                     .px_2()
                     .pt_1()
                     .text_sm()
-                    .text_color(if v.kind == ViewKind::Outside {
-                        theme::dim()
-                    } else {
-                        theme::text()
+                    .text_color(match v.kind {
+                        ViewKind::Outside => theme::dim(),
+                        ViewKind::Unchecked => theme::warn(),
+                        _ => theme::text(),
                     })
                     .child(v.title.clone()),
             )
@@ -388,6 +411,12 @@ impl Render for WatchWindow {
                         has_next,
                         cx.listener(|w, _, _, cx| w.next_folder(cx)),
                     ))
+                    .child(theme::button(
+                        "main",
+                        "メインで開く",
+                        can_open,
+                        cx.listener(|w, _, _, cx| w.open_in_main(cx)),
+                    ))
                     .when_some(offer, |d, _| {
                         d.child(theme::button(
                             "undo",
@@ -400,6 +429,7 @@ impl Render for WatchWindow {
             .child(theme::key_hints(&[
                 ("1 2 3", "移す"),
                 ("N", "次"),
+                ("M", "メイン"),
                 ("Ctrl+Z", "戻す"),
             ]))
     }

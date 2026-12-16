@@ -11,7 +11,7 @@ use gpui::{
 use crate::process::{ProcessScreen, job_lines};
 use crate::record::RecordScreen;
 use crate::roles::RolesScreen;
-use crate::session::Session;
+use crate::session::{Session, SessionEvent};
 use crate::sort::SortScreen;
 use crate::theme;
 
@@ -59,6 +59,17 @@ impl MainWindow {
         let record = cx.new(|cx| RecordScreen::new(session.clone(), cx));
         let process = cx.new(|cx| ProcessScreen::new(session.clone(), cx));
         let sub = cx.observe(&session, |_, _, cx| cx.notify());
+        let open = cx.subscribe_in(
+            &session,
+            window,
+            |this, _, ev: &SessionEvent, window, cx| match ev {
+                SessionEvent::OpenInMain(key) => {
+                    this.show(Screen::Sort, window, cx);
+                    this.sort.update(cx, |s, cx| s.open_folder(key, cx));
+                    window.activate_window();
+                }
+            },
+        );
         let mut m = MainWindow {
             session,
             screen: Screen::Process,
@@ -67,7 +78,7 @@ impl MainWindow {
             record,
             process,
             focus: cx.focus_handle(),
-            _subs: vec![sub],
+            _subs: vec![sub, open],
         };
         m.show(Screen::Process, window, cx);
         m

@@ -38,6 +38,9 @@ pub enum ViewKind {
     /// files whose faces are not known yet, and none with a face
     NotAnalysed,
     Ready,
+    /// not in a sorting place, but in (or under) a folder whose role the owner still has to decide
+    /// (`needs_check`): it may become one
+    Unchecked,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +95,8 @@ pub struct SortIndex {
     dir_names: HashMap<Key, String>,
     /// the files the owner passed over (`skip`): never "has candidates"
     skipped: HashSet<i64>,
+    /// the folders whose role the owner still has to decide, lower-cased, with their path as the disk spells it
+    unchecked: Vec<(Key, String)>,
     persons: HashMap<i64, Person>,
     lookup: Option<LookupSettings>,
 }
@@ -161,7 +166,58 @@ impl SortIndex {
             settings.lookup,
         );
         ix.set_skipped(pmm_db::verdicts::skipped(conn)?);
+        ix.set_unchecked(sorting::unchecked_folders(conn)?);
         Ok(ix)
+    }
+
+    /// The folders (root, rel_dir) whose role the owner still has to decide.
+    pub fn set_unchecked(&mut self, folders: Vec<Key>) {
+        self.unchecked = folders
+            .into_iter()
+            .map(|(root, rel)| {
+                let rel = rel.replace('/', "\\");
+                ((root, rel.to_lowercase()), rel)
+            })
+            .collect();
+    }
+
+    /// The view of `folder` when it is in no sorting place: [`ViewKind::Unchecked`] in or under a folder
+    /// still to check (the deepest), [`ViewKind::Outside`] otherwise.
+    fn outside_view(&self, folder: Option<&str>) -> View {
+        let Some(key) = folder.and_then(|f| to_pre_rel(&self.roots, f)) else {
+            return View::outside();
+        };
+        let found = self
+            .unchecked
+            .iter()
+            .filter(|((root, rel), _)| {
+                *root == key.0
+                    && (rel.is_empty()
+                        || key.1 == *rel
+                        || key
+                            .1
+                            .strip_prefix(rel.as_str())
+                            .is_some_and(|r| r.starts_with('\\')))
+            })
+            .max_by_key(|((_, rel), _)| rel.len());
+        match found {
+            Some(((root, _), spelled)) => View {
+                kind: ViewKind::Unchecked,
+                title: if spelled.is_empty() {
+                    root.clone()
+                } else {
+                    format!("{root}\\{spelled}")
+                },
+                ..View::outside()
+            },
+            None => View::outside(),
+        }
+    }
+
+    /// The sorting place key (root, path under it lower-cased) of the folder at `path`, if it is in a sorting
+    /// place.
+    pub fn folder_key(&self, path: &str) -> Option<Key> {
+        self.place_key(path)
     }
 
     /// The files passed over; the folders' "has candidates" is judged again without them.
@@ -441,7 +497,7 @@ impl SortIndex {
         };
         let (files, title) = if selected.is_empty() {
             let Some(key) = folder.and_then(|f| self.place_key(f)) else {
-                return View::outside();
+                return self.outside_view(folder);
             };
             let root_path = &self
                 .roots
@@ -467,7 +523,7 @@ impl SortIndex {
         } else {
             let keys: Vec<Key> = selected.iter().filter_map(|s| self.place_key(s)).collect();
             if keys.is_empty() {
-                return View::outside();
+                return self.outside_view(folder);
             }
             let mut files: Vec<i64> = keys.iter().flat_map(|k| self.at(k)).collect();
             files.sort_unstable();
@@ -759,6 +815,41 @@ mod tests {
             (sort.kind, sort.files.as_slice()),
             (ViewKind::Ready, &[7][..])
         );
+    }
+
+    #[test]
+    fn a_folder_still_to_check_says_so() {
+        let mut ix = index();
+        ix.set_unchecked(vec![
+            ("人物別".into(), "未定".into()),
+            ("人物別".into(), "未定\\Box".into()),
+            // a sorting place stays one
+            ("Pre".into(), String::new()),
+        ]);
+        let v = ix.view(Some("X:\\人物別\\未定"), &[]);
+        assert_eq!(
+            (v.kind, v.title.as_str()),
+            (ViewKind::Unchecked, "人物別\\未定")
+        );
+        // inside one: the deepest
+        let v = ix.view(Some("x:\\人物別\\未定\\box\\下"), &[]);
+        assert_eq!(
+            (v.kind, v.title.as_str()),
+            (ViewKind::Unchecked, "人物別\\未定\\Box")
+        );
+        // selected there too
+        let v = ix.view(
+            Some("X:\\人物別\\未定"),
+            &["X:\\人物別\\未定\\a.jpg".to_owned()],
+        );
+        assert_eq!(v.kind, ViewKind::Unchecked);
+        // only starts like it, or elsewhere
+        assert_eq!(
+            ix.view(Some("X:\\人物別\\未定x"), &[]).kind,
+            ViewKind::Outside
+        );
+        assert_eq!(ix.view(Some("X:\\人物別"), &[]).kind, ViewKind::Outside);
+        assert_eq!(ix.view(Some("X:\\Pre\\撮影"), &[]).kind, ViewKind::Ready);
     }
 
     #[test]
