@@ -1,5 +1,8 @@
-//! The 「処理」 screen (design doc 6.3, M1 plan 1.16): runs pmm-worker, shows how far it got and can stop it,
-//! and lists the past runs. In M1 it runs the scan, and the migration rehearsal (design doc 2.6): first a
+//! The 「処理」 screen (design doc 6.3, M1 plan 1.16, M2 plan 2.9): runs pmm-worker, shows how far it got and
+//! can stop it, and lists the past runs. It queues the scan, analyze, folder-stats and match-people, and
+//! 「全部まとめて」 (all of them in turn, with the person sync before match-people; a step that does not end
+//! well stops the rest). The waiting jobs can be raised or taken off, and the running ones stopped, one by
+//! one. It also runs the migration rehearsal (design doc 2.6): first a
 //! pmm.toml drafted from the old config.toml (`config::draft_from_old`), for the owner to check, then
 //! `migrate --dry-run` (checks and counts only), then `migrate`. The old pmm's files are only read.
 
@@ -15,9 +18,10 @@ use pmm_core::config::draft_from_old;
 use pmm_db::reads::Run;
 use pmm_worker_client::{State, Status};
 
-use crate::session::{Job, JobKind, Session};
+use crate::session::{ALL_STEPS, Chain, ChainState, Job, JobKind, Session};
 use crate::text_input::TextInput;
 use crate::theme;
+use pmm_worker_client::JobId;
 
 /// How many past runs are listed.
 pub const RUNS: usize = 30;
@@ -183,6 +187,7 @@ impl ProcessScreen {
         // only when no input has the focus (typed letters reach the inputs first)
         match k.key.as_str() {
             "s" => self.session.update(cx, |s, cx| s.start_scan(cx)),
+            "a" => self.session.update(cx, |s, cx| s.start_all(cx)),
             "escape" => self.session.update(cx, |s, cx| s.cancel_job(cx)),
             _ => return,
         }
@@ -210,6 +215,45 @@ impl ProcessScreen {
                     .border_color(theme::line())
                     .child(input.clone()),
             )
+    }
+}
+
+/// The jobs the screen runs one by one, with their buttons.
+const RUNNABLE: [(JobKind, &str); 4] = [
+    (JobKind::Scan, "走査する (S)"),
+    (JobKind::Analyze, "解析する"),
+    (JobKind::FolderStats, "推定する"),
+    (JobKind::MatchPeople, "候補を作る"),
+];
+
+/// 「全部まとめて」 in one line: the steps done, running and left, and where it stopped. True: it stopped.
+pub fn chain_line(c: &Chain) -> (String, bool) {
+    let steps: Vec<String> = ALL_STEPS
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            let mark = if i < c.at {
+                "済"
+            } else if i > c.at {
+                "…"
+            } else {
+                match c.state {
+                    ChainState::Running => "実行中",
+                    ChainState::Stopped(_) => "止まった",
+                    ChainState::Done => "済",
+                }
+            };
+            format!("{}（{mark}）", step.label())
+        })
+        .collect();
+    let mut line = format!("全部まとめて: {}", steps.join(" → "));
+    if let Some(n) = c.persons_made.filter(|n| *n > 0) {
+        line.push_str(&format!("。人物を {n} 人作りました"));
+    }
+    match &c.state {
+        ChainState::Running => (line, false),
+        ChainState::Done => (format!("{line}。終わりました"), false),
+        ChainState::Stopped(why) => (format!("{line}。{why}。後は流していません"), true),
     }
 }
 
@@ -300,16 +344,23 @@ impl Render for ProcessScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
         // something to stop: a job running or waiting
-        let running = s.jobs.iter().any(|j| !j.over());
-        let scan_queued = s.queued(JobKind::Scan);
+        let running =
+            s.jobs.iter().any(|j| !j.over()) || s.chain.as_ref().is_some_and(Chain::running);
         let migrate_queued = s.queued(JobKind::Migrate) || s.queued(JobKind::MigrateCheck);
+        let all_running = s.chain.as_ref().is_some_and(Chain::running);
+        let chain = s.chain.as_ref().map(chain_line);
+        let runnable: Vec<(JobKind, bool)> =
+            RUNNABLE.iter().map(|&(k, _)| (k, !s.queued(k))).collect();
         // the running and waiting jobs, or else the last one that ended
         let mut shown: Vec<&Job> = s.jobs.iter().filter(|j| !j.over()).collect();
         if shown.is_empty() {
             shown.extend(s.shown_job());
         }
-        let job: Vec<Vec<String>> = shown.into_iter().map(job_lines).collect();
-        let job = (!job.is_empty()).then_some(job);
+        let cards: Vec<(JobId, bool, bool, Vec<String>)> = shown
+            .into_iter()
+            .map(|j| (j.id, j.waiting(), j.running(), job_lines(j)))
+            .collect();
+        let has_log = s.log_path().is_file();
         let progress = s.running_jobs().next().and_then(|j| {
             let p = j.state.progress.as_ref()?;
             Some(p.done as f32 / p.total?.max(1) as f32)
@@ -347,12 +398,23 @@ impl Render for ProcessScreen {
                         ))
                     })
                     .when_some(error, |d, e| d.child(div().text_sm().text_color(theme::bad()).child(e)))
-                    .child(section("走査"))
+                    .child(section("走査・解析・推定・候補作り"))
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        "走査は最上位フォルダを歩いて DB をフォルダに合わせます（読むだけ）。解析・推定・候補作りは GPU の枠で 1 つずつ、走査はファイルの枠で、並んで動きます",
+                    ))
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .child("最上位フォルダを歩いて、DB をフォルダに合わせます（読むだけ）"),
+                        div().flex().flex_row().flex_wrap().gap_2().children(
+                            runnable.into_iter().zip(RUNNABLE).map(|((kind, free), (_, label))| {
+                                theme::button(
+                                    kind.label(),
+                                    label,
+                                    free && !no_worker,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.session.update(cx, |s, cx| s.start(kind, cx))
+                                    }),
+                                )
+                            }),
+                        ),
                     )
                     .child(
                         div()
@@ -360,33 +422,76 @@ impl Render for ProcessScreen {
                             .flex_row()
                             .gap_2()
                             .child(theme::button(
-                                "scan",
-                                "走査する (S)",
-                                !scan_queued && !no_worker,
+                                "all",
+                                "全部まとめて (A)",
+                                !all_running && !no_worker,
                                 cx.listener(|this, _, _, cx| {
-                                    this.session.update(cx, |s, cx| s.start_scan(cx))
+                                    this.session.update(cx, |s, cx| s.start_all(cx))
                                 }),
                             ))
                             .child(theme::button(
                                 "cancel",
-                                "止める (Esc)",
+                                "全部止める (Esc)",
                                 running,
                                 cx.listener(|this, _, _, cx| {
                                     this.session.update(cx, |s, cx| s.cancel_job(cx))
                                 }),
+                            ))
+                            .child(theme::button(
+                                "log",
+                                "ログを開く",
+                                has_log,
+                                cx.listener(|this, _, _, cx| {
+                                    let path = this.session.read(cx).log_path();
+                                    cx.open_with_system(&path);
+                                }),
                             )),
                     )
-                    .when_some(job, |d, jobs| {
-                        d.children(jobs.into_iter().map(|lines| {
+                    .when_some(chain, |d, (line, bad)| {
+                        d.child(
                             div()
-                                .p_1()
-                                .bg(theme::panel())
                                 .text_xs()
-                                .flex()
-                                .flex_col()
-                                .children(lines.into_iter().map(|l| div().child(l)))
-                        }))
+                                .text_color(if bad { theme::bad() } else { theme::text() })
+                                .child(line),
+                        )
                     })
+                    .children(cards.into_iter().map(|(id, waiting, running, lines)| {
+                        div()
+                            .p_1()
+                            .bg(theme::panel())
+                            .text_xs()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .children(lines.into_iter().map(|l| div().child(l))),
+                            )
+                            .when(waiting, |d| {
+                                d.child(theme::button(
+                                    ("raise", id as usize),
+                                    "先に",
+                                    true,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.session.update(cx, |s, cx| s.raise(id, cx))
+                                    }),
+                                ))
+                            })
+                            .when(waiting || running, |d| {
+                                d.child(theme::button(
+                                    ("cancel-one", id as usize),
+                                    if running { "止める" } else { "取り消す" },
+                                    true,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.session.update(cx, |s, cx| s.cancel(id, cx))
+                                    }),
+                                ))
+                            })
+                    }))
                     .when_some(progress, |d, f| {
                         d.child(
                             div()
@@ -461,7 +566,11 @@ impl Render for ProcessScreen {
                             .child(status_label(&r.status).to_owned())
                     })),
             )
-            .child(theme::key_hints(&[("S", "走査する"), ("Esc", "止める")]))
+            .child(theme::key_hints(&[
+                ("S", "走査する"),
+                ("A", "全部まとめて"),
+                ("Esc", "全部止める"),
+            ]))
     }
 }
 

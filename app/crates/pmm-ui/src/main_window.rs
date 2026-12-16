@@ -105,6 +105,16 @@ impl Render for MainWindow {
         let ask_real = s.migrated && !s.dry_moves && !s.moves_confirmed;
         let dry = s.dry_moves;
         let mut band: Vec<String> = s.running_jobs().map(|j| job_lines(j).join("　")).collect();
+        if let Some(c) = s.chain.as_ref().filter(|c| c.running()) {
+            band.insert(
+                0,
+                format!(
+                    "全部まとめて {}/{}",
+                    c.at + 1,
+                    crate::session::ALL_STEPS.len()
+                ),
+            );
+        }
         let n_waiting = s.jobs.iter().filter(|j| j.waiting()).count();
         if n_waiting > 0 {
             band.push(format!("順番待ち {n_waiting} 件"));

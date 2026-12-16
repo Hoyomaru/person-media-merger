@@ -27,6 +27,41 @@ impl Temp {
     }
 }
 
+/// A stand-in for pmm-worker: a batch file that says hello, notes its command in `ran.txt` and ends done,
+/// or failed when a file `fail-<command>` is next to it. It touches nothing else.
+pub fn fake_worker(t: &Temp) -> session::WorkerCommand {
+    const TS: &str = "2026-12-16T10:00:00.000";
+    let lines = [
+        "@echo off".to_owned(),
+        format!(
+            r#"echo {{"v":1,"t":"hello","ts":"{TS}","cmd":"%1","run_id":1,"worker_version":"0.0.0-fake","schema_version":"1","pid":1}}"#
+        ),
+        r#">>"%~dp0ran.txt" echo %1"#.to_owned(),
+        r#"if exist "%~dp0fail-%1" goto fail"#.to_owned(),
+        format!(r#"echo {{"v":1,"t":"result","ts":"{TS}","done":1}}"#),
+        format!(r#"echo {{"v":1,"t":"bye","ts":"{TS}","status":"done","elapsed_s":0.1}}"#),
+        "exit /b 0".to_owned(),
+        ":fail".to_owned(),
+        format!(r#"echo {{"v":1,"t":"bye","ts":"{TS}","status":"failed","elapsed_s":0.1}}"#),
+        "exit /b 1".to_owned(),
+    ];
+    let path = t.0.join("fake-worker.bat");
+    std::fs::write(&path, lines.join("\r\n") + "\r\n").unwrap();
+    session::WorkerCommand {
+        program: path,
+        args: Vec::new(),
+    }
+}
+
+/// The commands the fake worker ran, in order.
+pub fn fake_ran(t: &Temp) -> Vec<String> {
+    std::fs::read_to_string(t.0.join("ran.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_owned())
+        .collect()
+}
+
 fn toml_str(p: &Path) -> String {
     format!("'{}'", p.display())
 }
