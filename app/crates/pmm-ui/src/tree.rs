@@ -27,6 +27,8 @@ pub struct TreeNode {
     pub name: SharedString,
     /// Shown dimmed after the name (a count, a role).
     pub detail: Option<SharedString>,
+    /// The detail stands out (something to check).
+    pub warn: bool,
     pub parent: Option<u32>,
     children: Vec<u32>,
     depth: u16,
@@ -38,6 +40,7 @@ impl TreeNode {
         Self {
             name: name.into(),
             detail: None,
+            warn: false,
             parent,
             children: Vec::new(),
             depth: 0,
@@ -49,6 +52,31 @@ impl TreeNode {
         self.detail = Some(detail.into());
         self
     }
+
+    pub fn warned(mut self, warn: bool) -> Self {
+        self.warn = warn;
+        self
+    }
+}
+
+/// Fills in the children and depths; node 0 starts open.
+///
+/// # Panics
+/// If `nodes` is empty, or a node's parent is not an earlier node.
+fn link(mut nodes: Vec<TreeNode>) -> Vec<TreeNode> {
+    assert!(!nodes.is_empty(), "a tree needs a root");
+    for n in &mut nodes {
+        n.children.clear();
+        n.expanded = false;
+    }
+    for i in 1..nodes.len() {
+        let p = nodes[i].parent.expect("only node 0 has no parent") as usize;
+        assert!(p < i, "node {i} comes before its parent {p}");
+        nodes[i].depth = nodes[p].depth + 1;
+        nodes[p].children.push(i as u32);
+    }
+    nodes[0].expanded = true;
+    nodes
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,17 +111,9 @@ impl Tree {
     ///
     /// # Panics
     /// If `nodes` is empty, or a node's parent is not an earlier node.
-    pub fn new(mut nodes: Vec<TreeNode>, cx: &mut Context<Self>) -> Self {
-        assert!(!nodes.is_empty(), "a tree needs a root");
-        for i in 1..nodes.len() {
-            let p = nodes[i].parent.expect("only node 0 has no parent") as usize;
-            assert!(p < i, "node {i} comes before its parent {p}");
-            nodes[i].depth = nodes[p].depth + 1;
-            nodes[p].children.push(i as u32);
-        }
-        nodes[0].expanded = true;
+    pub fn new(nodes: Vec<TreeNode>, cx: &mut Context<Self>) -> Self {
         let mut t = Self {
-            nodes,
+            nodes: link(nodes),
             visible: Vec::new(),
             selected: 0,
             scroll: UniformListScrollHandle::new(),
@@ -103,6 +123,16 @@ impl Tree {
         };
         t.rebuild();
         t
+    }
+
+    /// Shows other folders (as [`Tree::new`] takes them), keeping the focus; only the root is open and
+    /// selected.
+    pub fn replace(&mut self, nodes: Vec<TreeNode>, cx: &mut Context<Self>) {
+        self.nodes = link(nodes);
+        self.editing = None;
+        self.selected = 0;
+        self.rebuild();
+        cx.notify();
     }
 
     pub fn node(&self, node: u32) -> &TreeNode {
@@ -143,6 +173,36 @@ impl Tree {
     /// Shows `name` for `node`; call it after the folder was really renamed.
     pub fn set_name(&mut self, node: u32, name: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.nodes[node as usize].name = name.into();
+        cx.notify();
+    }
+
+    /// Shows a new detail for `node`.
+    pub fn set_detail(
+        &mut self,
+        node: u32,
+        detail: Option<SharedString>,
+        warn: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let n = &mut self.nodes[node as usize];
+        if n.detail != detail || n.warn != warn {
+            n.detail = detail;
+            n.warn = warn;
+            cx.notify();
+        }
+    }
+
+    /// Opens the folders above `node` and selects it.
+    pub fn reveal(&mut self, node: u32, cx: &mut Context<Self>) {
+        let mut p = self.nodes[node as usize].parent;
+        while let Some(i) = p {
+            self.nodes[i as usize].expanded = true;
+            p = self.nodes[i as usize].parent;
+        }
+        self.rebuild();
+        self.select_node(node);
+        self.scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -304,7 +364,8 @@ impl Tree {
                         _ => d.child(n.name.clone()),
                     })
                     .when_some(n.detail.clone(), |d, detail| {
-                        d.child(div().text_xs().text_color(rgb(0x9e9e9e)).child(detail))
+                        let color = if n.warn { rgb(0xffb74d) } else { rgb(0x9e9e9e) };
+                        d.child(div().text_xs().text_color(color).child(detail))
                     })
                     .into_any_element()
             })

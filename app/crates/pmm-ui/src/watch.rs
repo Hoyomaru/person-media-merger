@@ -11,13 +11,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, ImageSource, KeyDownEvent, ObjectFit,
-    RenderImage, StyledImage, Subscription, Window, div, img, prelude::*, px, rgb,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, RenderImage, Subscription, Window,
+    div, prelude::*, px,
 };
 
 use pmm_domain::lookup::Cand;
 use pmm_domain::sorting::{View, ViewKind};
-use pmm_media::face::{FACE_PX, Face, Source, face_from_thumb, thumb_path};
 use pmm_shell::Reading;
 
 use crate::explorer_feed::ExplorerFeed;
@@ -158,34 +157,9 @@ impl WatchWindow {
         let s = self.session.read(cx);
         let ro = s.ro();
         let data_dir = s.data_dir.clone();
-        let work = cx.background_executor().spawn(async move {
-            ids.into_iter()
-                .map(|id| {
-                    let spot = pmm_db::sorting::face_spot(&ro.lock().unwrap(), id)
-                        .ok()
-                        .flatten();
-                    let image = spot.and_then(|f| {
-                        let face = Face {
-                            source: if f.kind == "video" {
-                                Source::Video {
-                                    idx: f.frame_idx,
-                                    frames: f.frames,
-                                }
-                            } else {
-                                Source::Image
-                            },
-                            width: f.width.unwrap_or(0).max(0) as u32,
-                            height: f.height.unwrap_or(0).max(0) as u32,
-                            bbox: f.bbox,
-                        };
-                        let (frame, _) =
-                            face_from_thumb(&thumb_path(&data_dir, f.file_id), &face, FACE_PX)?;
-                        Some(Arc::new(RenderImage::new(vec![frame])))
-                    });
-                    (id, image)
-                })
-                .collect::<Vec<_>>()
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { crate::faces::load(&ro, &data_dir, ids) });
         cx.spawn(async move |this, cx| {
             let got = work.await;
             let _ = this.update(cx, |w, cx| {
@@ -246,17 +220,7 @@ impl WatchWindow {
 
     fn face(&self, id: Option<i64>) -> impl IntoElement {
         let image = id.and_then(|i| self.faces.get(&i).cloned().flatten());
-        div()
-            .size(px(FACE_SHOWN))
-            .flex_none()
-            .bg(rgb(0x3a3a3a))
-            .when_some(image, |d, image| {
-                d.child(
-                    img(ImageSource::Render(image))
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
+        crate::faces::face_box(image, FACE_SHOWN)
     }
 
     fn cand_row(

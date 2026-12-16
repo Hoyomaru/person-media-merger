@@ -765,6 +765,60 @@ impl Session {
     pub fn start_scan(&mut self, cx: &mut Context<Self>) {
         self.start(JobKind::Scan, cx);
     }
+
+    /// The owner chose `role` for folder `folder` (`name` is how the note calls it): writes it with
+    /// `role_source='owner'`, then brings the persons in line (design doc 2.4), on the background executor.
+    pub fn set_role(
+        &mut self,
+        folder: i64,
+        role: &'static str,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let db = self.db.clone();
+        let work = cx.background_executor().spawn(async move {
+            let mut conn = db.lock().unwrap();
+            let change = pmm_db::folders::set_role(&mut conn, folder, role)?;
+            let sync = pmm_domain::persons::sync_persons(&mut conn)?;
+            Ok::<_, rusqlite::Error>((change, sync))
+        });
+        cx.spawn(async move |this, cx| {
+            let got = work.await;
+            let _ = this.update(cx, |s, cx| {
+                match got {
+                    Ok((change, sync)) => {
+                        let mut t = format!("{name} を「{}」にしました", role_label(role));
+                        if change.below > 0 {
+                            t.push_str(&format!("。下の {} 個は中身にしました", change.below));
+                        }
+                        if !sync.created.is_empty() {
+                            t.push_str(&format!("。人物を {} 人作りました", sync.created.len()));
+                        }
+                        if role == "category" {
+                            t.push_str("。下のフォルダの役割は次の推定で決め直します");
+                        }
+                        s.set_note(t, None, false);
+                    }
+                    Err(e) => s.set_note(format!("役割を変えられません: {e}"), None, true),
+                }
+                s.reload(cx);
+            });
+        })
+        .detach();
+    }
+}
+
+/// The words of `folders.role` (design doc 6.3).
+pub fn role_label(role: &str) -> &str {
+    match role {
+        "category" => "分類",
+        "person" => "人物",
+        "content" => "中身",
+        "group" => "グループ",
+        "sort" => "振り分け",
+        "unset" => "未定",
+        other => other,
+    }
 }
 
 enum Moved {

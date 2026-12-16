@@ -7,6 +7,7 @@ use pmm_shell::Reading;
 use crate::main_window::{MainWindow, Screen};
 use crate::process::{ProcessScreen, chain_line};
 use crate::record::RecordScreen;
+use crate::roles::RolesScreen;
 use crate::session::{ChainState, JobKind, Session, WorkerCommand};
 use crate::test_support::{self, Temp};
 use crate::text_input::bind_keys;
@@ -508,6 +509,182 @@ fn the_process_screen_drafts_pmm_toml_from_the_old_config() {
     });
 }
 
+/// The 「フォルダの役割」 screen on a session whose database got `sql` first.
+fn roles(
+    app: &mut TestApp,
+    name: &str,
+    sql: &str,
+) -> (Temp, Entity<Session>, TestAppWindow<RolesScreen>) {
+    let (t, parts) = test_support::make(name);
+    parts.db.execute_batch(sql).unwrap();
+    app.update(bind_keys);
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| {
+        let r = RolesScreen::new(s2, cx);
+        window.focus(&r.focus_handle(cx), cx);
+        r
+    });
+    app.run_until_parked();
+    win.draw();
+    (t, s, win)
+}
+
+/// (name, detail) of the selected row.
+fn roles_selected(win: &TestAppWindow<RolesScreen>) -> (String, String) {
+    win.read(|r, cx| {
+        let t = r.tree.read(cx);
+        let n = t.node(t.selected_node());
+        (
+            n.name.to_string(),
+            n.detail.as_ref().map(|d| d.to_string()).unwrap_or_default(),
+        )
+    })
+}
+
+/// (role, role_source, needs_check, person_id) of the folder at `rel_dir` of 人物別.
+fn folder_row(
+    s: &Entity<Session>,
+    app: &TestApp,
+    rel_dir: &str,
+) -> (String, String, i64, Option<i64>) {
+    let ro = app.read(|cx| s.read(cx).ro());
+    ro.lock()
+        .unwrap()
+        .query_row(
+            "SELECT role, role_source, needs_check, person_id FROM folders WHERE root = '人物別' AND rel_dir = ?1",
+            [rel_dir],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn keys_choose_a_folders_role_and_the_owners_choice_is_written() {
+    let mut app = TestApp::new();
+    let (_t, s, mut win) = roles(
+        &mut app,
+        "roles-keys",
+        "INSERT INTO folders (root, rel_dir, role, needs_check, n_tree, top_face_ids) VALUES
+             ('人物別', '', 'category', 0, 7, '[]'),
+             ('人物別', '箱', 'sort', 1, 5, '[]'),
+             ('人物別', '箱\\x', 'person', 0, 2, '[]');
+         -- before the analysis: no statistics yet
+         INSERT INTO folders (root, rel_dir) VALUES ('人物別', '撮影元');",
+    );
+    win.read(|r, _| assert_eq!(r.folders().len(), 5));
+
+    // 「確かめる」: only 箱, under its root
+    win.simulate_keystrokes("t");
+    let shown = win.read(|r, cx| r.tree.read(cx).visible().len());
+    assert_eq!(shown, 3, "the top, 人物別 and 箱");
+    win.simulate_keystrokes("down down");
+    assert_eq!(
+        roles_selected(&win),
+        ("箱".into(), "振り分け · 5 件 · 確かめる".into())
+    );
+
+    win.simulate_keystrokes("g");
+    app.run_until_parked();
+    assert_eq!(
+        folder_row(&s, &app, "箱"),
+        ("group".into(), "owner".into(), 0, None)
+    );
+    assert_eq!(
+        folder_row(&s, &app, "箱\\x").0,
+        "content",
+        "below a group is its content"
+    );
+    // still shown while 「確かめる」 is on, with its new mark
+    assert_eq!(
+        roles_selected(&win),
+        ("箱".into(), "グループ（決めた） · 5 件".into())
+    );
+    let note = app.read(|cx| s.read(cx).note.clone().unwrap());
+    assert!(
+        !note.error && note.text.starts_with("箱 を「グループ」にしました"),
+        "{}",
+        note.text
+    );
+
+    // every folder again; the selection stays on 箱 (siblings by name: 山田, 撮影元, 箱)
+    win.simulate_keystrokes("t");
+    assert_eq!(roles_selected(&win).0, "箱");
+    win.simulate_keystrokes("up");
+    assert_eq!(roles_selected(&win), ("撮影元".into(), "未定".into()));
+
+    // `P` before the analysis: a person is made at once
+    win.simulate_keystrokes("p");
+    app.run_until_parked();
+    let (role, source, _, person) = folder_row(&s, &app, "撮影元");
+    assert_eq!((role.as_str(), source.as_str()), ("person", "owner"));
+    assert!(person.is_some(), "the persons were brought in line");
+    assert!(app.read(|cx| {
+        s.read(cx)
+            .note
+            .clone()
+            .unwrap()
+            .text
+            .contains("人物を 1 人作りました")
+    }));
+
+    // `G` (#26: a folder of one source): kept as a group, and it lets go of the person
+    win.simulate_keystrokes("g");
+    app.run_until_parked();
+    assert_eq!(
+        folder_row(&s, &app, "撮影元"),
+        ("group".into(), "owner".into(), 0, None)
+    );
+    assert_eq!(
+        roles_selected(&win),
+        ("撮影元".into(), "グループ（決めた）".into())
+    );
+}
+
+#[test]
+fn ten_thousand_folders_do_not_hold_the_screen_up() {
+    let mut sql = String::from(
+        "BEGIN; INSERT INTO folders (root, rel_dir, role, n_tree, top_face_ids) VALUES ('人物別', '', 'category', 0, '[]');",
+    );
+    for c in 0..100 {
+        sql.push_str(&format!(
+            "INSERT INTO folders (root, rel_dir, role, n_tree, top_face_ids) VALUES ('人物別', '分類{c:03}', 'category', 0, '[]');"
+        ));
+        for p in 0..100 {
+            sql.push_str(&format!(
+                "INSERT INTO folders (root, rel_dir, role, needs_check, n_tree, top_face_ids) \
+                 VALUES ('人物別', '分類{c:03}\\人{p:03}', 'person', {}, 10, '[]');",
+                (p % 10 == 0) as i32
+            ));
+        }
+    }
+    sql.push_str("COMMIT;");
+    let mut app = TestApp::new();
+    let start = std::time::Instant::now();
+    let (_t, _s, mut win) = roles(&mut app, "roles-10k", &sql);
+    let opened = start.elapsed();
+    win.read(|r, _| assert_eq!(r.folders().len(), 10_102, "with 山田"));
+
+    let start = std::time::Instant::now();
+    win.simulate_keystrokes("* end");
+    win.draw();
+    let opened_all = start.elapsed();
+    assert_eq!(win.read(|r, cx| r.tree.read(cx).visible().len()), 10_103);
+    assert_eq!(roles_selected(&win).0, "山田");
+
+    let start = std::time::Instant::now();
+    win.simulate_keystrokes("t");
+    win.draw();
+    let checked = start.elapsed();
+    // 1000 folders to check, their 100 categories, the root and the top
+    assert_eq!(win.read(|r, cx| r.tree.read(cx).visible().len()), 1_102);
+    eprintln!("10k folders: open {opened:?}, open all {opened_all:?}, 確かめる {checked:?}");
+    // generous for a debug build; a freeze would take far longer
+    for t in [opened, opened_all, checked] {
+        assert!(t < std::time::Duration::from_secs(3), "{t:?}");
+    }
+}
+
 #[test]
 fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     let mut app = TestApp::new();
@@ -522,4 +699,6 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.read(|m, _| assert_eq!(m.screen, Screen::Record));
     win.simulate_keystrokes("ctrl-9");
     win.read(|m, _| assert_eq!(m.screen, Screen::Process));
+    win.simulate_keystrokes("ctrl-3");
+    win.read(|m, _| assert_eq!(m.screen, Screen::Roles));
 }
