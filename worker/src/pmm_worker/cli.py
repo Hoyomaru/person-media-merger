@@ -171,6 +171,33 @@ def _folder_stats(ctx: Context) -> dict[str, Any]:
     return folder_stats.folder_stats(ctx.conn, config.load(ctx.config), ctx.data_dir, ctx.emit, ctx.cancel).summary()
 
 
+def _what(text: str) -> set[str]:
+    from pmm_worker.match_people import WHAT
+
+    parts = {p.strip() for p in text.split(",") if p.strip()}
+    if not parts or not parts <= set(WHAT):
+        raise WorkerError(
+            ExitCode.BAD_ARGS, "config", f"--what は {','.join(WHAT)} から選んでカンマで区切ってください", repr(text)
+        )
+    return parts
+
+
+def _match_people(ctx: Context) -> dict[str, Any]:
+    from pmm_worker import match_people  # numpy (and the GPU search): only for this command
+
+    what = _what(ctx.args.what)
+    return match_people.match_people(
+        ctx.conn,
+        config.load(ctx.config),
+        ctx.data_dir,
+        ctx.emit,
+        ctx.cancel,
+        ctx.run_id,
+        what,
+        use_gpu=not ctx.args.cpu,
+    ).summary()
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
     # writes nothing, so no DB (it can run before migrate); the GPU lock keeps it off a running analysis
@@ -179,6 +206,7 @@ COMMANDS: dict[str, Command] = {
     "analyze": Command(_analyze, lock="gpu"),
     # in the app's GPU slot (design doc 5.4): the lock keeps it off a running analysis, whose faces it reads
     "folder-stats": Command(_folder_stats, lock="gpu"),
+    "match-people": Command(_match_people, lock="gpu"),
     # no lock: they write only tool files under data_dir (each through a temporary file of its own), and the app
     # runs one at a time in its CPU slot (design doc 5.4)
     "thumbs": Command(_thumbs, lock=None),
@@ -223,6 +251,13 @@ def _parser() -> argparse.ArgumentParser:
         parents=[common],
         help="人物別のフォルダの統計を作り、役割を推定する（持ち主が決めた役割は変えない）",
     )
+    mp = sub.add_parser(
+        "match-people",
+        parents=[common],
+        help="振り分ける側のファイルの候補を作り直す（pairs・outliers はまだ無い）",
+    )
+    mp.add_argument("--what", default="pre,pairs,outliers", help="作るもの（pre,pairs,outliers。既定はすべて）")
+    mp.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
     th = sub.add_parser(
         "thumbs", parents=[common], help="未解析のファイルのサムネだけを作る（CPU。あるサムネは変えない）"
     )
