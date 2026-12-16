@@ -4,15 +4,17 @@
 //! the total size of its images; and images that leave the cache are released from the GPU at most
 //! [`RELEASE_PER_FRAME`] per frame (M0 results 5.1). The queue logic itself lives in `pmm-media`.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, FocusHandle, Focusable, ImageSource, KeyDownEvent, ObjectFit, RenderImage,
-    ScrollDelta, ScrollEvent, ScrollStrategy, StyledImage, UniformListScrollHandle, Window, div,
-    img, prelude::*, px, rgb, uniform_list,
+    App, Context, FocusHandle, Focusable, ImageSource, KeyDownEvent, ObjectFit, RenderImage, Rgba,
+    ScrollDelta, ScrollEvent, ScrollStrategy, SharedString, StyledImage, UniformListScrollHandle,
+    Window, canvas, div, img, prelude::*, px, rgb, uniform_list,
 };
 use pmm_media::cache::{ByteLru, CACHE_LIMIT_BYTES};
 use pmm_media::loader::{LOADER_THREADS, Loader};
@@ -31,6 +33,13 @@ const POLL: Duration = Duration::from_millis(8);
 /// Where the thumbnail of item `id` is.
 pub type ThumbPath = Arc<dyn Fn(u32) -> PathBuf + Send + Sync>;
 
+/// A word drawn on a cell (e.g. whether the file has a face).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Badge {
+    pub text: SharedString,
+    pub color: Rgba,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Key {
     id: u32,
@@ -42,6 +51,12 @@ type Image = (Arc<RenderImage>, usize);
 
 pub struct ThumbGrid {
     count: usize,
+    /// the ids of the cells; `None`: cell `i` is id `i`
+    items: Option<Arc<Vec<u32>>>,
+    badges: Vec<Option<Badge>>,
+    /// the width the grid was last laid out at (`None` before the first frame: the window's is used)
+    width: Rc<Cell<Option<f32>>>,
+    number_keys: bool,
     level: usize,
     scroll: UniformListScrollHandle,
     loader: Loader<Key, Arc<RenderImage>>,
@@ -81,6 +96,10 @@ impl ThumbGrid {
         });
         Self {
             count,
+            items: None,
+            badges: Vec::new(),
+            width: Rc::new(Cell::new(None)),
+            number_keys: true,
             level: 2,
             scroll: UniformListScrollHandle::new(),
             loader,
@@ -184,6 +203,34 @@ impl ThumbGrid {
         }
     }
 
+    /// Shows `items` (the ids the thumbnail paths are asked for) instead, with a badge per cell, from the top.
+    /// Images already decoded for an id are kept.
+    pub fn set_items(
+        &mut self,
+        items: Vec<u32>,
+        badges: Vec<Option<Badge>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.count = items.len();
+        self.items = Some(Arc::new(items));
+        self.badges = badges;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Whether `1`…`5` choose the cell size (off where the screen uses them).
+    pub fn set_number_keys(&mut self, on: bool) {
+        self.number_keys = on;
+    }
+
+    /// The ids shown, in order.
+    pub fn items(&self) -> Vec<u32> {
+        match &self.items {
+            Some(items) => items.as_ref().clone(),
+            None => (0..self.count as u32).collect(),
+        }
+    }
+
     fn render_rows(&mut self, range: Range<usize>) -> Vec<gpui::AnyElement> {
         let cell = LEVELS[self.level] as f32;
         let px_key = LEVELS[self.level];
@@ -192,20 +239,27 @@ impl ThumbGrid {
         let frame = self.frame_no;
         self.visible_rows = range.clone();
         let screen = range.len().max(1);
+        let items = self.items.clone();
 
         // Wanted: what is on screen, then two screens below and one above.
         let keys_in = |rows: Range<usize>| {
+            let items = items.clone();
             rows.flat_map(move |row| (0..cols).map(move |c| row * cols + c))
-                .take_while(move |id| *id < count)
-                .map(move |id| Key {
-                    id: id as u32,
-                    px: px_key,
+                .take_while(move |i| *i < count)
+                .map(move |i| {
+                    (
+                        i,
+                        Key {
+                            id: items.as_ref().map_or(i as u32, |v| v[i]),
+                            px: px_key,
+                        },
+                    )
                 })
         };
         let below = range.end..(range.end + screen * 2).min(self.total_rows());
         let above = range.start.saturating_sub(screen)..range.start;
         let mut wanted = Vec::new();
-        for key in keys_in(range.clone())
+        for (_, key) in keys_in(range.clone())
             .chain(keys_in(below))
             .chain(keys_in(above))
         {
@@ -225,15 +279,29 @@ impl ThumbGrid {
         let mut rows = Vec::with_capacity(range.len());
         for row in range {
             let mut row_el = div().flex().flex_row().gap(px(GAP)).h(px(cell + GAP));
-            for key in keys_in(row..row + 1) {
+            for (i, key) in keys_in(row..row + 1) {
                 shown += 1;
-                let mut cell_el = div().size(px(cell)).bg(rgb(0x3a3a3a));
+                let mut cell_el = div().relative().size(px(cell)).bg(rgb(0x3a3a3a));
                 if let Some((image, _)) = self.cache.get(&key, frame) {
                     loaded += 1;
                     cell_el = cell_el.child(
                         img(ImageSource::Render(image.clone()))
                             .size_full()
                             .object_fit(ObjectFit::Contain),
+                    );
+                }
+                if let Some(Some(b)) = self.badges.get(i) {
+                    cell_el = cell_el.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .bottom_0()
+                            .px_1()
+                            .bg(rgb(0x000000))
+                            .opacity(0.8)
+                            .text_xs()
+                            .text_color(b.color)
+                            .child(b.text.clone()),
                     );
                 }
                 row_el = row_el.child(cell_el);
@@ -249,7 +317,7 @@ impl ThumbGrid {
         match (k.modifiers.control, k.key.as_str()) {
             (true, "=" | "+" | "up") => self.set_level(self.level + 1, cx),
             (true, "-" | "down") => self.set_level(self.level.saturating_sub(1), cx),
-            (false, "1" | "2" | "3" | "4" | "5") => {
+            (false, "1" | "2" | "3" | "4" | "5") if self.number_keys => {
                 let n: usize = k.key.parse().unwrap_or(1);
                 self.set_level(n - 1, cx);
             }
@@ -295,8 +363,27 @@ impl Render for ThumbGrid {
         self.frame_no += 1;
         self.release_some(window);
         let cell = LEVELS[self.level] as f32;
-        let width = f32::from(window.viewport_size().width) - PAD * 2.0 - SCROLLBAR;
+        let laid_out = self
+            .width
+            .get()
+            .unwrap_or_else(|| f32::from(window.viewport_size().width));
+        let width = laid_out - PAD * 2.0 - SCROLLBAR;
         self.cols = ((width + GAP) / (cell + GAP)).floor().max(1.0) as usize;
+        let measured = self.width.clone();
+        let entity = cx.entity().downgrade();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let w = f32::from(bounds.size.width);
+                if measured.get() != Some(w) {
+                    measured.set(Some(w));
+                    // lay the columns out again for the real width
+                    let _ = entity.update(cx, |_, cx| cx.notify());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         if let Some(item) = self.pending_scroll_item.take() {
             self.scroll
                 .scroll_to_item(item / self.cols, ScrollStrategy::Top);
@@ -309,9 +396,11 @@ impl Render for ThumbGrid {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_scroll(cx.listener(Self::on_wheel))
+            .relative()
             .size_full()
             .p(px(PAD))
             .bg(rgb(0x1e1e1e))
+            .child(measure)
             .child(
                 uniform_list(
                     "thumbs",

@@ -87,8 +87,25 @@ pub struct SortIndex {
     /// the folders holding files directly, in path order, and those whose own files make a candidate
     folders: Vec<Key>,
     candidate_folders: HashSet<Key>,
+    /// each folder's files directly in it, and its path under the root as the disk spells it
+    direct: HashMap<Key, Vec<i64>>,
+    dir_names: HashMap<Key, String>,
+    /// the files the owner passed over (`skip`): never "has candidates"
+    skipped: HashSet<i64>,
     persons: HashMap<i64, Person>,
     lookup: Option<LookupSettings>,
+}
+
+/// A folder holding files to sort directly (the sorting screen's tree).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaceFolder {
+    pub key: Key,
+    /// the sorting place it is in
+    pub place: Key,
+    /// its path under the root, as the disk spells it
+    pub rel: String,
+    pub n_files: usize,
+    pub has_candidate: bool,
 }
 
 impl SortIndex {
@@ -132,7 +149,7 @@ impl SortIndex {
             .iter()
             .map(|r| (r.name.clone(), r.path.clone()))
             .collect();
-        Ok(SortIndex::build(
+        let mut ix = SortIndex::build(
             roots,
             places,
             files
@@ -142,7 +159,34 @@ impl SortIndex {
             sorting::candidates(conn)?,
             persons,
             settings.lookup,
-        ))
+        );
+        ix.set_skipped(pmm_db::verdicts::skipped(conn)?);
+        Ok(ix)
+    }
+
+    /// The files passed over; the folders' "has candidates" is judged again without them.
+    pub fn set_skipped(&mut self, skipped: HashSet<i64>) {
+        self.skipped = skipped;
+        self.judge_folders();
+    }
+
+    fn judge_folders(&mut self) {
+        let Some(lookup) = self.lookup else {
+            return;
+        };
+        self.candidate_folders = self
+            .folders
+            .iter()
+            .filter(|k| {
+                let files: Vec<i64> = self.direct[*k]
+                    .iter()
+                    .copied()
+                    .filter(|f| !self.skipped.contains(f))
+                    .collect();
+                judge(&files, &self.best, &self.same, &lookup).has_candidate
+            })
+            .cloned()
+            .collect();
     }
 
     /// The index of `files` (id, root, rel_path, analysed) with their candidates.
@@ -163,17 +207,27 @@ impl SortIndex {
         };
         let mut direct: HashMap<Key, Vec<i64>> = HashMap::new();
         for (id, root, rel, analysed) in files {
-            let low = rel.replace('/', "\\").to_lowercase();
+            let rel = rel.replace('/', "\\");
+            let low = rel.to_lowercase();
             ix.analysed.insert(id, analysed);
-            ix.paths.insert(id, (root.clone(), rel));
             let mut i = low.rfind('\\');
-            direct
-                .entry((
-                    root.clone(),
-                    i.map_or(String::new(), |i| low[..i].to_owned()),
-                ))
-                .or_default()
-                .push(id);
+            let dir_key = (
+                root.clone(),
+                i.map_or(String::new(), |i| low[..i].to_owned()),
+            );
+            // lower-casing keeps the byte offsets of the path's separators for the names Windows folds
+            // alike; the name is only shown, so a rare mismatch falls back to the lower-cased one
+            let spelled = rel
+                .rfind('\\')
+                .map_or(String::new(), |j| rel[..j].to_owned());
+            let shown = if spelled.to_lowercase() == dir_key.1 {
+                spelled
+            } else {
+                dir_key.1.clone()
+            };
+            ix.dir_names.entry(dir_key.clone()).or_insert(shown);
+            direct.entry(dir_key).or_default().push(id);
+            ix.paths.insert(id, (root.clone(), rel));
             while let Some(at) = i {
                 ix.under
                     .entry((root.clone(), low[..at].to_owned()))
@@ -208,13 +262,139 @@ impl SortIndex {
         }
         let mut folders: Vec<Key> = direct.keys().cloned().collect();
         folders.sort();
-        ix.candidate_folders = folders
-            .iter()
-            .filter(|k| judge(&direct[*k], &ix.best, &ix.same, &lookup).has_candidate)
-            .cloned()
-            .collect();
         ix.folders = folders;
+        ix.direct = direct;
+        ix.judge_folders();
         ix
+    }
+
+    /// The sorting places, as (key, what to call it): an `unsorted` root by its name, a `sort` folder by its
+    /// root and path.
+    pub fn places(&self) -> Vec<(Key, String)> {
+        self.places
+            .iter()
+            .map(|k| {
+                let name = if k.1.is_empty() {
+                    k.0.clone()
+                } else {
+                    let rel = self.dir_names.get(k).unwrap_or(&k.1);
+                    format!("{}\\{rel}", k.0)
+                };
+                (k.clone(), name)
+            })
+            .collect()
+    }
+
+    /// The place `key` is in.
+    fn place_of(&self, key: &Key) -> Option<Key> {
+        self.places
+            .iter()
+            .filter(|(root, rel)| {
+                *root == key.0
+                    && (rel.is_empty()
+                        || key.1 == *rel
+                        || key
+                            .1
+                            .strip_prefix(rel.as_str())
+                            .is_some_and(|r| r.starts_with('\\')))
+            })
+            // the deepest: a sort folder inside an unsorted root is its own place
+            .max_by_key(|(_, rel)| rel.len())
+            .cloned()
+    }
+
+    /// The folders holding files to sort directly, in path order.
+    pub fn place_folders(&self) -> Vec<PlaceFolder> {
+        self.folders
+            .iter()
+            .filter_map(|k| {
+                Some(PlaceFolder {
+                    key: k.clone(),
+                    place: self.place_of(k)?,
+                    rel: self
+                        .dir_names
+                        .get(k)
+                        .cloned()
+                        .unwrap_or_else(|| k.1.clone()),
+                    n_files: self.direct[k].len(),
+                    has_candidate: self.candidate_folders.contains(k),
+                })
+            })
+            .collect()
+    }
+
+    /// The view of the files directly in folder `key` (the sorting screen's), titled `title`.
+    pub fn folder_view(&self, key: &Key, title: &str) -> View {
+        let Some(lookup) = self.lookup else {
+            return View::outside();
+        };
+        let files = self.direct.get(key).cloned().unwrap_or_default();
+        let mut view = View {
+            kind: ViewKind::Ready,
+            title: title.to_owned(),
+            files,
+            ..View::outside()
+        };
+        if view.files.is_empty() {
+            view.kind = ViewKind::Empty;
+            return view;
+        }
+        view.n_face = view.files.iter().filter(|f| self.has_face(**f)).count();
+        view.n_unanalysed = view.files.iter().filter(|f| !self.analysed(**f)).count();
+        view.n_faceless = view.files.len() - view.n_face - view.n_unanalysed;
+        if view.n_face == 0 && view.n_unanalysed > 0 {
+            view.kind = ViewKind::NotAnalysed;
+            return view;
+        }
+        view.cands = judge(&view.files, &self.best, &self.same, &lookup).cands;
+        view.has_candidate = self.candidate_folders.contains(key);
+        view
+    }
+
+    pub fn analysed(&self, file: i64) -> bool {
+        self.analysed.get(&file).copied().unwrap_or(false)
+    }
+
+    /// The file has a face that was matched against the persons.
+    pub fn has_face(&self, file: i64) -> bool {
+        self.best.contains_key(&file)
+    }
+
+    pub fn is_skipped(&self, file: i64) -> bool {
+        self.skipped.contains(&file)
+    }
+
+    /// The file alone makes a candidate (a face at least `mid`, or a same file), and was not passed over.
+    pub fn file_has_candidate(&self, file: i64) -> bool {
+        !self.skipped.contains(&file)
+            && (self.rows.contains_key(&file) || self.same.contains_key(&file))
+    }
+
+    /// The file's path under its root.
+    pub fn rel_path(&self, file: i64) -> Option<&str> {
+        self.paths.get(&file).map(|(_, rel)| rel.as_str())
+    }
+
+    /// The next (or, not `forward`, the previous) folder with a candidate after `current`, wrapping round.
+    pub fn step_folder(&self, current: Option<&Key>, forward: bool) -> Option<Key> {
+        let cands: Vec<&Key> = self
+            .folders
+            .iter()
+            .filter(|k| self.candidate_folders.contains(*k))
+            .collect();
+        let pick = if forward {
+            cands
+                .iter()
+                .find(|k| current.is_none_or(|c| **k > c))
+                .or(cands.first())
+        } else {
+            cands
+                .iter()
+                .rev()
+                .find(|k| current.is_none_or(|c| **k < c))
+                .or(cands.last())
+        };
+        pick.map(|k| (*k).clone())
     }
 
     pub fn person(&self, id: i64) -> Option<&Person> {
@@ -590,6 +770,77 @@ mod tests {
             ix.next_folder(Some("X:\\人物別\\箱")).as_deref(),
             Some("X:\\Pre\\別")
         );
+    }
+
+    #[test]
+    fn the_sorting_screens_folders_and_their_views() {
+        let ix = index();
+        let got: Vec<(String, String, usize, bool)> = ix
+            .place_folders()
+            .into_iter()
+            .map(|f| {
+                (
+                    f.place.0.clone() + "|" + &f.place.1,
+                    f.rel,
+                    f.n_files,
+                    f.has_candidate,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Pre|".to_owned(), "別".to_owned(), 1, true),
+                ("Pre|".into(), "撮影".into(), 3, true),
+                ("Pre|".into(), "撮影\\下".into(), 1, false),
+                ("Pre|".into(), "未".into(), 1, false),
+                ("人物別|箱".into(), "箱".into(), 1, true),
+            ]
+        );
+        assert_eq!(
+            ix.places()
+                .iter()
+                .map(|(_, n)| n.as_str())
+                .collect::<Vec<_>>(),
+            ["Pre", "人物別\\箱"]
+        );
+        // only the folder's own files (not 撮影\下)
+        let v = ix.folder_view(&key("Pre", "撮影"), "撮影");
+        assert_eq!(v.files, [1, 2, 3]);
+        assert!(v.has_candidate);
+        assert_eq!(v.cands[0].person, 1);
+        assert!(ix.file_has_candidate(1) && !ix.file_has_candidate(4));
+        assert_eq!(ix.rel_path(1), Some("撮影\\A.jpg"));
+    }
+
+    #[test]
+    fn a_folder_passed_over_has_no_candidate_and_j_k_go_round() {
+        let mut ix = index();
+        let (bes, sat, hako) = (key("Pre", "別"), key("Pre", "撮影"), key("人物別", "箱"));
+        assert_eq!(ix.step_folder(None, true), Some(bes.clone()));
+        assert_eq!(ix.step_folder(Some(&bes), true), Some(sat.clone()));
+        assert_eq!(
+            ix.step_folder(Some(&hako), true),
+            Some(bes.clone()),
+            "round"
+        );
+        assert_eq!(
+            ix.step_folder(Some(&bes), false),
+            Some(hako.clone()),
+            "round back"
+        );
+        // from a folder without a candidate
+        assert_eq!(
+            ix.step_folder(Some(&key("Pre", "撮影\\下")), false),
+            Some(sat.clone())
+        );
+
+        ix.set_skipped(HashSet::from([1, 2, 3]));
+        assert_eq!(ix.step_folder(Some(&bes), true), Some(hako));
+        let v = ix.folder_view(&sat, "撮影");
+        assert!(!v.has_candidate, "passed over");
+        assert_eq!(v.cands[0].person, 1, "the candidates are still shown");
+        assert!(ix.is_skipped(1) && !ix.file_has_candidate(1));
     }
 
     #[test]
