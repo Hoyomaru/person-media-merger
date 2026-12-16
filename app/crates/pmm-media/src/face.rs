@@ -14,6 +14,8 @@ pub const GRID_COLS: u32 = 3;
 pub const GRID_CELLS: u32 = 9;
 /// The size the old pmm showed faces at.
 pub const FACE_PX: u32 = 112;
+/// The size the screens ask `pmm-worker crops` for (its default).
+pub const CROP_PX: u32 = 160;
 /// The margin round the box, as a share of its longer side from the middle (`_cut`).
 const MARGIN: f64 = 0.65;
 

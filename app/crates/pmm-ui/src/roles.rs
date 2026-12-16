@@ -12,12 +12,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, RenderImage, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Window,
+    div, prelude::*, px,
 };
 
 use pmm_db::folders::Folder;
 
+use crate::faces::FaceCache;
 use crate::session::{Session, role_label};
 use crate::theme;
 use crate::tree::{Tree, TreeNode};
@@ -161,14 +162,14 @@ pub struct RolesScreen {
     generation: u64,
     loading: bool,
     error: Option<String>,
-    faces: HashMap<i64, Option<Arc<RenderImage>>>,
-    asked: HashSet<i64>,
+    faces: Entity<FaceCache>,
     _subs: Vec<Subscription>,
 }
 
 impl RolesScreen {
     pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| Tree::new(vec![TreeNode::new("読んでいます…", None)], cx));
+        let faces = cx.new(|cx| FaceCache::new(session.clone(), cx));
         let subs = vec![
             cx.observe(&session, |this: &mut Self, s, cx| {
                 let g = s.read(cx).generation;
@@ -182,6 +183,7 @@ impl RolesScreen {
                 this.want_faces(cx);
                 cx.notify();
             }),
+            cx.observe(&faces, |_, _, cx| cx.notify()),
         ];
         let mut r = RolesScreen {
             generation: session.read(cx).generation,
@@ -192,8 +194,7 @@ impl RolesScreen {
             check_only: None,
             loading: false,
             error: None,
-            faces: HashMap::new(),
-            asked: HashSet::new(),
+            faces,
             _subs: subs,
         };
         r.reload(cx);
@@ -319,29 +320,8 @@ impl RolesScreen {
         let Some(f) = self.selected(cx) else {
             return;
         };
-        let ids: Vec<i64> = f
-            .top_face_ids
-            .iter()
-            .copied()
-            .filter(|i| !self.asked.contains(i))
-            .collect();
-        if ids.is_empty() {
-            return;
-        }
-        self.asked.extend(&ids);
-        let s = self.session.read(cx);
-        let (ro, data_dir) = (s.ro(), s.data_dir.clone());
-        let work = cx
-            .background_executor()
-            .spawn(async move { crate::faces::load(&ro, &data_dir, ids) });
-        cx.spawn(async move |this, cx| {
-            let got = work.await;
-            let _ = this.update(cx, |r, cx| {
-                r.faces.extend(got);
-                cx.notify();
-            });
-        })
-        .detach();
+        let ids = f.top_face_ids.clone();
+        self.faces.update(cx, |f, cx| f.want(ids, cx));
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -403,8 +383,7 @@ impl RolesScreen {
             .top_face_ids
             .iter()
             .map(|id| {
-                crate::faces::face_box(self.faces.get(id).cloned().flatten(), FACE_SHOWN)
-                    .into_any_element()
+                crate::faces::face_box(self.faces.read(cx).get(*id), FACE_SHOWN).into_any_element()
             })
             .collect();
         let no_faces = faces.is_empty() && f.n_tree.is_some();

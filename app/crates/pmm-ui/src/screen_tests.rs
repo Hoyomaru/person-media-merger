@@ -4,6 +4,7 @@
 use gpui::{AppContext, Entity, Focusable, TestApp, TestAppWindow};
 use pmm_shell::Reading;
 
+use crate::faces::FaceCache;
 use crate::main_window::{MainWindow, Screen};
 use crate::process::{ProcessScreen, chain_line};
 use crate::record::RecordScreen;
@@ -692,7 +693,17 @@ fn sort_screen(
     app: &mut TestApp,
     name: &str,
 ) -> (Temp, Entity<Session>, TestAppWindow<SortScreen>) {
-    let (t, parts) = test_support::make(name);
+    sort_screen_with(app, name, |_, _| {})
+}
+
+/// [`sort_screen`], with `setup` changing the parts first.
+fn sort_screen_with(
+    app: &mut TestApp,
+    name: &str,
+    setup: impl FnOnce(&Temp, &mut crate::session::Parts),
+) -> (Temp, Entity<Session>, TestAppWindow<SortScreen>) {
+    let (t, mut parts) = test_support::make(name);
+    setup(&t, &mut parts);
     for (dir, f) in [("別", "d.jpg"), ("残り", "c.jpg")] {
         let d = t.nas().join("Pre").join(dir);
         std::fs::create_dir_all(&d).unwrap();
@@ -973,4 +984,93 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.read(|m, _| assert_eq!(m.screen, Screen::Process));
     win.simulate_keystrokes("ctrl-3");
     win.read(|m, _| assert_eq!(m.screen, Screen::Roles));
+}
+
+fn pictures(app: &TestApp, s: &Entity<Session>) -> u64 {
+    app.read(|cx| s.read(cx).pictures)
+}
+
+#[test]
+fn the_sort_screen_asks_thumbs_for_the_files_not_analysed_it_cannot_show() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = sort_screen_with(&mut app, "thumbs", |t, parts| {
+        parts.worker = Some(test_support::fake_worker(t));
+        let d = t.nas().join("Pre").join("別");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("e.jpg"), "e").unwrap();
+        parts
+            .db
+            .execute_batch(
+                "INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES (6, 'Pre', '別\\e.jpg', 'image', 'pending');",
+            )
+            .unwrap();
+    });
+    // 別: d.jpg (4, analysed) and e.jpg (6, not), neither with a thumbnail
+    win.simulate_keystrokes("j");
+    win.read(|w, _| assert_eq!(w.shown(), [4, 6]));
+    until(&mut app, "thumbs ends", |app| {
+        win.draw();
+        pictures(app, &s) == 1
+    });
+    let args = test_support::fake_args(&t);
+    assert_eq!(args.len(), 1, "{args:?}");
+    assert!(
+        args[0].starts_with("thumbs --data-dir") && args[0].ends_with("--file-ids [6]"),
+        "only the file not analysed: {args:?}"
+    );
+
+    // the thumbnail is there now; the grid shows it once a thumbs job ended again, and 6 is not asked twice
+    test_support::write_jpeg(&pmm_media::face::thumb_path(&t.data(), 6), 64);
+    app.update(|cx| s.update(cx, |s, cx| s.ask_thumbs([99], cx)));
+    until(&mut app, "the thumbnail is shown", |app| {
+        win.draw();
+        pictures(app, &s) == 2 && win.read(|w, cx| w.grid.read(cx).visible_loaded()) == (1, 2)
+    });
+    let args = test_support::fake_args(&t);
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert!(args[1].ends_with("--file-ids [99]"), "{args:?}");
+}
+
+#[test]
+fn faces_without_a_crop_are_asked_of_crops_and_read_again_once_made() {
+    let mut app = TestApp::new();
+    let (t, mut parts) = test_support::make("crops");
+    parts.worker = Some(test_support::fake_worker(&t));
+    parts
+        .db
+        .execute_batch(
+            "UPDATE files SET width = 64, height = 64 WHERE id = 1;
+             INSERT INTO frames (id, file_id, idx) VALUES (100, 1, 0);
+             INSERT INTO faces (id, file_id, frame_id, x1, y1, x2, y2) VALUES (10, 1, 100, 16, 16, 48, 48);",
+        )
+        .unwrap();
+    test_support::write_jpeg(&pmm_media::face::thumb_path(&t.data(), 1), 64);
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let faces = app.update(|cx| cx.new(|cx| FaceCache::new(s.clone(), cx)));
+    // 99 is no face: nothing to ask for it
+    app.update(|cx| faces.update(cx, |f, cx| f.want([10, 99, 10], cx)));
+    until(&mut app, "crops ends", |app| pictures(app, &s) == 1);
+    let args = test_support::fake_args(&t);
+    assert_eq!(args.len(), 1, "{args:?}");
+    assert!(
+        args[0].starts_with("crops --data-dir") && args[0].ends_with("--face-ids [10] --size 160"),
+        "{args:?}"
+    );
+    app.read(|cx| {
+        let f = faces.read(cx);
+        assert!(f.is_cut(10));
+        assert!(f.get(10).is_some(), "cut from the thumbnail meanwhile");
+        assert!(f.get(99).is_none());
+    });
+
+    // the crop is there now; it is read once a job of the CPU slot ended again, and 10 is not asked twice
+    let crop = pmm_media::face::crop_path(&t.data(), 10, pmm_media::face::CROP_PX);
+    test_support::write_jpeg(&crop, pmm_media::face::CROP_PX);
+    app.update(|cx| s.update(cx, |s, cx| s.ask_thumbs([99], cx)));
+    until(&mut app, "the crop is read", |app| {
+        pictures(app, &s) == 2 && app.read(|cx| !faces.read(cx).is_cut(10))
+    });
+    assert_eq!(test_support::fake_ran(&t), ["crops", "thumbs"]);
+    let kinds: Vec<JobKind> = app.read(|cx| s.read(cx).jobs.iter().map(|j| j.kind).collect());
+    assert_eq!(kinds, [JobKind::Thumbs, JobKind::Crops]);
 }

@@ -28,6 +28,8 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 # Headless tests on TestApp (fake platform; no window is shown). M1 plan, A6.
 gpui = { workspace = true, features = ["test-support"] }
+# made-up thumbnails and crops for the tests
+image.workspace = true
 # tests/snapshot.rs (#[ignore]): the real Direct3D renderer offers Window::render_to_image.
 gpui_platform.workspace = true
 gpui_platform_windows = { workspace = true, features = ["d3d11", "test-support"] }

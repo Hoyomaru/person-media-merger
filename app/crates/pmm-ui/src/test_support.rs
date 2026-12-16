@@ -37,6 +37,7 @@ pub fn fake_worker(t: &Temp) -> session::WorkerCommand {
             r#"echo {{"v":1,"t":"hello","ts":"{TS}","cmd":"%1","run_id":1,"worker_version":"0.0.0-fake","schema_version":"1","pid":1}}"#
         ),
         r#">>"%~dp0ran.txt" echo %1"#.to_owned(),
+        r#">>"%~dp0args.txt" echo %*"#.to_owned(),
         r#"if exist "%~dp0fail-%1" goto fail"#.to_owned(),
         format!(r#"echo {{"v":1,"t":"result","ts":"{TS}","done":1}}"#),
         format!(r#"echo {{"v":1,"t":"bye","ts":"{TS}","status":"done","elapsed_s":0.1}}"#),
@@ -60,6 +61,23 @@ pub fn fake_ran(t: &Temp) -> Vec<String> {
         .lines()
         .map(|l| l.trim().to_owned())
         .collect()
+}
+
+/// The whole command lines the fake worker ran, in order, without the quotes cmd.exe needs round JSON.
+pub fn fake_args(t: &Temp) -> Vec<String> {
+    std::fs::read_to_string(t.0.join("args.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().replace('"', ""))
+        .collect()
+}
+
+/// Writes a made-up grey JPEG `size` pixels square at `path` (a thumbnail or a crop).
+pub fn write_jpeg(path: &Path, size: u32) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image::RgbImage::from_pixel(size, size, image::Rgb([128, 128, 128]))
+        .save_with_format(path, image::ImageFormat::Jpeg)
+        .unwrap();
 }
 
 fn toml_str(p: &Path) -> String {
