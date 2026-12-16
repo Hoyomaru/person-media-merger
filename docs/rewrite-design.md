@@ -489,8 +489,8 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `folder-stats` | 人物別ルートのフォルダの統計と、役割の推定（下記） | files, faces, face シャード, folders | folders（統計と推定の列）, worker_runs |
 | `match-people [--what pre,pairs,outliers]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face シャード, folders, persons, verdicts | 上の 3 表, worker_runs |
 | `framegrab` | 切り抜きの粗探索＋精査（現行 `pmm framegrab`） | files, frames, dino シャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
-| `thumbs --file-ids <JSON>\|-` | 未解析のファイルのサムネだけを作る（CPU） | NAS | thumbs/ |
-| `crops --face-ids <JSON>\|- [--size 160]` | 顔の切り抜きを `data_dir/crops/<id//1000>/<id>_<size>.jpg` に作る（元のファイルから） | faces, NAS | crops/ |
+| `thumbs --file-ids <JSON>\|-` | 未解析のファイルのサムネだけを作る（CPU）。あるサムネは置き換えない（解析が作った動画の 3×3 は顔の切り抜きの元なので、ほかのコマで作り直さない） | NAS | thumbs/ |
+| `crops --face-ids <JSON>\|- [--size 160]` | 顔の切り抜きを `data_dir/crops/<id//1000>/<id>_<size>.jpg` に作る（元のファイルから）。解析済みのファイルの顔だけ（変わったファイルの顔は位置がわからないので `failed`） | faces, NAS | crops/ |
 | `serve` | 常駐して stdin の要求に答える（4.5 節） | faces, face シャード, persons, folders | なし |
 | `migrate ...` | 2.6 節 | 旧 DB, 旧 data_dir | 新 DB, 新 data_dir |
 
@@ -536,7 +536,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 {"v":1,"t":"bye","ts":"...","status":"done","elapsed_s":131.5}
 ```
 
-`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, pairs, outliers}`、`framegrab` は `{candidates, matched, not_grab, errors, processed}`、`thumbs`/`crops` は `{made, failed}`、`migrate` は `{dry_run, counts:{files, frames, faces, feature_shards, framegrab_matches, framegrab_checked}, framegrab_skipped, shards:{files, bytes}, free_bytes, unknown_roots, fp_settings_differ}`（`--dry-run` でないときは加えて `run_id, thumbs:{linked, copied}, fp_settings_copied, vectors_checked`。`unknown_roots` は新しい設定の `[[roots]]` にない旧 DB のルート、`fp_settings_differ` は動画の指紋の設定が旧 DB と違うこと。どちらも `item` の `warn` 行も出し、止まらない）。
+`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, pairs, outliers}`、`framegrab` は `{candidates, matched, not_grab, errors, processed}`、`thumbs`/`crops` は `{made, skipped, failed}`（`skipped` は、`thumbs` では解析済み・サムネがある・画像と動画の行がないもの、`crops` では DB にない顔。`failed` は 1 件ずつ `item` の `warn` も出す）、`migrate` は `{dry_run, counts:{files, frames, faces, feature_shards, framegrab_matches, framegrab_checked}, framegrab_skipped, shards:{files, bytes}, free_bytes, unknown_roots, fp_settings_differ}`（`--dry-run` でないときは加えて `run_id, thumbs:{linked, copied}, fp_settings_copied, vectors_checked`。`unknown_roots` は新しい設定の `[[roots]]` にない旧 DB のルート、`fp_settings_differ` は動画の指紋の設定が旧 DB と違うこと。どちらも `item` の `warn` 行も出し、止まらない）。
 
 形式は `schema/worker_protocol.json`（JSON Schema）に書き、Python は出す行を、Rust は受け取る行をテストで突き合わせる。
 

@@ -100,7 +100,7 @@ def _probe(ctx: Context) -> dict[str, Any]:
     return probe.probe(models.path(ctx.data_dir), models.use_fp16, ctx.emit, ctx.cancel)
 
 
-def _file_ids(text: str | None) -> list[int] | None:
+def _file_ids(text: str | None, flag: str = "--file-ids") -> list[int] | None:
     if text is None:
         return None
     try:
@@ -108,7 +108,7 @@ def _file_ids(text: str | None) -> list[int] | None:
     except ValueError:
         ids = None
     if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) and i > 0 for i in ids):
-        raise WorkerError(ExitCode.BAD_ARGS, "config", "--file-ids は正の整数の JSON 配列にしてください", repr(text))
+        raise WorkerError(ExitCode.BAD_ARGS, "config", f"{flag} は正の整数の JSON 配列にしてください", repr(text))
     return ids
 
 
@@ -145,12 +145,36 @@ def _analyze(ctx: Context) -> dict[str, Any]:
     return report.summary()
 
 
+def _thumbs(ctx: Context) -> dict[str, Any]:
+    from pmm_worker import thumbnails  # heavy (PyAV, OpenCV): only for this command
+
+    ids = _file_ids(ctx.args.file_ids) or []
+    return thumbnails.make_thumbs(ctx.conn, config.load(ctx.config), ctx.data_dir, ids, ctx.emit, ctx.cancel).summary()
+
+
+def _crops(ctx: Context) -> dict[str, Any]:
+    from pmm_worker import crops  # heavy (PyAV, OpenCV): only for this command
+
+    ids = _file_ids(ctx.args.face_ids, "--face-ids") or []
+    if ctx.args.size > crops.MAX_SIZE:
+        raise WorkerError(
+            ExitCode.BAD_ARGS, "config", f"--size は {crops.MAX_SIZE} 以下にしてください", str(ctx.args.size)
+        )
+    return crops.make_crops(
+        ctx.conn, config.load(ctx.config), ctx.data_dir, ids, ctx.args.size, ctx.emit, ctx.cancel
+    ).summary()
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
     # writes nothing, so no DB (it can run before migrate); the GPU lock keeps it off a running analysis
     "probe": Command(_probe, lock="gpu", opens_db=False),
     "scan": Command(_scan, lock="fs"),
     "analyze": Command(_analyze, lock="gpu"),
+    # no lock: they write only tool files under data_dir (each through a temporary file of its own), and the app
+    # runs one at a time in its CPU slot (design doc 5.4)
+    "thumbs": Command(_thumbs, lock=None),
+    "crops": Command(_crops, lock=None),
     "migrate": Command(_migrate, lock="fs", opens_db=False),
     # no lock: a lock file would be written into the folder that has to stay empty until demo checks it
     "demo": Command(_demo, lock=None, opens_db=False),
@@ -186,6 +210,13 @@ def _parser() -> argparse.ArgumentParser:
     an = sub.add_parser("analyze", parents=[common], help="未解析の画像と動画を解析する（顔・場面のベクトル・サムネ）")
     an.add_argument("--file-ids", help="解析するファイルの id（JSON の配列。既定は未解析のすべて）")
     an.add_argument("--limit", type=_positive, help="解析するファイルの数の上限")
+    th = sub.add_parser(
+        "thumbs", parents=[common], help="未解析のファイルのサムネだけを作る（CPU。あるサムネは変えない）"
+    )
+    th.add_argument("--file-ids", required=True, help="ファイルの id（JSON の配列）")
+    cr = sub.add_parser("crops", parents=[common], help="顔の切り抜きを元のファイルから作る（data_dir/crops）")
+    cr.add_argument("--face-ids", required=True, help="顔の id（JSON の配列）")
+    cr.add_argument("--size", type=_positive, default=160, help="切り抜きの一辺（px。既定は 160）")
     mg = sub.add_parser(
         "migrate",
         parents=[config_arg],
