@@ -5,6 +5,7 @@
 //! [`RELEASE_PER_FRAME`] per frame (M0 results 5.1). The queue logic itself lives in `pmm-media`.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -12,9 +13,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, FocusHandle, Focusable, ImageSource, KeyDownEvent, ObjectFit, RenderImage, Rgba,
-    ScrollDelta, ScrollEvent, ScrollStrategy, SharedString, StyledImage, UniformListScrollHandle,
-    Window, canvas, div, img, prelude::*, px, rgb, uniform_list,
+    App, Context, FocusHandle, Focusable, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
+    ObjectFit, RenderImage, Rgba, ScrollDelta, ScrollEvent, ScrollStrategy, SharedString,
+    StyledImage, UniformListScrollHandle, Window, canvas, div, img, prelude::*, px, rgb,
+    uniform_list,
 };
 use pmm_media::cache::{ByteLru, CACHE_LIMIT_BYTES};
 use pmm_media::loader::{LOADER_THREADS, Loader};
@@ -57,6 +59,9 @@ pub struct ThumbGrid {
     /// the width the grid was last laid out at (`None` before the first frame: the window's is used)
     width: Rc<Cell<Option<f32>>>,
     number_keys: bool,
+    /// the cells chosen (by click, `Ctrl`+click or [`ThumbGrid::select_all`]), and the last one clicked
+    selected: BTreeSet<usize>,
+    cursor: usize,
     level: usize,
     scroll: UniformListScrollHandle,
     loader: Loader<Key, Arc<RenderImage>>,
@@ -100,6 +105,8 @@ impl ThumbGrid {
             badges: Vec::new(),
             width: Rc::new(Cell::new(None)),
             number_keys: true,
+            selected: BTreeSet::new(),
+            cursor: 0,
             level: 2,
             scroll: UniformListScrollHandle::new(),
             loader,
@@ -214,8 +221,64 @@ impl ThumbGrid {
         self.count = items.len();
         self.items = Some(Arc::new(items));
         self.badges = badges;
+        self.selected.clear();
+        self.cursor = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    /// The id of cell `i`.
+    pub fn item(&self, i: usize) -> Option<u32> {
+        if i >= self.count {
+            return None;
+        }
+        Some(self.items.as_ref().map_or(i as u32, |v| v[i]))
+    }
+
+    /// The ids of the chosen cells, in order.
+    pub fn selected_items(&self) -> Vec<u32> {
+        self.selected.iter().filter_map(|i| self.item(*i)).collect()
+    }
+
+    /// Chooses every cell, or none when all are chosen already.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if self.count > 0 && self.selected.len() == self.count {
+            self.selected.clear();
+        } else {
+            self.selected = (0..self.count).collect();
+        }
+        cx.notify();
+    }
+
+    /// A click on cell `i`: it alone is chosen, or with `toggle` (`Ctrl`) it is added or taken out.
+    pub fn click(&mut self, i: usize, toggle: bool, cx: &mut Context<Self>) {
+        if i >= self.count {
+            return;
+        }
+        if toggle {
+            if !self.selected.remove(&i) {
+                self.selected.insert(i);
+            }
+        } else {
+            self.selected = BTreeSet::from([i]);
+        }
+        self.cursor = i;
+        cx.notify();
+    }
+
+    /// The cell clicked last (the one `Space` shows large).
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Makes cell `i` the cursor and scrolls to it.
+    pub fn set_cursor(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.count {
+            self.cursor = i;
+            self.scroll
+                .scroll_to_item(i / self.cols.max(1), ScrollStrategy::Nearest);
+            cx.notify();
+        }
     }
 
     /// Whether `1`…`5` choose the cell size (off where the screen uses them).
@@ -231,7 +294,11 @@ impl ThumbGrid {
         }
     }
 
-    fn render_rows(&mut self, range: Range<usize>) -> Vec<gpui::AnyElement> {
+    fn render_rows(
+        &mut self,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let cell = LEVELS[self.level] as f32;
         let px_key = LEVELS[self.level];
         let cols = self.cols;
@@ -281,7 +348,19 @@ impl ThumbGrid {
             let mut row_el = div().flex().flex_row().gap(px(GAP)).h(px(cell + GAP));
             for (i, key) in keys_in(row..row + 1) {
                 shown += 1;
-                let mut cell_el = div().relative().size(px(cell)).bg(rgb(0x3a3a3a));
+                let mut cell_el = div()
+                    .relative()
+                    .size(px(cell))
+                    .bg(rgb(0x3a3a3a))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |g, ev: &MouseDownEvent, _, cx| {
+                            g.click(i, ev.modifiers.control, cx);
+                        }),
+                    );
+                if self.selected.contains(&i) {
+                    cell_el = cell_el.border_2().border_color(crate::theme::accent());
+                }
                 if let Some((image, _)) = self.cache.get(&key, frame) {
                     loaded += 1;
                     cell_el = cell_el.child(
@@ -405,7 +484,7 @@ impl Render for ThumbGrid {
                 uniform_list(
                     "thumbs",
                     self.total_rows(),
-                    cx.processor(|this, range: Range<usize>, _, _| this.render_rows(range)),
+                    cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
                 )
                 .track_scroll(&self.scroll)
                 .size_full(),
