@@ -740,6 +740,8 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 
 ### M2 解析・役割・候補 ＋ 振り分け画面 → **本番の切り替え**
 
+順番と確かめ方は [rewrite-m2-plan.md](rewrite-m2-plan.md)。
+
 - `pmm-worker` に `analyze`・`folder-stats`・`match-people`（pre）・`thumbs`・`crops`・`probe` を切り出す
 - 人物の行の同期（`folder-stats` の後）と「フォルダの役割」画面
 - 振り分け画面（Pre と振り分けフォルダ、「残り」、顔なしファイルのフォルダ単位の扱い）
