@@ -9,6 +9,7 @@ use crate::process::{ProcessScreen, chain_line};
 use crate::record::RecordScreen;
 use crate::roles::RolesScreen;
 use crate::session::{ChainState, JobKind, Session, WorkerCommand};
+use crate::sort::SortScreen;
 use crate::test_support::{self, Temp};
 use crate::text_input::bind_keys;
 use crate::watch::WatchWindow;
@@ -685,6 +686,136 @@ fn ten_thousand_folders_do_not_hold_the_screen_up() {
     }
 }
 
+/// The 振り分け screen on the made-up data_dir, with two more folders in Pre: 別 (d.jpg, a candidate of 山田)
+/// and 残り (c.jpg, analysed, no candidate).
+fn sort_screen(
+    app: &mut TestApp,
+    name: &str,
+) -> (Temp, Entity<Session>, TestAppWindow<SortScreen>) {
+    let (t, parts) = test_support::make(name);
+    for (dir, f) in [("別", "d.jpg"), ("残り", "c.jpg")] {
+        let d = t.nas().join("Pre").join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(f), f).unwrap();
+    }
+    parts
+        .db
+        .execute_batch(
+            "INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES
+                 (4, 'Pre', '別\\d.jpg', 'image', 'done'),
+                 (5, 'Pre', '残り\\c.jpg', 'image', 'done');
+             INSERT INTO match_candidates VALUES (4, 1, 1, 0.8, 'face', NULL, NULL, 1);",
+        )
+        .unwrap();
+    app.update(bind_keys);
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| {
+        let r = SortScreen::new(s2, cx);
+        window.focus(&r.focus_handle(cx), cx);
+        r
+    });
+    app.run_until_parked();
+    win.draw();
+    (t, s, win)
+}
+
+fn sort_folder(win: &TestAppWindow<SortScreen>) -> Option<String> {
+    win.read(|w, _| w.folder().map(|k| k.1.clone()))
+}
+
+#[test]
+fn the_sort_screen_moves_steps_passes_over_and_shows_the_rest() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = sort_screen(&mut app, "sort");
+    // the top, Pre, 別, 撮影, 残り; nothing chosen yet
+    assert_eq!(win.read(|w, cx| w.tree.read(cx).visible().len()), 5);
+    assert_eq!(sort_folder(&win), None);
+
+    // J / K: the folders with a candidate, round
+    win.simulate_keystrokes("j");
+    assert_eq!(sort_folder(&win).as_deref(), Some("別"));
+    win.read(|w, _| assert_eq!(w.view().files, [4]));
+    win.simulate_keystrokes("j");
+    assert_eq!(sort_folder(&win).as_deref(), Some("撮影"));
+    win.simulate_keystrokes("j");
+    assert_eq!(
+        sort_folder(&win).as_deref(),
+        Some("別"),
+        "残り has none: round"
+    );
+    win.simulate_keystrokes("k");
+    assert_eq!(sort_folder(&win).as_deref(), Some("撮影"));
+    win.read(|w, cx| {
+        assert_eq!(w.view().files, [1, 2]);
+        assert_eq!(w.grid.read(cx).items(), [1, 2]);
+        assert_eq!(
+            s.read(cx)
+                .index
+                .person(w.view().cands[0].person)
+                .unwrap()
+                .name,
+            "山田"
+        );
+    });
+
+    // 1: the folder's files go to 山田; the screen goes on to the next folder with a candidate
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    let dest = t.nas().join("人物別").join("山田");
+    assert!(
+        dest.join("a.jpg").is_file()
+            && dest.join("a.jpg.xmp").is_file()
+            && dest.join("b.jpg").is_file()
+    );
+    assert!(app.read(|cx| {
+        s.read(cx)
+            .note
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("2 件移しました")
+    }));
+    assert_eq!(sort_folder(&win).as_deref(), Some("別"));
+
+    // S: 別 is passed over; it no longer has a candidate, and J finds none
+    win.simulate_keystrokes("s");
+    app.run_until_parked();
+    let skips: i64 = app.read(|cx| {
+        s.read(cx)
+            .ro()
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM verdicts WHERE kind = 'skip' AND file_id = 4",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    });
+    assert_eq!(skips, 1);
+    win.read(|w, _| assert!(!w.view().has_candidate && !w.view().cands.is_empty()));
+    assert_eq!(
+        app.read(|cx| s.read(cx).index.step_folder(None, true)),
+        None
+    );
+
+    // 「残り」: only what has no candidate (別 passed over, 残り)
+    win.simulate_keystrokes("l");
+    win.read(|w, cx| {
+        assert!(w.rest());
+        assert_eq!(w.tree.read(cx).visible().len(), 4, "the top, Pre, 別, 残り");
+        assert_eq!(w.shown(), [4]);
+    });
+    assert_eq!(sort_folder(&win).as_deref(), Some("別"));
+
+    // S again takes it back: 別 has a candidate again and leaves 「残り」
+    win.simulate_keystrokes("s");
+    app.run_until_parked();
+    win.read(|w, cx| assert_eq!(w.tree.read(cx).visible().len(), 3, "the top, Pre, 残り"));
+    assert!(app.read(|cx| s.read(cx).index.step_folder(None, true).is_some()));
+}
+
 #[test]
 fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     let mut app = TestApp::new();
@@ -695,8 +826,10 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.simulate_keystrokes("ctrl-8");
     win.read(|m, _| assert_eq!(m.screen, Screen::Record));
     // a screen not made yet does nothing
-    win.simulate_keystrokes("ctrl-1");
+    win.simulate_keystrokes("ctrl-2");
     win.read(|m, _| assert_eq!(m.screen, Screen::Record));
+    win.simulate_keystrokes("ctrl-1");
+    win.read(|m, _| assert_eq!(m.screen, Screen::Sort));
     win.simulate_keystrokes("ctrl-9");
     win.read(|m, _| assert_eq!(m.screen, Screen::Process));
     win.simulate_keystrokes("ctrl-3");

@@ -808,6 +808,37 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Passes `files` over (`on`, `S` on the sorting screen) or takes that back, on the background executor.
+    pub fn set_skip(&mut self, files: Vec<i64>, on: bool, title: String, cx: &mut Context<Self>) {
+        let db = self.db.clone();
+        let work = cx.background_executor().spawn(async move {
+            let mut conn = db.lock().unwrap();
+            pmm_db::verdicts::set_skip(&mut conn, &files, on)
+        });
+        cx.spawn(async move |this, cx| {
+            let got = work.await;
+            let _ = this.update(cx, |s, cx| {
+                match got {
+                    Ok(n) if on => s.set_note(
+                        format!("{title} の {n} 件を見送りました（もう一度 S で戻せます）"),
+                        None,
+                        false,
+                    ),
+                    Ok(n) => s.set_note(
+                        format!("{title} の {n} 件の見送りを戻しました"),
+                        None,
+                        false,
+                    ),
+                    Err(e) => s.set_note(format!("見送りを書けません: {e}"), None, true),
+                }
+                s.reload(cx);
+            });
+        })
+        .detach();
+    }
+}
+
 /// The words of `folders.role` (design doc 6.3).
 pub fn role_label(role: &str) -> &str {
     match role {

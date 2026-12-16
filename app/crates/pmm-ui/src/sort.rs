@@ -1,0 +1,657 @@
+//! The 振り分け screen (design doc 6.3, M2 plan 2.12): the sorting places as a tree on the left (each folder
+//! holding files to sort, with how many and whether they make a candidate), the chosen folder's files as a grid
+//! in the middle, and its three candidate persons on the right. A move works as in the watch window: it says
+//! what it did in one line, with 「元に戻す」 for a few seconds.
+//!
+//! The screen shows a folder's own files (not those of the folders below it), as `J`/`K` judge them.
+//!
+//! Keys (the tree has the focus): the tree's (`↑` `↓` `←` `→` …), `1` `2` `3` move to that candidate,
+//! `J`/`K` the next / previous folder with a candidate, `S` passes the folder over (again: takes it back),
+//! `F` whether the files without a face go too, `L` 「残り」 (only what has no candidate), `Ctrl+Z` takes back
+//! the move just made.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, RenderImage, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+
+use pmm_domain::lookup::Cand;
+use pmm_domain::sorting::{SortIndex, View, ViewKind};
+
+use crate::session::Session;
+use crate::theme;
+use crate::thumb_grid::{Badge, ThumbGrid};
+use crate::tree::{Tree, TreeNode};
+
+type Key = (String, String);
+
+const FACE_SHOWN: f32 = 64.;
+const TICK: Duration = Duration::from_millis(100);
+
+/// The tree's nodes, the folder whose own files each node shows (`None`: it holds none), and its title.
+pub struct Built {
+    pub nodes: Vec<TreeNode>,
+    pub node_key: Vec<Option<Key>>,
+    pub titles: Vec<String>,
+}
+
+/// Builds the tree of the sorting places: node 0 holds the places, a place holds its folders. With `rest`,
+/// only the folders without a candidate (and those above them).
+pub fn build(ix: &SortIndex, rest: bool) -> Built {
+    let mut nodes =
+        vec![TreeNode::new("振り分ける場所", None).with_detail(format!("{} 件", ix.len()))];
+    let mut node_key: Vec<Option<Key>> = vec![None];
+    let mut titles = vec![String::new()];
+    let mut node_of: HashMap<Key, u32> = HashMap::new();
+    for (key, name) in ix.places() {
+        nodes.push(TreeNode::new(name.clone(), Some(0)));
+        node_key.push(None);
+        titles.push(name);
+        node_of.insert(key, (nodes.len() - 1) as u32);
+    }
+    for f in ix.place_folders() {
+        if rest && f.has_candidate {
+            continue;
+        }
+        let Some(&place_node) = node_of.get(&f.place) else {
+            continue;
+        };
+        let depth = if f.place.1.is_empty() {
+            0
+        } else {
+            f.place.1.split('\\').count()
+        };
+        let low: Vec<&str> = if f.key.1.is_empty() {
+            Vec::new()
+        } else {
+            f.key.1.split('\\').collect()
+        };
+        let spelled: Vec<&str> = if f.rel.is_empty() {
+            Vec::new()
+        } else {
+            f.rel.split('\\').collect()
+        };
+        let mut parent = place_node;
+        for d in depth..low.len() {
+            let k = (f.key.0.clone(), low[..=d].join("\\"));
+            parent = match node_of.get(&k) {
+                Some(&n) => n,
+                None => {
+                    let name = spelled.get(d).copied().unwrap_or(low[d]).to_owned();
+                    nodes.push(TreeNode::new(name.clone(), Some(parent)));
+                    node_key.push(None);
+                    titles.push(name);
+                    let n = (nodes.len() - 1) as u32;
+                    node_of.insert(k, n);
+                    n
+                }
+            };
+        }
+        // `parent` is now the folder's own node (the place's, for files right in it)
+        let n = parent as usize;
+        let mut detail = format!("{} 件", f.n_files);
+        if f.has_candidate {
+            detail.push_str(" · 候補あり");
+        }
+        nodes[n] = nodes[n].clone().with_detail(detail).warned(f.has_candidate);
+        node_key[n] = Some(f.key.clone());
+    }
+    Built {
+        nodes,
+        node_key,
+        titles,
+    }
+}
+
+pub struct SortScreen {
+    session: Entity<Session>,
+    pub tree: Entity<Tree>,
+    pub grid: Entity<ThumbGrid>,
+    node_key: Vec<Option<Key>>,
+    titles: Vec<String>,
+    /// the folder shown and its view
+    key: Option<Key>,
+    view: View,
+    /// the files in the grid
+    shown: Vec<i64>,
+    /// 「残り」: only the folders and files without a candidate
+    rest: bool,
+    /// a move takes the files without a face too
+    with_faceless: bool,
+    generation: u64,
+    faces: HashMap<i64, Option<Arc<RenderImage>>>,
+    asked: HashSet<i64>,
+    offer_shown: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl SortScreen {
+    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+        let tree = cx.new(|cx| Tree::new(vec![TreeNode::new("振り分ける場所", None)], cx));
+        let data_dir = session.read(cx).data_dir.clone();
+        let grid = cx.new(|cx| {
+            let mut g = ThumbGrid::new(
+                0,
+                Arc::new(move |id| pmm_media::face::thumb_path(&data_dir, i64::from(id))),
+                cx,
+            );
+            g.set_number_keys(false);
+            g
+        });
+        let subs = vec![
+            cx.observe(&session, |this: &mut Self, s, cx| {
+                let g = s.read(cx).generation;
+                if g != this.generation {
+                    this.generation = g;
+                    this.rebuild(cx);
+                }
+                cx.notify();
+            }),
+            cx.observe(&tree, |this: &mut Self, _, cx| this.follow_tree(cx)),
+        ];
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let alive = this.update(cx, |w, cx| {
+                    // 「元に戻す」 goes after a few seconds
+                    let offer = w.session.read(cx).undo_offer().is_some();
+                    if offer != w.offer_shown {
+                        w.offer_shown = offer;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let mut s = SortScreen {
+            generation: session.read(cx).generation,
+            session,
+            tree,
+            grid,
+            node_key: vec![None],
+            titles: vec![String::new()],
+            key: None,
+            view: empty_view(),
+            shown: Vec::new(),
+            rest: false,
+            with_faceless: true,
+            faces: HashMap::new(),
+            asked: HashSet::new(),
+            offer_shown: false,
+            _subs: subs,
+        };
+        s.rebuild(cx);
+        s
+    }
+
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// The folder shown (its key), if any.
+    pub fn folder(&self) -> Option<&Key> {
+        self.key.as_ref()
+    }
+
+    pub fn shown(&self) -> &[i64] {
+        &self.shown
+    }
+
+    pub fn rest(&self) -> bool {
+        self.rest
+    }
+
+    pub fn with_faceless(&self) -> bool {
+        self.with_faceless
+    }
+
+    /// Builds the tree again from the session's index, keeping the folder shown (or, when it is gone, going on
+    /// to the next one with a candidate).
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let index = self.session.read(cx).index.clone();
+        let built = build(&index, self.rest);
+        let keep = self.key.clone();
+        let target = keep.as_ref().and_then(|k| {
+            built
+                .node_key
+                .iter()
+                .position(|n| n.as_ref() == Some(k))
+                .or_else(|| {
+                    let next = index.step_folder(Some(k), true)?;
+                    built
+                        .node_key
+                        .iter()
+                        .position(|n| n.as_ref() == Some(&next))
+                })
+        });
+        self.node_key = built.node_key;
+        self.titles = built.titles;
+        self.tree.update(cx, |t, cx| {
+            t.replace(built.nodes, cx);
+            t.open_all(cx);
+            if let Some(n) = target {
+                t.reveal(n as u32, cx);
+            }
+        });
+        // follow_tree runs from the observer too; the view must change even when the node number did not
+        self.key = None;
+        self.follow_tree(cx);
+    }
+
+    /// Shows the folder of the selected row.
+    fn follow_tree(&mut self, cx: &mut Context<Self>) {
+        let node = self.tree.read(cx).selected_node() as usize;
+        let key = self.node_key.get(node).cloned().flatten();
+        if key == self.key && key.is_some() {
+            return;
+        }
+        let index = self.session.read(cx).index.clone();
+        self.view = match &key {
+            Some(k) => index.folder_view(k, &self.titles[node]),
+            None => empty_view(),
+        };
+        self.key = key;
+        self.show_files(&index, cx);
+        let wanted: Vec<i64> = self
+            .view
+            .cands
+            .iter()
+            .flat_map(|c| [c.pre_face, c.ref_face])
+            .flatten()
+            .filter(|f| self.asked.insert(*f))
+            .collect();
+        if !wanted.is_empty() {
+            self.load_faces(wanted, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_files(&mut self, index: &SortIndex, cx: &mut Context<Self>) {
+        let rest = self.rest;
+        self.shown = self
+            .view
+            .files
+            .iter()
+            .copied()
+            .filter(|f| !rest || !index.file_has_candidate(*f))
+            .collect();
+        let badges = self
+            .shown
+            .iter()
+            .map(|&f| {
+                let (text, color) = if index.is_skipped(f) {
+                    ("見送り", theme::warn())
+                } else if !index.analysed(f) {
+                    ("未解析", theme::dim())
+                } else if index.has_face(f) {
+                    ("顔", theme::accent())
+                } else {
+                    ("顔なし", theme::dim())
+                };
+                Some(Badge {
+                    text: SharedString::from(text),
+                    color,
+                })
+            })
+            .collect();
+        let ids = self.shown.iter().map(|f| *f as u32).collect();
+        self.grid.update(cx, |g, cx| g.set_items(ids, badges, cx));
+    }
+
+    fn load_faces(&mut self, ids: Vec<i64>, cx: &mut Context<Self>) {
+        let s = self.session.read(cx);
+        let (ro, data_dir) = (s.ro(), s.data_dir.clone());
+        let work = cx
+            .background_executor()
+            .spawn(async move { crate::faces::load(&ro, &data_dir, ids) });
+        cx.spawn(async move |this, cx| {
+            let got = work.await;
+            let _ = this.update(cx, |w, cx| {
+                w.faces.extend(got);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The files a move takes: those shown, without the faceless ones unless they go too.
+    pub fn files_to_move(&self, cx: &App) -> Vec<i64> {
+        let index = &self.session.read(cx).index;
+        self.shown
+            .iter()
+            .copied()
+            .filter(|f| self.with_faceless || index.has_face(*f))
+            .collect()
+    }
+
+    /// Moves the files to the `n`th candidate (0-based).
+    pub fn move_to(&mut self, n: usize, cx: &mut Context<Self>) {
+        if self.view.kind != ViewKind::Ready || self.session.read(cx).moves_blocked().is_some() {
+            return;
+        }
+        let Some(c) = self.view.cands.get(n) else {
+            return;
+        };
+        let person = c.person;
+        let files = self.files_to_move(cx);
+        if files.is_empty() {
+            return;
+        }
+        self.session
+            .update(cx, |s, cx| s.sort_move(files, person, cx));
+    }
+
+    /// The next (or previous) folder with a candidate.
+    pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let index = self.session.read(cx).index.clone();
+        let Some(next) = index.step_folder(self.key.as_ref(), forward) else {
+            return;
+        };
+        if let Some(n) = self.node_key.iter().position(|k| k.as_ref() == Some(&next)) {
+            self.tree.update(cx, |t, cx| t.reveal(n as u32, cx));
+        }
+    }
+
+    /// `S`: passes the folder's files over, or takes that back when all of them were.
+    pub fn skip(&mut self, cx: &mut Context<Self>) {
+        if self.view.files.is_empty() {
+            return;
+        }
+        let index = self.session.read(cx).index.clone();
+        let on = !self.view.files.iter().all(|f| index.is_skipped(*f));
+        let (files, title) = (self.view.files.clone(), self.view.title.clone());
+        self.session
+            .update(cx, |s, cx| s.set_skip(files, on, title, cx));
+    }
+
+    pub fn toggle_rest(&mut self, cx: &mut Context<Self>) {
+        self.rest = !self.rest;
+        self.rebuild(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_faceless(&mut self, cx: &mut Context<Self>) {
+        self.with_faceless = !self.with_faceless;
+        cx.notify();
+    }
+
+    pub fn undo_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(batch) = self.session.read(cx).undo_offer() {
+            self.session.update(cx, |s, cx| s.undo(batch, cx));
+        }
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        if k.modifiers.alt {
+            return;
+        }
+        match (k.modifiers.control, k.key.as_str()) {
+            (false, "1" | "2" | "3") => {
+                let n: usize = k.key.parse().unwrap_or(1);
+                self.move_to(n - 1, cx);
+            }
+            (false, "j") => self.step(true, cx),
+            (false, "k") => self.step(false, cx),
+            (false, "s") => self.skip(cx),
+            (false, "f") => self.toggle_faceless(cx),
+            (false, "l") => self.toggle_rest(cx),
+            (true, "z") => self.undo_last(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn face(&self, id: Option<i64>) -> gpui::Div {
+        let image = id.and_then(|i| self.faces.get(&i).cloned().flatten());
+        crate::faces::face_box(image, FACE_SHOWN)
+    }
+
+    fn cand_row(
+        &self,
+        i: usize,
+        c: &Cand<i64>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let s = self.session.read(cx);
+        let (name, has_dest) = match s.index.person(c.person) {
+            Some(p) => (p.name.clone(), p.dest.is_some()),
+            None => (format!("人物 {}", c.person), false),
+        };
+        let mut detail = vec![format!("{} 件", c.n_files)];
+        if !c.level.label().is_empty() {
+            detail.insert(0, format!("似ている度合い {}", c.level.label()));
+        }
+        if c.n_same > 0 {
+            detail.push("同じファイルあり".to_owned());
+        }
+        if !has_dest {
+            detail.push("移す先なし".to_owned());
+        }
+        let enabled = !busy && has_dest;
+        div()
+            .id(("sort-cand", i))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .p_1()
+            .rounded_sm()
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|h| h.bg(theme::selected()))
+                    .on_click(cx.listener(move |w, _, _, cx| w.move_to(i, cx)))
+            })
+            .child(
+                div()
+                    .w(px(14.))
+                    .text_color(if enabled {
+                        theme::accent()
+                    } else {
+                        theme::dim()
+                    })
+                    .child((i + 1).to_string()),
+            )
+            .child(self.face(c.pre_face))
+            .child(self.face(c.ref_face))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().text_sm().child(name))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(detail.join(" · ")),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn empty_view() -> View {
+    SortIndex::default().view(None, &[])
+}
+
+impl Focusable for SortScreen {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.tree.focus_handle(cx)
+    }
+}
+
+impl Render for SortScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.session.read(cx);
+        let blocked = s.moves_blocked();
+        let busy = blocked.is_some();
+        let blocked = blocked.filter(|_| !s.busy);
+        let real = s.moves_for_real();
+        let offer = s.undo_offer();
+        let stale = s.stale_candidates();
+        let v = &self.view;
+        let summary = match (self.key.is_some(), v.kind) {
+            (false, _) => {
+                "左の木でフォルダを選んでください（J で次の候補ありのフォルダ）".to_owned()
+            }
+            (true, ViewKind::Empty | ViewKind::Outside) => {
+                "ここに振り分けるファイルはありません".to_owned()
+            }
+            (true, ViewKind::NotAnalysed) => {
+                format!("{} 件はまだ解析していません", v.n_unanalysed)
+            }
+            (true, ViewKind::Ready) => {
+                let mut t = format!(
+                    "{}　{} 件（顔あり {}・顔なし {}",
+                    v.title,
+                    v.files.len(),
+                    v.n_face,
+                    v.n_faceless
+                );
+                if v.n_unanalysed > 0 {
+                    t.push_str(&format!("・未解析 {}", v.n_unanalysed));
+                }
+                t.push('）');
+                if v.cands.is_empty() {
+                    t.push_str(" 候補なし");
+                } else if !v.has_candidate {
+                    t.push_str(" 決め手なし");
+                }
+                t
+            }
+        };
+        let n_faceless = v.files.len() - v.n_face;
+        let cands: Vec<_> = v
+            .cands
+            .clone()
+            .iter()
+            .enumerate()
+            .map(|(i, c)| self.cand_row(i, c, busy, cx))
+            .collect();
+        let rest = self.rest;
+        let faceless = self.with_faceless;
+        div()
+            .id("sort")
+            .on_key_down(cx.listener(Self::on_key))
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .child(theme::button(
+                        "rest",
+                        if rest {
+                            "すべて出す (L)"
+                        } else {
+                            "残りだけ (L)"
+                        },
+                        true,
+                        cx.listener(|this, _, _, cx| this.toggle_rest(cx)),
+                    ))
+                    .child(div().text_sm().child(summary))
+                    .when_some(stale, |d, t| {
+                        d.child(div().text_xs().text_color(theme::warn()).child(t))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .child(
+                        div()
+                            .w(px(280.))
+                            .h_full()
+                            .border_r_1()
+                            .border_color(theme::line())
+                            .child(self.tree.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(div().flex_1().min_h_0().child(self.grid.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .p_1()
+                                    .border_t_1()
+                                    .border_color(theme::line())
+                                    .text_xs()
+                                    .child(theme::button(
+                                        "faceless",
+                                        if faceless {
+                                            format!("顔のない {n_faceless} 件も移す ✓ (F)")
+                                        } else {
+                                            format!("顔のない {n_faceless} 件は残す (F)")
+                                        },
+                                        n_faceless > 0,
+                                        cx.listener(|this, _, _, cx| this.toggle_faceless(cx)),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(300.))
+                            .h_full()
+                            .border_l_1()
+                            .border_color(theme::line())
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_1()
+                            .when(!real, |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::warn())
+                                        .child("ファイルは動かしません（計画だけ）"),
+                                )
+                            })
+                            .when_some(blocked, |d, why| {
+                                d.child(div().text_xs().text_color(theme::warn()).child(why))
+                            })
+                            .children(cands)
+                            .child(div().flex_1())
+                            .when_some(offer, |d, _| {
+                                d.child(theme::button(
+                                    "sort-undo",
+                                    "元に戻す (Ctrl+Z)",
+                                    !busy,
+                                    cx.listener(|w, _, _, cx| w.undo_last(cx)),
+                                ))
+                            }),
+                    ),
+            )
+            .child(theme::key_hints(&[
+                ("↑↓←→", "木"),
+                ("1 2 3", "候補へ移す"),
+                ("J K", "次・前の候補ありフォルダ"),
+                ("S", "見送る"),
+                ("F", "顔のないファイルも"),
+                ("L", "残り"),
+                ("Ctrl+Z", "元に戻す"),
+            ]))
+    }
+}

@@ -4,7 +4,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
-/// A photo or video still to sort: in an `unsorted` root, or under a folder whose role is `sort`.
+/// A photo or video still to sort: in an `unsorted` root, or under a folder whose role is `sort` (and that the
+/// owner no longer has to check: one with `needs_check` may be a group to keep, #26).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortFile {
     pub id: i64,
@@ -29,7 +30,7 @@ pub fn files_to_sort(
     let sql = format!(
         "SELECT f.id, f.root, f.rel_path, f.analysis_state = 'done' FROM files f
          WHERE f.present = 1 AND f.kind IN ('image', 'video') AND ({in_roots} OR EXISTS (
-             SELECT 1 FROM folders d WHERE d.role = 'sort' AND d.present = 1 AND d.root = f.root
+             SELECT 1 FROM folders d WHERE d.role = 'sort' AND d.present = 1 AND d.needs_check = 0 AND d.root = f.root
              AND (d.rel_dir = '' OR substr(f.rel_path, 1, length(d.rel_dir) + 1) = d.rel_dir || '\\')))
          ORDER BY f.id"
     );
@@ -48,7 +49,8 @@ pub fn files_to_sort(
 /// The present `sort` folders, as (root, rel_dir).
 pub fn sort_folders(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
     let mut stmt = conn.prepare(
-        "SELECT root, rel_dir FROM folders WHERE role = 'sort' AND present = 1 ORDER BY root, rel_dir",
+        "SELECT root, rel_dir FROM folders WHERE role = 'sort' AND present = 1 AND needs_check = 0 \
+         ORDER BY root, rel_dir",
     )?;
     stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
@@ -191,8 +193,10 @@ mod tests {
              INSERT INTO folders (root, rel_dir, role, person_id, is_primary) VALUES
                  ('人物別', 'a\\山田', 'person', 1, 1),
                  ('人物別', 'a\\箱', 'sort', NULL, 0),
-                 ('人物別', 'a\\箱2', 'sort', NULL, 0);
+                 ('人物別', 'a\\箱2', 'sort', NULL, 0),
+                 ('人物別', 'a\\箱3', 'sort', NULL, 0);
              UPDATE folders SET present = 0 WHERE rel_dir = 'a\\箱2';
+             UPDATE folders SET needs_check = 1 WHERE rel_dir = 'a\\箱3';
              INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES
                  (1, 'Pre', 'x\\1.jpg', 'image', 'done'),
                  (2, 'Pre', 'x\\1.jpg.xmp', 'sidecar', 'pending'),
@@ -200,7 +204,8 @@ mod tests {
                  (4, '人物別', 'a\\箱x\\4.jpg', 'image', 'done'),
                  (5, '人物別', 'a\\箱2\\5.jpg', 'image', 'done'),
                  (6, '人物別', 'a\\山田\\6.jpg', 'image', 'done'),
-                 (7, 'Pre', 'x\\7.mp4', 'video', 'done');
+                 (7, 'Pre', 'x\\7.mp4', 'video', 'done'),
+                 (8, '人物別', 'a\\箱3\\8.jpg', 'image', 'done');
              UPDATE files SET parent_id = 1 WHERE id = 2;
              UPDATE files SET present = 0 WHERE id = 7;
              INSERT INTO frames (id, file_id, idx) VALUES (100, 6, 0);
@@ -219,7 +224,8 @@ mod tests {
             .iter()
             .map(|f| f.id)
             .collect();
-        // not the sidecar, not 箱x (only starts like 箱), not the gone folder, not the person's, not a gone file
+        // not the sidecar, not 箱x (only starts like 箱), not the gone folder, not the person's, not a gone file,
+        // not the folder still to check (箱3)
         assert_eq!(ids, [1, 3]);
         assert!(files_to_sort(&c, &[]).unwrap().iter().all(|f| f.id == 3));
         assert_eq!(

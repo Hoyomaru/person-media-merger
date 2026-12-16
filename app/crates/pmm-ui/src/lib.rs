@@ -7,6 +7,7 @@ pub mod process;
 pub mod record;
 pub mod roles;
 pub mod session;
+pub mod sort;
 pub mod text_input;
 pub mod theme;
 pub mod thumb_grid;
