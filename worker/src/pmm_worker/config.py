@@ -39,6 +39,17 @@ class Models:
 
 
 @dataclass(frozen=True)
+class Analysis:
+    """How `analyze` samples videos and how many threads and processes it uses ([analysis])."""
+
+    frame_interval_s: float
+    max_frames_per_video: int
+    io_threads: int
+    decode_workers: int  # 0: decode on threads of this process (no process pool)
+    gpu_threads: int
+
+
+@dataclass(frozen=True)
 class Settings:
     roots: tuple[Root, ...]
     image_exts: frozenset[str]
@@ -48,6 +59,7 @@ class Settings:
     video_fp_points: tuple[float, ...]
     video_fp_chunk_bytes: int
     models: Models
+    analysis: Analysis
 
 
 def _bad(message: str, detail: str) -> WorkerError:
@@ -148,6 +160,27 @@ def load(raw: dict[str, Any]) -> Settings:
         video_fp_points=tuple(float(p) for p in points),
         video_fp_chunk_bytes=chunk,
         models=load_models(raw),
+        analysis=_analysis(raw),
+    )
+
+
+def _int_at_least(raw: dict[str, Any], key: str, low: int) -> int:
+    value = _value(raw, "analysis", key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < low:
+        raise _bad(f"設定の analysis.{key} は {low} 以上の整数にしてください", f"analysis.{key}: {value!r}")
+    return value
+
+
+def _analysis(raw: dict[str, Any]) -> Analysis:
+    interval = _value(raw, "analysis", "frame_interval_s")
+    if not isinstance(interval, int | float) or isinstance(interval, bool) or not interval > 0:
+        raise _bad("設定の analysis.frame_interval_s は 0 より大きい数にしてください", f"{interval!r}")
+    return Analysis(
+        frame_interval_s=float(interval),
+        max_frames_per_video=_int_at_least(raw, "max_frames_per_video", 1),
+        io_threads=_int_at_least(raw, "io_threads", 1),
+        decode_workers=_int_at_least(raw, "decode_workers", 0),
+        gpu_threads=_int_at_least(raw, "gpu_threads", 1),
     )
 
 

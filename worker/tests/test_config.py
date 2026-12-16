@@ -29,6 +29,13 @@ def test_models_are_in_data_dir_unless_the_settings_say_where(tmp_path):
     assert config.load({"roots": [ROOT]}).models == config.Models("", False)
 
 
+def test_analysis_settings_default_to_config_defaults():
+    a = config.load({"roots": [ROOT]}).analysis
+    assert a == config.Analysis(5.0, 120, 8, 10, 2)
+    a = config.load({"roots": [ROOT], "analysis": {"decode_workers": 0, "frame_interval_s": 2}}).analysis
+    assert (a.decode_workers, a.frame_interval_s) == (0, 2.0)
+
+
 def test_unknown_keys_are_ignored():
     s = config.load({"roots": [{**ROOT, "retreat_base": "x"}], "people": {"cluster_sim": 0.5}, "data_dir": "D:\\x"})
     assert s.roots[0].name == "R"
@@ -68,6 +75,12 @@ def test_values_given_override_the_defaults():
         {"roots": [ROOT], "analysis": {"models_dir": "\\\\srv"}},
         {"roots": [ROOT], "analysis": {"models_dir": 1}},
         {"roots": [ROOT], "analysis": {"use_fp16": 1}},
+        {"roots": [ROOT], "analysis": {"frame_interval_s": 0}},
+        {"roots": [ROOT], "analysis": {"frame_interval_s": True}},
+        {"roots": [ROOT], "analysis": {"max_frames_per_video": 0}},
+        {"roots": [ROOT], "analysis": {"io_threads": 0}},
+        {"roots": [ROOT], "analysis": {"decode_workers": -1}},
+        {"roots": [ROOT], "analysis": {"gpu_threads": 1.5}},
     ],
 )
 def test_wrong_settings_are_exit_code_4(raw):
