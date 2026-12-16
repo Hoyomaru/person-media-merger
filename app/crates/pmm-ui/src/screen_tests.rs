@@ -7,7 +7,7 @@ use pmm_shell::Reading;
 use crate::main_window::{MainWindow, Screen};
 use crate::process::ProcessScreen;
 use crate::record::RecordScreen;
-use crate::session::Session;
+use crate::session::{Session, WorkerCommand};
 use crate::test_support::{self, Temp};
 use crate::text_input::bind_keys;
 use crate::watch::WatchWindow;
@@ -83,6 +83,41 @@ fn the_watch_window_moves_to_a_candidate_and_takes_it_back() {
             && shoot.join("b.jpg").is_file()
     );
     assert!(!dest.join("a.jpg").exists());
+}
+
+#[test]
+fn nothing_moves_while_a_scan_runs_or_waits() {
+    let mut app = TestApp::new();
+    let (t, mut parts) = test_support::make("scan-blocks");
+    // a stand-in that waits and says nothing (`rem` swallows the scan's arguments); the scan only has to
+    // be in the queue
+    parts.worker = Some(WorkerCommand {
+        program: "cmd.exe".into(),
+        args: vec!["/c".into(), "ping -n 30 127.0.0.1 >nul & rem".into()],
+    });
+    app.update(bind_keys);
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let mut win = watch(&mut app, &s, &t);
+    app.update(|cx| s.update(cx, |s, cx| s.start_scan(cx)));
+    let why = app.read(|cx| s.read(cx).moves_blocked());
+    assert!(
+        why.unwrap().starts_with("走査の"),
+        "the scan holds the file slot"
+    );
+
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    let shoot = t.nas().join("Pre").join("撮影");
+    assert!(shoot.join("a.jpg").is_file() && shoot.join("b.jpg").is_file());
+    assert!(
+        app.read(|cx| s.read(cx).note.is_none()),
+        "the key does nothing"
+    );
+
+    // a second scan is not queued
+    app.update(|cx| s.update(cx, |s, cx| s.start_scan(cx)));
+    assert_eq!(app.read(|cx| s.read(cx).jobs.len()), 1);
+    app.update(|cx| s.update(cx, |s, cx| s.cancel_job(cx)));
 }
 
 #[test]

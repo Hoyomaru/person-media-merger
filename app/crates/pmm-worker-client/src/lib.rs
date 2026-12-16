@@ -11,9 +11,11 @@
 //! - stderr is the worker's log: it goes to [`Options::stderr_log`], and its last lines are kept for the
 //!   screen.
 //! - A line off the protocol is counted and otherwise ignored; it never ends the reading.
+//! - [`Queue`] runs workers one per slot (GPU, files, CPU), the others waiting (design doc 5.4).
 
 mod job;
 pub mod protocol;
+pub mod queue;
 
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -26,6 +28,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub use protocol::{Bye, ByeStatus, ErrorLine, Hello, Item, Level, Line, Phase, Progress};
+pub use queue::{Hold, JobId, JobView, Queue, Slot, Spec, Status};
 
 use job::Job;
 

@@ -2,13 +2,16 @@
 //! undo are shared): the settings, the database, the files to sort in memory, the last move, and the worker
 //! that is running.
 //!
+//! Workers wait in a queue, one per slot (design doc 5.4); a move or an undo holds the file slot, so it never
+//! runs during a scan and a scan waits for it (5.3).
+//!
 //! Moves, undos and reads of the index run on the background executor; the screens observe the session and
 //! draw what it holds. `meta.data_version` is looked at every 2 seconds (design doc 6.4), and the index is read
 //! again when it moved (a move, an undo, or the worker changed the database).
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,7 +21,7 @@ use rusqlite::Connection;
 use pmm_core::config::Settings;
 use pmm_domain::sorting::SortIndex;
 use pmm_fs::{Report, Unsure, plan_moves};
-use pmm_worker_client::{Options, State, Worker};
+use pmm_worker_client::{Hold, JobId, Queue, Slot, Spec, State, Status};
 
 /// How often `meta.data_version` is looked at.
 pub const DATA_POLL: Duration = Duration::from_secs(2);
@@ -110,19 +113,37 @@ impl JobKind {
             JobKind::Migrate => "移行",
         }
     }
+
+    /// The slot it waits for (design doc 5.4). The migration writes a new data_dir from the old files, so it
+    /// takes the file slot like the scan.
+    pub fn slot(self) -> Slot {
+        match self {
+            JobKind::Scan | JobKind::MigrateCheck | JobKind::Migrate => Slot::File,
+        }
+    }
 }
 
+/// A job of the queue as the screens see it.
+#[derive(Clone)]
 pub struct Job {
+    pub id: JobId,
     pub kind: JobKind,
-    pub worker: Arc<Worker>,
-    /// the latest state taken in
+    pub status: Status,
+    /// the latest state taken in (empty until it starts)
     pub state: State,
-    pub started: Instant,
 }
 
 impl Job {
     pub fn running(&self) -> bool {
-        self.state.exit.is_none()
+        self.status == Status::Running
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.status == Status::Waiting
+    }
+
+    pub fn over(&self) -> bool {
+        self.status.is_over()
     }
 }
 
@@ -143,12 +164,14 @@ pub struct Session {
     /// a move or an undo is running
     pub busy: bool,
     pub unsure: Vec<Unsure>,
-    pub job: Option<Job>,
-    /// the last job that ended (shown until the next one starts)
-    pub last_job: Option<Job>,
+    queue: Queue,
+    kinds: HashMap<JobId, JobKind>,
+    /// the queue's jobs as last taken in: running, waiting (in order), then ended (newest first)
+    pub jobs: Vec<Job>,
     pub worker: Option<WorkerCommand>,
     pub error: Option<String>,
     _poll: Task<()>,
+    _job_poll: Task<()>,
 }
 
 impl Session {
@@ -167,6 +190,22 @@ impl Session {
                 }
             }
         });
+        let job_poll = cx.spawn(async move |this, cx| {
+            let mut seen = 0;
+            loop {
+                cx.background_executor().timer(JOB_POLL).await;
+                let alive = this.update(cx, |s, cx| {
+                    let v = s.queue.version();
+                    if v != seen {
+                        seen = v;
+                        s.take_jobs(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         Session {
             data_dir: parts.data_dir,
             settings: Arc::new(parts.settings),
@@ -181,12 +220,81 @@ impl Session {
             note: None,
             busy: false,
             unsure: parts.unsure,
-            job: None,
-            last_job: None,
+            queue: Queue::default(),
+            kinds: HashMap::new(),
+            jobs: Vec::new(),
             worker: parts.worker,
             error,
             _poll: poll,
+            _job_poll: job_poll,
         }
+    }
+
+    /// The jobs running now.
+    pub fn running_jobs(&self) -> impl Iterator<Item = &Job> {
+        self.jobs.iter().filter(|j| j.running())
+    }
+
+    /// The first running job, or else the last one that ended.
+    pub fn shown_job(&self) -> Option<&Job> {
+        self.running_jobs()
+            .next()
+            .or_else(|| self.jobs.iter().find(|j| j.over()))
+    }
+
+    /// Whether a job of `kind` runs or waits.
+    pub fn queued(&self, kind: JobKind) -> bool {
+        self.jobs.iter().any(|j| j.kind == kind && !j.over())
+    }
+
+    /// Why a move (or an undo) cannot start now: one is running, or a job of the file slot runs or waits
+    /// (design doc 5.3).
+    pub fn moves_blocked(&self) -> Option<String> {
+        if self.busy {
+            return Some("ほかの操作の途中です".into());
+        }
+        let j = self
+            .jobs
+            .iter()
+            .find(|j| j.kind.slot() == Slot::File && !j.over())?;
+        Some(if j.running() {
+            format!("{}の途中なので、終わるまで移せません", j.kind.label())
+        } else {
+            format!("{}の順番待ちなので、終わるまで移せません", j.kind.label())
+        })
+    }
+
+    /// Takes in the queue's jobs; reads the database again when one ended.
+    fn take_jobs(&mut self, cx: &mut Context<Self>) {
+        let old = std::mem::take(&mut self.jobs);
+        let mut ended = false;
+        for v in self.queue.jobs() {
+            let Some(&kind) = self.kinds.get(&v.id) else {
+                continue;
+            };
+            let before = old.iter().find(|j| j.id == v.id);
+            let state = match (before, &v.worker) {
+                // an ended job's state no longer changes
+                (Some(b), _) if b.over() => b.state.clone(),
+                (_, Some(w)) => w.state(),
+                (_, None) => State::default(),
+            };
+            if v.status.is_over() && !before.is_some_and(Job::over) {
+                ended = true;
+            }
+            self.jobs.push(Job {
+                id: v.id,
+                kind,
+                status: v.status,
+                state,
+            });
+        }
+        let listed: Vec<JobId> = self.jobs.iter().map(|j| j.id).collect();
+        self.kinds.retain(|id, _| listed.contains(id));
+        if ended {
+            self.reload(cx);
+        }
+        cx.notify();
     }
 
     /// The read-only connection, for the screens' reads (held briefly, on any thread).
@@ -259,6 +367,9 @@ impl Session {
         if self.busy || files.is_empty() {
             return;
         }
+        let Some(hold) = self.hold_files(cx) else {
+            return;
+        };
         self.busy = true;
         cx.notify();
         let db = self.db.clone();
@@ -270,6 +381,7 @@ impl Session {
             .map(|p| p.name.clone())
             .unwrap_or_default();
         let work = cx.background_executor().spawn(async move {
+            let _hold = hold;
             let mut conn = db.lock().unwrap();
             let side = pmm_db::sorting::sidecars(&conn, &files).map_err(|e| e.to_string())?;
             let items = index.sort_items(&files, person, &side)?;
@@ -327,11 +439,15 @@ impl Session {
         if self.busy {
             return;
         }
+        let Some(hold) = self.hold_files(cx) else {
+            return;
+        };
         self.busy = true;
         cx.notify();
         let db = self.db.clone();
         let settings = self.settings.clone();
         let work = cx.background_executor().spawn(async move {
+            let _hold = hold;
             let mut conn = db.lock().unwrap();
             pmm_fs::undo(&mut conn, &settings, batch)
         });
@@ -363,9 +479,23 @@ impl Session {
         .detach();
     }
 
-    /// Starts pmm-worker for `kind` with `args` (the command and its own arguments). One at a time.
+    /// Takes the file slot for a move or an undo, or says on the note why not (design doc 5.3).
+    fn hold_files(&mut self, cx: &mut Context<Self>) -> Option<Hold> {
+        let hold = self.queue.hold(Slot::File);
+        if hold.is_none() {
+            let why = self
+                .moves_blocked()
+                .unwrap_or_else(|| "走査の途中なので、終わるまで移せません".into());
+            self.set_note(why, None, true);
+            cx.notify();
+        }
+        hold
+    }
+
+    /// Queues pmm-worker for `kind` with `args` (the command and its own arguments); it starts when its slot
+    /// is free (design doc 5.4). Nothing happens when a job of `kind` already runs or waits.
     pub fn start_job(&mut self, kind: JobKind, args: Vec<OsString>, cx: &mut Context<Self>) {
-        if self.job.is_some() {
+        if self.queued(kind) {
             return;
         }
         let Some(w) = &self.worker else {
@@ -374,63 +504,20 @@ impl Session {
             cx.notify();
             return;
         };
-        let mut cmd = Command::new(&w.program);
-        cmd.args(&w.args).args(&args);
-        let opts = Options {
-            stderr_log: Some(self.data_dir.join("logs").join("worker.log")),
-            ..Options::default()
-        };
-        let worker = match Worker::start(cmd, opts) {
-            Ok(w) => Arc::new(w),
-            Err(e) => {
-                self.error = Some(format!("pmm-worker を起動できません: {e}"));
-                cx.notify();
-                return;
-            }
-        };
+        let mut spec = Spec::new(kind.slot(), kind.label(), &w.program)
+            .args(w.args.iter().cloned())
+            .args(args);
+        spec.stderr_log = Some(self.data_dir.join("logs").join("worker.log"));
+        let id = self.queue.push(spec);
+        self.kinds.insert(id, kind);
         self.error = None;
-        self.job = Some(Job {
-            kind,
-            state: worker.state(),
-            worker: worker.clone(),
-            started: Instant::now(),
-        });
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let mut seen = u64::MAX;
-            loop {
-                cx.background_executor().timer(JOB_POLL).await;
-                let v = worker.version();
-                if v == seen {
-                    continue;
-                }
-                seen = v;
-                let state = worker.state();
-                let ended = state.exit.is_some();
-                let alive = this.update(cx, |s, cx| {
-                    if let Some(job) = &mut s.job {
-                        job.state = state;
-                    }
-                    if ended {
-                        s.last_job = s.job.take();
-                        s.reload(cx);
-                    }
-                    cx.notify();
-                });
-                if ended || alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        self.take_jobs(cx);
     }
 
-    /// Asks the running worker to stop.
+    /// Takes the waiting jobs off the queue and asks the running ones to stop.
     pub fn cancel_job(&mut self, cx: &mut Context<Self>) {
-        if let Some(job) = &self.job {
-            job.worker.cancel();
-            cx.notify();
-        }
+        self.queue.cancel_all();
+        cx.notify();
     }
 
     /// `scan` of every root.

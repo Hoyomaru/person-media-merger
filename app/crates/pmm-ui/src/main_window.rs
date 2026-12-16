@@ -104,7 +104,12 @@ impl Render for MainWindow {
         let s = self.session.read(cx);
         let ask_real = s.migrated && !s.dry_moves && !s.moves_confirmed;
         let dry = s.dry_moves;
-        let band = s.job.as_ref().map(|j| job_lines(j).join("　"));
+        let mut band: Vec<String> = s.running_jobs().map(|j| job_lines(j).join("　")).collect();
+        let n_waiting = s.jobs.iter().filter(|j| j.waiting()).count();
+        if n_waiting > 0 {
+            band.push(format!("順番待ち {n_waiting} 件"));
+        }
+        let band = (!band.is_empty()).then(|| band.join(" ／ "));
         let note = s.note.clone();
         let n_files = s.index.len();
         let strip = STRIP.iter().enumerate().map(|(i, (name, what))| {
