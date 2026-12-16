@@ -70,7 +70,10 @@ pub struct RecordScreen {
     steps: Vec<Step>,
     /// the later operations to undo before the selected one
     blockers: Vec<i64>,
+    /// the list could not be read
     error: Option<String>,
+    /// the selected operation's steps could not be read (cleared when another one is chosen)
+    steps_error: Option<String>,
     generation: u64,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -95,6 +98,7 @@ impl RecordScreen {
             steps: Vec::new(),
             blockers: Vec::new(),
             error: None,
+            steps_error: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _sub: sub,
@@ -133,9 +137,16 @@ impl RecordScreen {
         self.load_selected(cx);
     }
 
+    /// The screen is shown again: read afresh, so nothing from the last visit (a warning, a stale list) stays.
+    pub fn opened(&mut self, cx: &mut Context<Self>) {
+        self.reload(cx);
+        cx.notify();
+    }
+
     fn load_selected(&mut self, cx: &mut Context<Self>) {
         self.steps.clear();
         self.blockers.clear();
+        self.steps_error = None;
         let Some(batch) = self.selected_batch().map(|b| b.batch) else {
             return;
         };
@@ -148,8 +159,13 @@ impl RecordScreen {
                 self.steps = steps;
                 self.blockers = blockers;
             }
-            Err(e) => self.error = Some(format!("記録を読めません: {e}")),
+            Err(e) => self.steps_error = Some(format!("記録を読めません: {e}")),
         }
+    }
+
+    /// The warning shown above the list, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref().or(self.steps_error.as_deref())
     }
 
     fn select(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -345,7 +361,7 @@ impl Render for RecordScreen {
                     "途中で止まった操作のうち {unsure} 件は、元と先のどちらにあるか決められませんでした。手で確かめてください"
                 )))
             })
-            .when_some(self.error.clone(), |d, e| {
+            .when_some(self.error().map(str::to_owned), |d, e| {
                 d.child(div().p_2().text_sm().text_color(theme::bad()).child(e))
             })
             .child(

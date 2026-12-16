@@ -207,14 +207,8 @@ impl ProcessScreen {
                     .text_color(theme::dim())
                     .child(label),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .px_1()
-                    .border_1()
-                    .border_color(theme::line())
-                    .child(input.clone()),
-            )
+            // the input draws its own frame (blue only while it has the focus)
+            .child(div().flex_1().child(input.clone()))
     }
 }
 

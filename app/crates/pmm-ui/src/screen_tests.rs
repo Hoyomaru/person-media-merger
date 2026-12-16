@@ -987,6 +987,66 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
 }
 
 #[test]
+fn the_record_reads_afresh_when_shown_again() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "record-again");
+    let mut w = watch(&mut app, &s, &t);
+    w.simulate_keystrokes("1");
+    app.run_until_parked();
+    // a later operation on a.jpg, written without raising data_version
+    let a_now = t.nas().join("人物別").join("山田").join("a.jpg");
+    let db = || rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+    db().execute(
+        "INSERT INTO move_log (batch, seq, action, file_id, src, dst, state, reason, created_at, updated_at) \
+         VALUES (2, 1, 'move', 1, ?1, 'x', 'done', 'manual', 't', 't')",
+        [a_now.display().to_string()],
+    )
+    .unwrap();
+    let mut win = app.open_window(move |window, cx| MainWindow::new(s, window, cx));
+    win.draw();
+    win.simulate_keystrokes("ctrl-8");
+    win.simulate_keystrokes("down");
+    win.read(|m, cx| {
+        let r = m.record.read(cx);
+        assert_eq!(r.selected_batch().unwrap().batch, 1);
+        assert!(r.can_undo(cx).unwrap_err().contains("先に操作 2"));
+    });
+    db().execute("DELETE FROM move_log WHERE batch = 2", [])
+        .unwrap();
+    win.simulate_keystrokes("ctrl-9");
+    win.simulate_keystrokes("ctrl-8");
+    win.read(|m, cx| {
+        let r = m.record.read(cx);
+        assert_eq!(r.batches().len(), 1);
+        assert_eq!(r.selected_batch().unwrap().batch, 1, "the choice is kept");
+        assert!(r.blockers().is_empty());
+        assert!(r.can_undo(cx).is_ok(), "the old warning is gone");
+        assert_eq!(r.error(), None);
+    });
+}
+
+#[test]
+fn only_the_focused_input_of_the_process_screen_is_framed() {
+    let mut app = TestApp::new();
+    let (_t, s) = session(&mut app, "frames");
+    let mut win = app.open_window(move |window, cx| MainWindow::new(s, window, cx));
+    win.draw();
+    let framed = |win: &TestAppWindow<MainWindow>| {
+        win.read(|m, cx| {
+            let i = &m.process.read(cx).inputs;
+            [&i.old_config, &i.old_db, &i.old_data, &i.new_data].map(|e| e.read(cx).framed())
+        })
+    };
+    assert_eq!(framed(&win), [false; 4]);
+    win.update(|m, window, cx| {
+        let f = m.process.read(cx).inputs.old_db.focus_handle(cx);
+        window.focus(&f, cx);
+    });
+    win.draw();
+    assert_eq!(framed(&win), [false, true, false, false]);
+}
+
+#[test]
 fn m_in_the_watch_window_shows_the_same_folder_on_the_main_sort_screen() {
     let mut app = TestApp::new();
     let (t, parts) = test_support::make("open-in-main");
