@@ -382,7 +382,7 @@ pmm-worker migrate --from <旧 pmm.sqlite> --from-data <旧 data_dir> --to-data 
 3. `files`: 全行を id ごと写す（`present=0` や `\x00gone:` 付きの行も残す。frames・faces が指しているため）。`detail_q`/`detail_fp` は捨てる
 4. `frames`・`faces`: 全行そのまま
 5. `feature_shards`: `kind IN ('dino','face')` を id ごと写す。シャードファイルは **committed_rows × dim × 2 バイトだけ**コピーし、コピー後にその長さか確かめる。足りないファイルがあれば止まる
-6. `thumbs/`（`framegrab/` 含む）をハードリンク（別のドライブならコピー）
+6. `thumbs/`（`framegrab/` 含む）と `models/`（顔と場面のモデルファイル）をハードリンク（別のドライブならコピー）。新しい設定の `[analysis] models_dir` が空でなければ、`models/` は写さない（2026-12-16 に決めた。12 章 Q12）
 7. `framegrab_matches`: status は「その画像が旧 pmm で退避済み → 写さない」「それ以外 → `open`」（旧 pmm で「違う」とした組も `open`）。`framegrab_checked` はそのまま（写した組は再び探さなくても画面に出るので、探し直しは要らない）
 8. `worker_runs` に `command='migrate'` の 1 行、`meta.migrated_from_v25` に元 DB の情報と各表の件数。旧 DB の `meta.video_fp_settings` を写す（写した指紋と同じ設定で走査させるため）
 9. 検査:
@@ -418,7 +418,7 @@ retreat_framegrab_dirname = "_フレーム切り抜き退避"
 retreat_junk_dirname = "_ごみファイル退避"
 junk_names = ["Thumbs.db", "desktop.ini", ".DS_Store"]
 
-[analysis]   # 現行と同じキー（frame_interval_s, max_frames_per_video, video_fp_points, video_fp_chunk_bytes, io_threads, decode_workers, gpu_threads, use_fp16）
+[analysis]   # 現行と同じキー（frame_interval_s, max_frames_per_video, video_fp_points, video_fp_chunk_bytes, io_threads, decode_workers, gpu_threads, use_fp16）と models_dir（空なら data_dir/models）
 [faces]      # min_det_score, min_face_px, max_abs_yaw, min_blur（現行 [people] の足切り）
 [people]     # cluster_sim, multi_share, cluster_majority, min_faced_files, reps_per_folder, knn_k, propose_threshold, review_threshold
 [lookup]     # high, mid, folder_share
@@ -745,6 +745,8 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 
 ### M2 解析・役割・候補 ＋ 振り分け画面 → **本番の切り替え**
 
+順番と確かめ方は [rewrite-m2-plan.md](rewrite-m2-plan.md)。
+
 - `pmm-worker` に `analyze`・`folder-stats`・`match-people`（pre）・`thumbs`・`crops`・`probe` を切り出す
 - 人物の行の同期（`folder-stats` の後）と「フォルダの役割」画面
 - 振り分け画面（Pre と振り分けフォルダ、「残り」、顔なしファイルのフォルダ単位の扱い）
@@ -840,6 +842,7 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 | Q9 | リポジトリ | 同じリポジトリの `app/` と `worker/`。名前は `pmm` のまま |
 | Q10 | 人物フォルダの階層 | 分類フォルダが 2 段以上ある。役割（分類・人物・中身・グループ・振り分け）を顔から推定し、持ち主が一度確かめる |
 | Q11 | 画面の基盤 | **GPUI**（2026-12-15、M0 の結果を見て持ち主が決めた）。crates.io の `gpui`・`gpui_platform` 0.3.0 を `Cargo.lock` で固定し、上げるときはまとめて直す。決め手は日本語の名前の入力（見た目の 1 文字ごとの移動と削除・変換中の下線）で、egui は劣った（[rewrite-m0-result.md](rewrite-m0-result.md) 12・14 章） |
+| Q12 | モデルファイルの置き場所 | 新しい設定の `[analysis] models_dir`（空なら `data_dir/models`）。`migrate` が旧 data_dir の `models/` をハードリンクする（別のドライブならコピー）（2026-12-16） |
 | – | これまでの判断 | 例外なく引き継がない（切り抜きの「違う」も `open` に戻す） |
 
 ## 13. まだ決まっていないこと
