@@ -296,6 +296,50 @@ fn the_record_lists_operations_and_undoes_the_chosen_one() {
     });
 }
 
+#[test]
+fn the_open_screens_read_again_when_another_connection_writes() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "reread");
+    let w = watch(&mut app, &s, &t);
+    let s2 = s.clone();
+    let record = app.open_window(move |_, cx| RecordScreen::new(s2, cx));
+    record.read(|r, _| assert!(r.batches().is_empty()));
+    w.read(|w, cx| {
+        assert_eq!(w.view().files, [1, 2]);
+        assert_eq!(
+            s.read(cx).stale_candidates(),
+            None,
+            "no match-people run yet"
+        );
+    });
+
+    // another process: candidates made at data_version 0, then a new file and an operation, each raising it
+    {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute_batch(
+            "INSERT INTO worker_runs (command, args_json, started_at, status, data_version) \
+                 VALUES ('match-people', '{}', 't', 'done', 0);
+             INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES (4, 'Pre', '撮影\\c.jpg', 'image', 'done');
+             INSERT INTO move_log (batch, seq, action, src, dst, state, reason, created_at, updated_at) \
+                 VALUES (1, 1, 'mkdir', 'x', 'y', 'done', 'manual', 't', 't');",
+        )
+        .unwrap();
+        pmm_db::bump_data_version(&c).unwrap();
+        pmm_db::bump_data_version(&c).unwrap();
+    }
+    app.advance_clock(crate::session::DATA_POLL);
+    app.run_until_parked();
+
+    record.read(|r, _| assert_eq!(r.batches().len(), 1));
+    w.read(|w, cx| {
+        assert_eq!(w.view().files, [1, 2, 4]);
+        assert_eq!(
+            s.read(cx).stale_candidates().as_deref(),
+            Some("候補が古い（2 件動かしたあと）")
+        );
+    });
+}
+
 /// Runs the app (its timers too) until `f` holds, at most 30 s: the workers are real processes.
 fn until(app: &mut TestApp, what: &str, mut f: impl FnMut(&mut TestApp) -> bool) {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
