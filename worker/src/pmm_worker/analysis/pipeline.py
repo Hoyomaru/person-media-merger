@@ -28,7 +28,8 @@ Error classification (one rule, used by every stage):
 
 Carried over from the old pmm (design doc 4.1). What changed: progress goes out as JSON Lines (`phase` "analyze",
 `progress`, an `item` per error or retry) instead of callbacks; a cancel request stops the run between two files and
-keeps what was written; the timings go into the result instead of a bench report under data_dir/reports.
+keeps what was written; the timings go into the result instead of a bench report under data_dir/reports; a file whose
+row or size/mtime changed between being read and being written is left pending instead (design doc 5.3).
 """
 
 from __future__ import annotations
@@ -270,6 +271,9 @@ class _Job:
     kind: str
     fp: str | None
     model_failures: int = 0  # earlier runs that aborted on this very file
+    size: int | None = None  # files.size / files.mtime_ns when the job was selected
+    mtime_ns: int | None = None
+    stat: tuple[int, int] | None = None  # (st_size, st_mtime_ns) taken by the IO stage just before reading
 
 
 @dataclass
@@ -445,6 +449,8 @@ class _Pipeline:
             return False
         t0 = time.perf_counter()
         try:
+            st = os.stat(job.path)
+            job.stat = (st.st_size, st.st_mtime_ns)
             if job.kind == "image":
                 data = _read_bytes(job.path)
                 self.stats.add(read_s=time.perf_counter() - t0, read_mb=len(data) / 1e6)
@@ -453,7 +459,7 @@ class _Pipeline:
                 fp = image_fp_from_bytes(data)
                 item = (job, data, fp, fp)
             else:
-                size = os.stat(job.path).st_size
+                size = st.st_size
                 if size == 0:
                     raise _ContentError("empty file")
                 s = self.settings
@@ -640,8 +646,32 @@ class _Writer:
             finally:
                 self.face.discard()
 
+    def _unchanged(self, job: _Job) -> bool:
+        """Inside the write transaction (so a scan cannot slip in between): is this still the file that was read?
+        A scan that saw new content has changed the row; a file rewritten after the IO stage read it has a new
+        size or mtime. Either way the result describes old content and must not be written (design doc 5.3)."""
+        row = self.conn.execute("SELECT size, mtime_ns, analysis_state FROM files WHERE id=?", (job.id,)).fetchone()
+        if row is None or row[2] != "pending" or (row[0], row[1]) != (job.size, job.mtime_ns):
+            return False
+        # The stat is compared with the one taken before reading, not with files.size/mtime_ns: the scan takes those
+        # from the directory listing, which on an SMB share can lag behind the file itself.
+        if job.stat is None:  # the IO stage never got as far as stat (a read failure): nothing to compare
+            return True
+        try:
+            st = os.stat(job.path)
+        except OSError:
+            return False
+        return (st.st_size, st.st_mtime_ns) == job.stat
+
     def write(self, r: _Result, report: AnalyzeReport) -> None:
         try:
+            if r.status in ("ok", "error"):
+                self._begin()
+                if not self._unchanged(r.job):
+                    self.conn.rollback()
+                    report.retried += 1
+                    self._retry(r.job, "file changed while it was being analyzed; left pending")
+                    return
             if r.status == "ok":
                 self._write_ok(r)
                 report.done += 1
@@ -694,9 +724,9 @@ class _Writer:
 
     def _write_ok(self, r: _Result) -> None:
         conn, job, out = self.conn, r.job, r.decoded
+        self._begin()
         if r.thumb:
             write_thumb(self.data_dir, job.id, r.thumb)
-        self._begin()
         conn.execute("UPDATE files SET model_failures=0 WHERE id=?", (job.id,))  # it works now: forget old strikes
         conn.execute("DELETE FROM faces WHERE file_id=?", (job.id,))  # re-analysis: faces, then frames (FK order)
         conn.execute("DELETE FROM frames WHERE file_id=?", (job.id,))
@@ -763,7 +793,7 @@ class _Writer:
 def _select(conn, settings, limit: int | None, file_ids: list[int] | None) -> list[_Job]:
     roots = {r.name: r.path for r in settings.roots}
     sql = (
-        "SELECT id, root, rel_path, kind, fp, model_failures FROM files"
+        "SELECT id, root, rel_path, kind, fp, model_failures, size, mtime_ns FROM files"
         " WHERE kind IN ('image','video') AND present=1 AND analysis_state='pending'"
     )
     params: list = []
@@ -780,7 +810,8 @@ def _select(conn, settings, limit: int | None, file_ids: list[int] | None) -> li
     for r in cur.execute(sql, params).fetchall():
         base = roots.get(r["root"])
         if base is not None:
-            jobs.append(_Job(r["id"], os.path.join(base, r["rel_path"]), r["kind"], r["fp"], r["model_failures"]))
+            path = os.path.join(base, r["rel_path"])
+            jobs.append(_Job(r["id"], path, r["kind"], r["fp"], r["model_failures"], r["size"], r["mtime_ns"]))
     return jobs
 
 
