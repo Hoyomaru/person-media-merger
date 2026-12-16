@@ -603,6 +603,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 - GPU 枠（analyze, folder-stats, match-people, framegrab, serve）: 同時に 1 つ
 - ファイル枠（scan と、持ち主の移動操作）: 同時に 1 つ
 - CPU 枠（thumbs, crops）: 同時に 1 つ
+- 移行（migrate）はファイル枠に入れる。持ち主の移動と取り消しは待たない: ファイル枠でワーカーが動いているか待っているあいだはボタンと小窓の `1` `2` `3` を止め、動かしているあいだはファイル枠を押さえて走査を待たせる（`pmm-worker-client` の `Queue::hold`）
 - 「処理」画面に順番待ちを出し、並べ替え・取り消しできる。「全部まとめて」ボタンは scan → analyze → folder-stats → （人物の行を作る）→ match-people を続けて流す
 
 ---

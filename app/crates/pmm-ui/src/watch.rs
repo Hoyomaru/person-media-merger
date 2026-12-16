@@ -198,7 +198,8 @@ impl WatchWindow {
 
     /// Moves the view's files to its `n`th candidate (0-based).
     pub fn move_to(&mut self, n: usize, cx: &mut Context<Self>) {
-        if self.view.kind != ViewKind::Ready {
+        // off during a scan (design doc 5.3), as the buttons are
+        if self.view.kind != ViewKind::Ready || self.session.read(cx).moves_blocked().is_some() {
             return;
         }
         let Some(c) = self.view.cands.get(n) else {
@@ -336,7 +337,10 @@ impl Focusable for WatchWindow {
 impl Render for WatchWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
-        let busy = s.busy;
+        let blocked = s.moves_blocked();
+        let busy = blocked.is_some();
+        // a move of our own shows its note; a scan says why the buttons are off
+        let blocked = blocked.filter(|_| !s.busy);
         let real = s.moves_for_real();
         let offer = s.undo_offer();
         let note = s.note.clone();
@@ -409,6 +413,9 @@ impl Render for WatchWindow {
                         .text_color(theme::warn())
                         .child("ファイルは動かしません（計画だけ）"),
                 )
+            })
+            .when_some(blocked, |d, why| {
+                d.child(div().px_2().text_xs().text_color(theme::warn()).child(why))
             })
             .child(div().flex().flex_col().gap_1().p_1().children(cands))
             .child(div().flex_1())

@@ -169,8 +169,8 @@ impl RecordScreen {
         if !s.moves_for_real() {
             return Err("ファイルを動かさない設定なので、戻すこともしません".into());
         }
-        if s.busy {
-            return Err("ほかの操作の途中です".into());
+        if let Some(why) = s.moves_blocked() {
+            return Err(why);
         }
         let b = self
             .selected_batch()

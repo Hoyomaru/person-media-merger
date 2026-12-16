@@ -13,7 +13,7 @@ use gpui::{
 
 use pmm_core::config::draft_from_old;
 use pmm_db::reads::Run;
-use pmm_worker_client::State;
+use pmm_worker_client::{State, Status};
 
 use crate::session::{Job, JobKind, Session};
 use crate::text_input::TextInput;
@@ -217,6 +217,12 @@ impl ProcessScreen {
 pub fn job_lines(job: &Job) -> Vec<String> {
     let s: &State = &job.state;
     let mut out = vec![job.kind.label().to_owned()];
+    match &job.status {
+        Status::Waiting => out.push(format!("順番待ち（{}枠）", job.kind.slot().label())),
+        Status::Withdrawn => out.push("始まる前に取り消しました".to_owned()),
+        Status::NotStarted(e) => out.push(format!("pmm-worker を起動できません: {e}")),
+        Status::Running | Status::Ended(_) => {}
+    }
     if let Some(p) = &s.phase {
         out.push(p.label.clone());
     }
@@ -293,9 +299,18 @@ impl Focusable for ProcessScreen {
 impl Render for ProcessScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
-        let running = s.job.as_ref().is_some_and(Job::running);
-        let job = s.job.as_ref().or(s.last_job.as_ref()).map(job_lines);
-        let progress = s.job.as_ref().and_then(|j| {
+        // something to stop: a job running or waiting
+        let running = s.jobs.iter().any(|j| !j.over());
+        let scan_queued = s.queued(JobKind::Scan);
+        let migrate_queued = s.queued(JobKind::Migrate) || s.queued(JobKind::MigrateCheck);
+        // the running and waiting jobs, or else the last one that ended
+        let mut shown: Vec<&Job> = s.jobs.iter().filter(|j| !j.over()).collect();
+        if shown.is_empty() {
+            shown.extend(s.shown_job());
+        }
+        let job: Vec<Vec<String>> = shown.into_iter().map(job_lines).collect();
+        let job = (!job.is_empty()).then_some(job);
+        let progress = s.running_jobs().next().and_then(|j| {
             let p = j.state.progress.as_ref()?;
             Some(p.done as f32 / p.total?.max(1) as f32)
         });
@@ -347,7 +362,7 @@ impl Render for ProcessScreen {
                             .child(theme::button(
                                 "scan",
                                 "走査する (S)",
-                                !running && !no_worker,
+                                !scan_queued && !no_worker,
                                 cx.listener(|this, _, _, cx| {
                                     this.session.update(cx, |s, cx| s.start_scan(cx))
                                 }),
@@ -361,16 +376,16 @@ impl Render for ProcessScreen {
                                 }),
                             )),
                     )
-                    .when_some(job, |d, lines| {
-                        d.child(
+                    .when_some(job, |d, jobs| {
+                        d.children(jobs.into_iter().map(|lines| {
                             div()
                                 .p_1()
                                 .bg(theme::panel())
                                 .text_xs()
                                 .flex()
                                 .flex_col()
-                                .children(lines.into_iter().map(|l| div().child(l))),
-                        )
+                                .children(lines.into_iter().map(|l| div().child(l)))
+                        }))
                     })
                     .when_some(progress, |d, f| {
                         d.child(
@@ -403,13 +418,13 @@ impl Render for ProcessScreen {
                             .child(theme::button(
                                 "migrate-check",
                                 "2. 検査だけ（--dry-run）",
-                                !running && !no_worker && ready.is_ok(),
+                                !migrate_queued && !no_worker && ready.is_ok(),
                                 cx.listener(|this, _, _, cx| this.start_migrate(true, cx)),
                             ))
                             .child(theme::button(
                                 "migrate",
                                 "3. 移行する",
-                                !running && !no_worker && ready.is_ok(),
+                                !migrate_queued && !no_worker && ready.is_ok(),
                                 cx.listener(|this, _, _, cx| this.start_migrate(false, cx)),
                             )),
                     )
