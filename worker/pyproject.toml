@@ -8,11 +8,22 @@ version = "2.0.0"
 description = "pmm's Python worker: scan, analysis and matching for the Rust app (design doc 4)"
 requires-python = ">=3.14,<3.15"
 # A uv project of its own (worker/.venv), kept apart from the old pmm's dependencies (M1 plan, section 3).
-# In M1 only `demo` needs more than SQLite and the standard library (OpenCV and numpy, the same as the old pmm's, to
-# draw made-up pictures and thumbnails); the ML packages come in M2 with `uv add <name>`.
+# OpenCV and numpy draw made-up pictures and thumbnails (demo); the ML packages (M2 plan, section 3) are the ones the
+# code carried over from the old pmm uses (design doc 4.1), with the old pmm's version ranges. Add one with
+# `uv add <name>` inside worker\.
 dependencies = [
+    "av>=19.1.0",
+    "imagehash>=5.0.3",
+    "insightface==2.1",
     "numpy>=2.5.5",
+    "nvidia-cublas>=13.11.0.59",
+    "nvidia-cuda-runtime>=13.5.76",
+    "nvidia-cudnn-cu13>=9.29.0.40",
+    "nvidia-cufft>=12.5.0.65",
+    "onnxruntime-gpu>=1.27",
     "opencv-python-headless>=5.1.0.95",
+    "pillow>=13.0.0",
+    "pillow-heif>=1.9.0",
 ]
 
 [dependency-groups]
@@ -44,3 +55,6 @@ select = ["F", "E9", "B", "BLE001", "S110", "UP", "RET", "ASYNC", "PLW2901", "RU
 testpaths = ["tests"]
 addopts = ["--strict-markers"]
 faulthandler_timeout = 600
+markers = [
+    "gpu: needs a CUDA GPU and the ONNX models (PMM_MODELS_DIR); scripts/check.ps1 leaves them out",
+]

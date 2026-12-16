@@ -53,8 +53,9 @@ Write-Host "== golden（tests/golden が旧 pmm の答えと同じか）" -Foreg
 & $py scripts\export_golden.py --check
 if ($LASTEXITCODE -ne 0) { Write-Host "tests/golden が旧 pmm の答えと違います（上を見てください）" -ForegroundColor Red; exit 1 }
 
-Write-Host "== pytest（worker/）" -ForegroundColor Cyan
-& $wpy -m pytest worker\tests -q -p no:cacheprovider
+Write-Host "== pytest（worker/、gpu 以外）" -ForegroundColor Cyan
+# pytest reads worker\pyproject.toml (rootdir worker\) for the gpu marker
+& $wpy -m pytest worker\tests -m "not gpu" -q -p no:cacheprovider
 if ($LASTEXITCODE -ne 0) { Write-Host "ワーカーのテストが通りません（上を見てください）" -ForegroundColor Red; exit 1 }
 
 Write-Host ("== 全部通りました（{0:N0} 秒）" -f $sw.Elapsed.TotalSeconds) -ForegroundColor Green

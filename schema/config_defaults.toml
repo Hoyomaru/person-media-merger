@@ -17,6 +17,7 @@ io_threads = 8
 decode_workers = 10
 gpu_threads = 2
 use_fp16 = false
+models_dir = ""                                 # the face and scene models; empty: <data_dir>\models
 
 [scan]
 # never walked into; the retreat folders of [move] are added whatever they are called

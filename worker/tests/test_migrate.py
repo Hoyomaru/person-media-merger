@@ -16,6 +16,8 @@ from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 FIXTURE = Path(__file__).parent / "fixtures" / "schema_v25.sql"
 DINO_DIM, FACE_DIM, SIGLIP_DIM = 3, 4, 2
 DINO_ROWS, FACE_ROWS = 7, 3
+# made-up model files (a few bytes each): migrate links models/ like thumbs/
+MODELS = ("models/insightface/models/buffalo_l/det_10g.onnx", "models/dinov2-small/model.onnx")
 
 
 def shard_bytes(sid: int, rows: int, dim: int) -> bytes:
@@ -28,7 +30,7 @@ def put(path: Path, data: bytes) -> None:
 
 
 def make_old(tmp_path: Path) -> tuple[Path, Path]:
-    """An old data_dir with pmm.sqlite (v25), feature shards and thumbnails.
+    """An old data_dir with pmm.sqlite (v25), feature shards, thumbnails and model files.
 
     files 1-8 (3 is a sidecar whose parent is a later id; 4 is gone), frames and faces on dino shard 1 and face
     shard 2, a siglip shard 3 (not carried over), and three frame grab matches: image 6 retreated, image 7 retreated
@@ -103,7 +105,7 @@ def make_old(tmp_path: Path) -> tuple[Path, Path]:
     )
     conn.commit()
     conn.close()
-    for rel in ("thumbs/0/1.jpg", "thumbs/0/2.jpg", "thumbs/framegrab/2.jpg"):
+    for rel in ("thumbs/0/1.jpg", "thumbs/0/2.jpg", "thumbs/framegrab/2.jpg", *MODELS):
         put(old_data / rel, rel.encode())
     return old_db, old_data
 
@@ -156,11 +158,12 @@ def test_migrate_carries_over_the_analysis_and_nothing_else(old, new_data, out):
     assert summary["framegrab_skipped"] == 1
     assert summary["shards"] == {"files": 2, "bytes": (DINO_ROWS * DINO_DIM + FACE_ROWS * FACE_DIM) * 2}
     assert summary["thumbs"] == {"linked": 3, "copied": 0}
+    assert summary["models"] == {"linked": 2, "copied": 0}
     assert summary["vectors_checked"] == 3
     assert summary["fp_settings_copied"] is True
     assert summary["unknown_roots"] == [] and summary["fp_settings_differ"] is False
     assert out.items() == []
-    assert sorted(os.listdir(new_data)) == ["features", "pmm.sqlite", "thumbs"]  # no .partial, no -wal
+    assert sorted(os.listdir(new_data)) == ["features", "models", "pmm.sqlite", "thumbs"]  # no .partial, no -wal
 
     conn = open_new(new_data)
     try:
@@ -202,12 +205,12 @@ def test_migrate_carries_over_the_analysis_and_nothing_else(old, new_data, out):
     assert (feats / "dino" / "00001.f16").read_bytes() == shard_bytes(1, DINO_ROWS, DINO_DIM)
     assert (feats / "face" / "00002.f16").read_bytes() == shard_bytes(2, FACE_ROWS, FACE_DIM)
     assert not (feats / "siglip").exists()
-    for rel in ("thumbs/0/1.jpg", "thumbs/0/2.jpg", "thumbs/framegrab/2.jpg"):
+    for rel in ("thumbs/0/1.jpg", "thumbs/0/2.jpg", "thumbs/framegrab/2.jpg", *MODELS):
         assert (new_data / rel).samefile(old[1] / rel)
     assert snapshot(old[1]) == before  # nothing in the old data_dir changed (and nothing was added)
 
     phases = [x["id"] for x in out.lines if x["t"] == "phase"]
-    assert phases == ["check", "rows", "shards", "thumbs", "verify"]
+    assert phases == ["check", "rows", "shards", "thumbs", "models", "verify"]
 
 
 def test_dry_run_counts_and_makes_nothing(old, new_data, out):
@@ -258,7 +261,7 @@ def expect_error(old, new_data, out, code: ExitCode, **kw: Any) -> WorkerError:
     return e.value
 
 
-@pytest.mark.parametrize("leftover", ["pmm.sqlite", "pmm.sqlite.partial", "features", "thumbs"])
+@pytest.mark.parametrize("leftover", ["pmm.sqlite", "pmm.sqlite.partial", "features", "thumbs", "models"])
 def test_stops_on_an_earlier_db_or_leftovers(old, new_data, out, leftover):
     (new_data / leftover).write_bytes(b"keep me") if "." in leftover else (new_data / leftover).mkdir()
     expect_error(old, new_data, out, ExitCode.BAD_ARGS)
@@ -300,13 +303,13 @@ def test_stops_while_the_old_db_has_wal_content(old, new_data, out):
 
 
 def test_an_old_db_written_during_the_run_stops_before_the_rename(old, new_data, out, monkeypatch):
-    link = migrate._link_thumbs
+    link = migrate._link_tree
 
     def and_touch(*a):
         os.utime(old[0], ns=(1, 1))  # the old pmm wrote the DB meanwhile
         return link(*a)
 
-    monkeypatch.setattr(migrate, "_link_thumbs", and_touch)
+    monkeypatch.setattr(migrate, "_link_tree", and_touch)
     expect_error(old, new_data, out, ExitCode.FAILED)
     assert not (new_data / "pmm.sqlite").exists()
     assert (new_data / "pmm.sqlite.partial").exists()
@@ -349,8 +352,17 @@ def test_thumbnails_are_copied_when_they_cannot_be_linked(old, new_data, out, mo
     monkeypatch.setattr(os, "link", no_link)
     summary = run(old, new_data, out)
     assert summary["thumbs"] == {"linked": 0, "copied": 3}
+    assert summary["models"] == {"linked": 0, "copied": 2}
     copy, orig = new_data / "thumbs" / "0" / "1.jpg", old[1] / "thumbs" / "0" / "1.jpg"
     assert copy.read_bytes() == orig.read_bytes() and not copy.samefile(orig)
+
+
+def test_models_stay_where_the_new_settings_put_them(old, new_data, out):
+    # [analysis] models_dir is set: the models are read from there, so models/ is not carried over (design doc 12, Q12)
+    summary = run(old, new_data, out, s=settings("人物", "Pre", models_dir="D:\\models"))
+    assert summary["models"] is None
+    assert not (new_data / "models").exists()
+    assert [x["id"] for x in out.lines if x["t"] == "phase"] == ["check", "rows", "shards", "thumbs", "verify"]
 
 
 class CancelAfter(CancelWatch):
