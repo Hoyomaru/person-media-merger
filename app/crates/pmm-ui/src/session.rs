@@ -237,6 +237,15 @@ impl Job {
     }
 }
 
+/// What a window asks of another through the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// 「メインで開く」: show the folder (its sorting place key) on the main window's 振り分け screen
+    OpenInMain((String, String)),
+}
+
+impl gpui::EventEmitter<SessionEvent> for Session {}
+
 pub struct Session {
     pub data_dir: PathBuf,
     pub settings: Arc<Settings>,
@@ -273,6 +282,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// Asks the main window to show folder `key` on its 振り分け screen.
+    pub fn open_in_main(&mut self, key: (String, String), cx: &mut Context<Self>) {
+        cx.emit(SessionEvent::OpenInMain(key));
+    }
+
     pub fn new(parts: Parts, cx: &mut Context<Self>) -> Self {
         let index = SortIndex::load(&parts.ro, &parts.settings);
         let data_version = pmm_db::data_version(&parts.ro).unwrap_or(0);

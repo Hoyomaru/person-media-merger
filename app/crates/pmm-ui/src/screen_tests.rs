@@ -986,6 +986,65 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.read(|m, _| assert_eq!(m.screen, Screen::Roles));
 }
 
+#[test]
+fn m_in_the_watch_window_shows_the_same_folder_on_the_main_sort_screen() {
+    let mut app = TestApp::new();
+    let (t, parts) = test_support::make("open-in-main");
+    parts
+        .db
+        .execute_batch(
+            "INSERT INTO folders (root, rel_dir, role, needs_check) VALUES ('人物別', '未定', 'sort', 1);",
+        )
+        .unwrap();
+    app.update(bind_keys);
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let s2 = s.clone();
+    let mut main = app.open_window(move |window, cx| MainWindow::new(s2, window, cx));
+    main.draw();
+    // 「残り」 hides 撮影 (it has a candidate): opening it turns that off
+    main.update(|m, _, cx| m.sort.update(cx, |s, cx| s.toggle_rest(cx)));
+    let mut win = watch(&mut app, &s, &t);
+
+    win.simulate_keystrokes("m");
+    app.run_until_parked();
+    let pre_shoot = ("Pre".to_owned(), "撮影".to_owned());
+    main.read(|m, cx| {
+        assert_eq!(m.screen, Screen::Sort);
+        let sort = m.sort.read(cx);
+        assert!(!sort.rest());
+        assert_eq!(sort.folder(), Some(&pre_shoot));
+    });
+
+    // the root holds no file itself: the first folder under it
+    let at = |path: std::path::PathBuf| Reading {
+        folder: Some(path.display().to_string()),
+        selected: Vec::new(),
+    };
+    main.update(|m, window, cx| m.show(Screen::Record, window, cx));
+    win.update(|w, _, cx| w.set_reading(Some(at(t.nas().join("Pre"))), cx));
+    win.simulate_keystrokes("m");
+    app.run_until_parked();
+    main.read(|m, cx| {
+        assert_eq!(m.screen, Screen::Sort);
+        assert_eq!(m.sort.read(cx).folder(), Some(&pre_shoot));
+    });
+
+    // a folder whose role is not decided says so, and M does nothing
+    main.update(|m, window, cx| m.show(Screen::Record, window, cx));
+    win.update(|w, _, cx| w.set_reading(Some(at(t.nas().join("人物別").join("未定"))), cx));
+    win.read(|w, _| {
+        assert_eq!(w.view().kind, pmm_domain::sorting::ViewKind::Unchecked);
+        assert_eq!(w.view().title, "人物別\\未定");
+    });
+    win.draw();
+    win.simulate_keystrokes("m");
+    app.run_until_parked();
+    main.read(|m, _| assert_eq!(m.screen, Screen::Record));
+    // a decided one is outside as before
+    win.update(|w, _, cx| w.set_reading(Some(at(t.nas().join("人物別").join("山田"))), cx));
+    win.read(|w, _| assert_eq!(w.view().kind, pmm_domain::sorting::ViewKind::Outside));
+}
+
 fn pictures(app: &TestApp, s: &Entity<Session>) -> u64 {
     app.read(|cx| s.read(cx).pictures)
 }

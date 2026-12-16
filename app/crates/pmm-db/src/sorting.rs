@@ -56,6 +56,15 @@ pub fn sort_folders(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>
         .collect()
 }
 
+/// The present folders whose role the owner still has to decide (`needs_check`), as (root, rel_dir).
+pub fn unchecked_folders(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT root, rel_dir FROM folders WHERE needs_check = 1 AND present = 1 ORDER BY root, rel_dir",
+    )?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
 /// A `match_candidates` row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
@@ -231,6 +240,11 @@ mod tests {
         assert_eq!(
             sort_folders(&c).unwrap(),
             [("人物別".to_owned(), "a\\箱".to_owned())]
+        );
+        // 箱3 waits for the owner; 箱2 is gone
+        assert_eq!(
+            unchecked_folders(&c).unwrap(),
+            [("人物別".to_owned(), "a\\箱3".to_owned())]
         );
     }
 
