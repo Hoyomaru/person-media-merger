@@ -9,7 +9,7 @@
 //! draw what it holds. `meta.data_version` is looked at every 2 seconds (design doc 6.4), and the index is read
 //! again when it moved (a move, an undo, or the worker changed the database).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,8 @@ pub const DATA_POLL: Duration = Duration::from_secs(2);
 const JOB_POLL: Duration = Duration::from_millis(100);
 /// How long 「元に戻す」 stays under a move.
 pub const UNDO_SHOWN: Duration = Duration::from_secs(8);
+/// The most ids one `thumbs` or `crops` job is given (the rest wait for the next; the command line stays short).
+pub const ASK_BATCH: usize = 400;
 
 /// How to start pmm-worker: the program and the arguments before the command's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +108,10 @@ pub enum JobKind {
     MatchPeople,
     MigrateCheck,
     Migrate,
+    /// thumbnails of files not analysed yet, asked by the screens (design doc 6.4)
+    Thumbs,
+    /// sharp face crops, asked by the screens
+    Crops,
 }
 
 impl JobKind {
@@ -117,6 +123,8 @@ impl JobKind {
             JobKind::MatchPeople => "候補作り",
             JobKind::MigrateCheck => "移行の検査（--dry-run）",
             JobKind::Migrate => "移行",
+            JobKind::Thumbs => "サムネ作り",
+            JobKind::Crops => "顔の切り抜き作り",
         }
     }
 
@@ -126,6 +134,7 @@ impl JobKind {
         match self {
             JobKind::Scan | JobKind::MigrateCheck | JobKind::Migrate => Slot::File,
             JobKind::Analyze | JobKind::FolderStats | JobKind::MatchPeople => Slot::Gpu,
+            JobKind::Thumbs | JobKind::Crops => Slot::Cpu,
         }
     }
 
@@ -137,6 +146,8 @@ impl JobKind {
             JobKind::Analyze => Some("analyze"),
             JobKind::FolderStats => Some("folder-stats"),
             JobKind::MatchPeople => Some("match-people"),
+            JobKind::Thumbs => Some("thumbs"),
+            JobKind::Crops => Some("crops"),
             JobKind::MigrateCheck | JobKind::Migrate => None,
         }
     }
@@ -194,6 +205,14 @@ impl Chain {
     }
 }
 
+/// The ids the screens asked of `thumbs` or `crops`: each is asked once a session.
+#[derive(Default)]
+struct Asks {
+    asked: HashSet<i64>,
+    /// not sent to a job yet, in the order asked (what was on screen first)
+    waiting: Vec<i64>,
+}
+
 /// A job of the queue as the screens see it.
 #[derive(Clone)]
 pub struct Job {
@@ -243,6 +262,10 @@ pub struct Session {
     pub jobs: Vec<Job>,
     /// the last 「全部まとめて」
     pub chain: Option<Chain>,
+    thumbs: Asks,
+    crops: Asks,
+    /// raised when a `thumbs` or `crops` job ended: the screens look for the pictures again
+    pub pictures: u64,
     pub worker: Option<WorkerCommand>,
     pub error: Option<String>,
     _poll: Task<()>,
@@ -301,6 +324,9 @@ impl Session {
             kinds: HashMap::new(),
             jobs: Vec::new(),
             chain: None,
+            thumbs: Asks::default(),
+            crops: Asks::default(),
+            pictures: 0,
             worker: parts.worker,
             error,
             _poll: poll,
@@ -345,7 +371,7 @@ impl Session {
     /// Takes in the queue's jobs; reads the database again when one ended.
     fn take_jobs(&mut self, cx: &mut Context<Self>) {
         let old = std::mem::take(&mut self.jobs);
-        let mut ended = false;
+        let (mut ended, mut pictures) = (false, false);
         for v in self.queue.jobs() {
             let Some(&kind) = self.kinds.get(&v.id) else {
                 continue;
@@ -358,7 +384,12 @@ impl Session {
                 (_, None) => State::default(),
             };
             if v.status.is_over() && !before.is_some_and(Job::over) {
-                ended = true;
+                // thumbnails and crops change no row
+                if kind.slot() == Slot::Cpu {
+                    pictures = true;
+                } else {
+                    ended = true;
+                }
             }
             self.jobs.push(Job {
                 id: v.id,
@@ -372,8 +403,69 @@ impl Session {
         if ended {
             self.reload(cx);
         }
+        if pictures {
+            self.pictures += 1;
+            self.send_asks(JobKind::Thumbs, cx);
+            self.send_asks(JobKind::Crops, cx);
+        }
         self.chain_on(cx);
         cx.notify();
+    }
+
+    /// Asks `thumbs` for these files (not analysed, no thumbnail; design doc 6.4). Each file is asked once a
+    /// session; one job runs at a time with at most [`ASK_BATCH`] ids, the rest go with the next.
+    pub fn ask_thumbs(&mut self, files: impl IntoIterator<Item = i64>, cx: &mut Context<Self>) {
+        self.ask(JobKind::Thumbs, files, cx);
+    }
+
+    /// Asks `crops` for these faces (no crop yet), as [`Session::ask_thumbs`] does.
+    pub fn ask_crops(&mut self, faces: impl IntoIterator<Item = i64>, cx: &mut Context<Self>) {
+        self.ask(JobKind::Crops, faces, cx);
+    }
+
+    fn asks(&mut self, kind: JobKind) -> &mut Asks {
+        if kind == JobKind::Thumbs {
+            &mut self.thumbs
+        } else {
+            &mut self.crops
+        }
+    }
+
+    fn ask(&mut self, kind: JobKind, ids: impl IntoIterator<Item = i64>, cx: &mut Context<Self>) {
+        let a = self.asks(kind);
+        let before = a.waiting.len();
+        for id in ids {
+            if a.asked.insert(id) {
+                a.waiting.push(id);
+            }
+        }
+        if a.waiting.len() > before {
+            self.send_asks(kind, cx);
+        }
+    }
+
+    /// Queues the next batch of `kind`'s waiting ids, unless a job of `kind` runs or waits already.
+    fn send_asks(&mut self, kind: JobKind, cx: &mut Context<Self>) {
+        if self.worker.is_none() || self.queued(kind) || self.asks(kind).waiting.is_empty() {
+            return;
+        }
+        let a = self.asks(kind);
+        let n = a.waiting.len().min(ASK_BATCH);
+        let ids: Vec<i64> = a.waiting.drain(..n).collect();
+        let mut args = self.data_dir_args(kind);
+        if kind == JobKind::Thumbs {
+            args.push("--file-ids".into());
+        } else {
+            args.push("--face-ids".into());
+        }
+        args.push(serde_json::to_string(&ids).unwrap_or_default().into());
+        if kind == JobKind::Crops {
+            args.push("--size".into());
+            args.push(pmm_media::face::CROP_PX.to_string().into());
+        }
+        if self.push_job(kind, args).is_ok() {
+            self.take_jobs(cx);
+        }
     }
 
     /// Starts 「全部まとめて」, unless it already runs.

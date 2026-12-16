@@ -6,13 +6,11 @@
 //! in Explorer, `Ctrl+Z` takes back the move just made. A move says what it did in one line, with
 //! 「元に戻す」 for a few seconds.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, RenderImage, Subscription, Window,
-    div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use pmm_domain::lookup::Cand;
@@ -20,6 +18,7 @@ use pmm_domain::sorting::{View, ViewKind};
 use pmm_shell::Reading;
 
 use crate::explorer_feed::ExplorerFeed;
+use crate::faces::FaceCache;
 use crate::session::Session;
 use crate::theme;
 
@@ -38,9 +37,7 @@ pub struct WatchWindow {
     reading: Option<Reading>,
     view: View,
     generation: u64,
-    /// `None`: not on the thumbnail (or not read yet); a grey square is shown
-    faces: HashMap<i64, Option<Arc<RenderImage>>>,
-    asked: HashSet<i64>,
+    faces: Entity<FaceCache>,
     /// the folder `N` asked Explorer to open last
     pub navigated: Option<String>,
     offer_shown: bool,
@@ -88,18 +85,19 @@ impl WatchWindow {
         })
         .detach();
         let generation = session.read(cx).generation;
+        let faces = cx.new(|cx| FaceCache::new(session.clone(), cx));
+        let faces_sub = cx.observe(&faces, |_, _, cx| cx.notify());
         WatchWindow {
             session,
             feed,
             reading: None,
             view: outside_view(),
             generation,
-            faces: HashMap::new(),
-            asked: HashSet::new(),
+            faces,
             navigated: None,
             offer_shown: false,
             focus: cx.focus_handle(),
-            _subs: vec![sub],
+            _subs: vec![sub, faces_sub],
         }
     }
 
@@ -145,29 +143,9 @@ impl WatchWindow {
             .iter()
             .flat_map(|c| [c.pre_face, c.ref_face])
             .flatten()
-            .filter(|f| self.asked.insert(*f))
             .collect();
-        if !wanted.is_empty() {
-            self.load_faces(wanted, cx);
-        }
+        self.faces.update(cx, |f, cx| f.want(wanted, cx));
         cx.notify();
-    }
-
-    fn load_faces(&mut self, ids: Vec<i64>, cx: &mut Context<Self>) {
-        let s = self.session.read(cx);
-        let ro = s.ro();
-        let data_dir = s.data_dir.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { crate::faces::load(&ro, &data_dir, ids) });
-        cx.spawn(async move |this, cx| {
-            let got = work.await;
-            let _ = this.update(cx, |w, cx| {
-                w.faces.extend(got);
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// Moves the view's files to its `n`th candidate (0-based).
@@ -218,8 +196,8 @@ impl WatchWindow {
         cx.stop_propagation();
     }
 
-    fn face(&self, id: Option<i64>) -> impl IntoElement {
-        let image = id.and_then(|i| self.faces.get(&i).cloned().flatten());
+    fn face(&self, id: Option<i64>, cx: &App) -> impl IntoElement {
+        let image = id.and_then(|i| self.faces.read(cx).get(i));
         crate::faces::face_box(image, FACE_SHOWN)
     }
 
@@ -246,6 +224,7 @@ impl WatchWindow {
             detail.push("移す先なし".to_owned());
         }
         let enabled = !busy && has_dest;
+        let (pre_face, ref_face) = (self.face(c.pre_face, cx), self.face(c.ref_face, cx));
         div()
             .id(("cand", i))
             .flex()
@@ -269,8 +248,8 @@ impl WatchWindow {
                     })
                     .child((i + 1).to_string()),
             )
-            .child(self.face(c.pre_face))
-            .child(self.face(c.ref_face))
+            .child(pre_face)
+            .child(ref_face)
             .child(
                 div()
                     .flex()

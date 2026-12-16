@@ -13,24 +13,25 @@
 //! move takes the chosen files, or all shown when none is), `Space` shows the clicked file large (`←` `→`
 //! the others, `Space` or `Esc` back).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ObjectFit, RenderImage,
-    SharedString, StyledImage, Subscription, Window, div, img, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ObjectFit, SharedString,
+    StyledImage, Subscription, Window, div, img, prelude::*, px,
 };
 
 use pmm_core::config::RootKind;
 use pmm_domain::lookup::Cand;
 use pmm_domain::sorting::{SortIndex, View, ViewKind};
 
+use crate::faces::FaceCache;
 use crate::session::Session;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
-use crate::thumb_grid::{Badge, ThumbGrid};
+use crate::thumb_grid::{Badge, GridEvent, ThumbGrid};
 use crate::tree::{Tree, TreeNode};
 
 type Key = (String, String);
@@ -172,8 +173,7 @@ pub struct SortScreen {
     /// a move takes the files without a face too
     with_faceless: bool,
     generation: u64,
-    faces: HashMap<i64, Option<Arc<RenderImage>>>,
-    asked: HashSet<i64>,
+    faces: Entity<FaceCache>,
     offer_shown: bool,
     picker: Option<Picker>,
     /// `Space`: the clicked file is shown large
@@ -194,16 +194,28 @@ impl SortScreen {
             g.set_number_keys(false);
             g
         });
+        let faces = cx.new(|cx| FaceCache::new(session.clone(), cx));
+        let mut pictures = session.read(cx).pictures;
         let subs = vec![
-            cx.observe(&session, |this: &mut Self, s, cx| {
+            cx.observe(&session, move |this: &mut Self, s, cx| {
                 let g = s.read(cx).generation;
                 if g != this.generation {
                     this.generation = g;
                     this.rebuild(cx);
                 }
+                let p = s.read(cx).pictures;
+                if p != pictures {
+                    // thumbnails were made: look again for those not found
+                    pictures = p;
+                    this.grid.update(cx, |g, cx| g.retry_missing(cx));
+                }
                 cx.notify();
             }),
             cx.observe(&tree, |this: &mut Self, _, cx| this.follow_tree(cx)),
+            cx.observe(&faces, |_, _, cx| cx.notify()),
+            cx.subscribe(&grid, |this: &mut Self, _, ev: &GridEvent, cx| match ev {
+                GridEvent::Missing(files) => this.thumbs_missing(files, cx),
+            }),
         ];
         cx.spawn(async move |this, cx| {
             loop {
@@ -234,8 +246,7 @@ impl SortScreen {
             shown: Vec::new(),
             rest: false,
             with_faceless: true,
-            faces: HashMap::new(),
-            asked: HashSet::new(),
+            faces,
             offer_shown: false,
             picker: None,
             large: false,
@@ -322,11 +333,8 @@ impl SortScreen {
             .iter()
             .flat_map(|c| [c.pre_face, c.ref_face])
             .flatten()
-            .filter(|f| self.asked.insert(*f))
             .collect();
-        if !wanted.is_empty() {
-            self.load_faces(wanted, cx);
-        }
+        self.faces.update(cx, |f, cx| f.want(wanted, cx));
         cx.notify();
     }
 
@@ -362,20 +370,18 @@ impl SortScreen {
         self.grid.update(cx, |g, cx| g.set_items(ids, badges, cx));
     }
 
-    fn load_faces(&mut self, ids: Vec<i64>, cx: &mut Context<Self>) {
-        let s = self.session.read(cx);
-        let (ro, data_dir) = (s.ro(), s.data_dir.clone());
-        let work = cx
-            .background_executor()
-            .spawn(async move { crate::faces::load(&ro, &data_dir, ids) });
-        cx.spawn(async move |this, cx| {
-            let got = work.await;
-            let _ = this.update(cx, |w, cx| {
-                w.faces.extend(got);
-                cx.notify();
-            });
-        })
-        .detach();
+    /// Asks `thumbs` for the files the grid found no thumbnail of, those not analysed (an analysed file's
+    /// thumbnail comes from the analysis; design doc 4.3).
+    fn thumbs_missing(&mut self, files: &[u32], cx: &mut Context<Self>) {
+        let index = self.session.read(cx).index.clone();
+        let wanted: Vec<i64> = files
+            .iter()
+            .map(|f| i64::from(*f))
+            .filter(|f| !index.analysed(*f))
+            .collect();
+        if !wanted.is_empty() {
+            self.session.update(cx, |s, cx| s.ask_thumbs(wanted, cx));
+        }
     }
 
     /// The files a move takes: the chosen ones, or, when none is, those shown without the faceless ones unless
@@ -716,8 +722,8 @@ impl SortScreen {
         cx.stop_propagation();
     }
 
-    fn face(&self, id: Option<i64>) -> gpui::Div {
-        let image = id.and_then(|i| self.faces.get(&i).cloned().flatten());
+    fn face(&self, id: Option<i64>, cx: &App) -> gpui::Div {
+        let image = id.and_then(|i| self.faces.read(cx).get(i));
         crate::faces::face_box(image, FACE_SHOWN)
     }
 
@@ -744,6 +750,7 @@ impl SortScreen {
             detail.push("移す先なし".to_owned());
         }
         let enabled = !busy && has_dest;
+        let (pre_face, ref_face) = (self.face(c.pre_face, cx), self.face(c.ref_face, cx));
         div()
             .id(("sort-cand", i))
             .flex()
@@ -767,8 +774,8 @@ impl SortScreen {
                     })
                     .child((i + 1).to_string()),
             )
-            .child(self.face(c.pre_face))
-            .child(self.face(c.ref_face))
+            .child(pre_face)
+            .child(ref_face)
             .child(
                 div()
                     .flex()

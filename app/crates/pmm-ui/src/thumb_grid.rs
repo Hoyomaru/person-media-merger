@@ -5,7 +5,7 @@
 //! [`RELEASE_PER_FRAME`] per frame (M0 results 5.1). The queue logic itself lives in `pmm-media`.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -51,6 +51,14 @@ struct Key {
 /// A decoded image and its size in bytes.
 type Image = (Arc<RenderImage>, usize);
 
+pub enum GridEvent {
+    /// These items' thumbnails could not be read (not made yet, or broken); they are not looked for again
+    /// until [`ThumbGrid::retry_missing`].
+    Missing(Vec<u32>),
+}
+
+impl gpui::EventEmitter<GridEvent> for ThumbGrid {}
+
 pub struct ThumbGrid {
     count: usize,
     /// the ids of the cells; `None`: cell `i` is id `i`
@@ -70,6 +78,8 @@ pub struct ThumbGrid {
     /// Older copies of a key that came back while the key was still waiting to be released; they go
     /// with the next frame's share.
     release_extra: Vec<Arc<RenderImage>>,
+    /// the items whose thumbnail could not be read
+    missing: HashSet<u32>,
     frame_no: u64,
     cols: usize,
     visible_rows: Range<usize>,
@@ -90,7 +100,7 @@ impl ThumbGrid {
             loop {
                 cx.background_executor().timer(POLL).await;
                 let alive = this.update(cx, |g, cx| {
-                    if g.take_finished() {
+                    if g.take_finished(cx) {
                         cx.notify();
                     }
                 });
@@ -113,6 +123,7 @@ impl ThumbGrid {
             cache: ByteLru::new(CACHE_LIMIT_BYTES),
             release: ReleaseQueue::new(),
             release_extra: Vec::new(),
+            missing: HashSet::new(),
             frame_no: 0,
             cols: 1,
             visible_rows: 0..0,
@@ -172,10 +183,12 @@ impl ThumbGrid {
     }
 
     /// Moves finished decodes into the cache. Returns true if anything changed.
-    fn take_finished(&mut self) -> bool {
+    fn take_finished(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        let mut missing = Vec::new();
         for done in self.loader.finished() {
             if let Some((image, bytes)) = done.value {
+                self.missing.remove(&done.key.id);
                 if let Some((old, _)) =
                     self.cache
                         .insert(done.key, (image, bytes), bytes, self.frame_no)
@@ -183,7 +196,12 @@ impl ThumbGrid {
                     self.release_extra.push(old);
                 }
                 changed = true;
+            } else if self.missing.insert(done.key.id) {
+                missing.push(done.key.id);
             }
+        }
+        if !missing.is_empty() {
+            cx.emit(GridEvent::Missing(missing));
         }
         for (key, image) in self.cache.evict(self.frame_no) {
             if let Some((old, _)) = self.release.push(key, image) {
@@ -281,6 +299,12 @@ impl ThumbGrid {
         }
     }
 
+    /// Looks again for the thumbnails not found (they may have been made since).
+    pub fn retry_missing(&mut self, cx: &mut Context<Self>) {
+        self.missing.clear();
+        cx.notify();
+    }
+
     /// Whether `1`…`5` choose the cell size (off where the screen uses them).
     pub fn set_number_keys(&mut self, on: bool) {
         self.number_keys = on;
@@ -330,7 +354,7 @@ impl ThumbGrid {
             .chain(keys_in(below))
             .chain(keys_in(above))
         {
-            if self.cache.contains(&key) {
+            if self.cache.contains(&key) || self.missing.contains(&key.id) {
                 continue;
             }
             // Still waiting to be released: take it back instead of decoding it again.

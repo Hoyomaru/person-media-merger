@@ -3803,6 +3803,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_platform_windows",
+ "image",
  "pmm-core",
  "pmm-db",
  "pmm-domain",
