@@ -1,6 +1,6 @@
 //! The main window's frame (design doc 6.3, M1 plan 1.16): the screens on a narrow strip at the left, the
 //! chosen screen on the right, and a thin band at the bottom with the worker's progress and the last move.
-//! M1 has the 「記録」 and 「処理」 screens; the others come with M2 and later and are shown dimmed.
+//! 「フォルダの役割」, 「記録」 and 「処理」 are made; the others come later and are shown dimmed.
 //!
 //! Keys: `Ctrl+1` … `Ctrl+9` choose a screen (in the strip's order).
 
@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::process::{ProcessScreen, job_lines};
 use crate::record::RecordScreen;
+use crate::roles::RolesScreen;
 use crate::session::Session;
 use crate::theme;
 
@@ -20,6 +21,7 @@ pub const STORE_NAME: &str = "main";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
+    Roles,
     Record,
     Process,
 }
@@ -28,7 +30,7 @@ pub enum Screen {
 const STRIP: [(&str, Result<Screen, &str>); 9] = [
     ("振り分け", Err("M2")),
     ("人物", Err("M3")),
-    ("フォルダの役割", Err("M2")),
+    ("フォルダの役割", Ok(Screen::Roles)),
     ("統合候補", Err("M3")),
     ("混入候補", Err("M3")),
     ("切り抜き", Err("M4")),
@@ -40,6 +42,7 @@ const STRIP: [(&str, Result<Screen, &str>); 9] = [
 pub struct MainWindow {
     session: Entity<Session>,
     pub screen: Screen,
+    pub roles: Entity<RolesScreen>,
     pub record: Entity<RecordScreen>,
     pub process: Entity<ProcessScreen>,
     focus: FocusHandle,
@@ -48,12 +51,14 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let roles = cx.new(|cx| RolesScreen::new(session.clone(), cx));
         let record = cx.new(|cx| RecordScreen::new(session.clone(), cx));
         let process = cx.new(|cx| ProcessScreen::new(session.clone(), cx));
         let sub = cx.observe(&session, |_, _, cx| cx.notify());
         let mut m = MainWindow {
             session,
             screen: Screen::Process,
+            roles,
             record,
             process,
             focus: cx.focus_handle(),
@@ -71,6 +76,7 @@ impl MainWindow {
     pub fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
         let focus = match screen {
+            Screen::Roles => self.roles.focus_handle(cx),
             Screen::Record => self.record.focus_handle(cx),
             Screen::Process => self.process.focus_handle(cx),
         };
@@ -210,6 +216,7 @@ impl Render for MainWindow {
                             ),
                     )
                     .child(div().flex_1().min_w_0().h_full().map(|d| match self.screen {
+                        Screen::Roles => d.child(self.roles.clone()),
                         Screen::Record => d.child(self.record.clone()),
                         Screen::Process => d.child(self.process.clone()),
                     })),

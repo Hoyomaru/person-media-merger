@@ -1,9 +1,11 @@
 //! The GPUI screens and widgets (design doc 6.1). Only this crate and pmm-app depend on GPUI.
 
 pub mod explorer_feed;
+pub mod faces;
 pub mod main_window;
 pub mod process;
 pub mod record;
+pub mod roles;
 pub mod session;
 pub mod text_input;
 pub mod theme;
