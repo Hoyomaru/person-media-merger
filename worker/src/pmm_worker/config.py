@@ -50,6 +50,26 @@ class Analysis:
 
 
 @dataclass(frozen=True)
+class Faces:
+    """The floor a face has to pass to be compared at all ([faces])."""
+
+    min_det_score: float
+    min_face_px: float
+    max_abs_yaw: float
+    min_blur: float
+
+
+@dataclass(frozen=True)
+class People:
+    """How faces are grouped and what a folder's groups say about it ([people])."""
+
+    cluster_sim: float
+    multi_share: float
+    cluster_majority: float
+    min_faced_files: int
+
+
+@dataclass(frozen=True)
 class Settings:
     roots: tuple[Root, ...]
     image_exts: frozenset[str]
@@ -60,6 +80,8 @@ class Settings:
     video_fp_chunk_bytes: int
     models: Models
     analysis: Analysis
+    faces: Faces
+    people: People
 
 
 def _bad(message: str, detail: str) -> WorkerError:
@@ -161,7 +183,37 @@ def load(raw: dict[str, Any]) -> Settings:
         video_fp_chunk_bytes=chunk,
         models=load_models(raw),
         analysis=_analysis(raw),
+        faces=Faces(
+            min_det_score=_number(raw, "faces", "min_det_score", 0.0, 1.0),
+            min_face_px=_number(raw, "faces", "min_face_px", 0.0, None),
+            max_abs_yaw=_number(raw, "faces", "max_abs_yaw", 0.0, None),
+            min_blur=_number(raw, "faces", "min_blur", 0.0, None),
+        ),
+        people=People(
+            cluster_sim=_number(raw, "people", "cluster_sim", -1.0, 1.0),
+            multi_share=_number(raw, "people", "multi_share", 0.0, 1.0),
+            cluster_majority=_number(raw, "people", "cluster_majority", 0.0, 1.0),
+            min_faced_files=_int_in(raw, "people", "min_faced_files", 1),
+        ),
     )
+
+
+def _number(raw: dict[str, Any], section: str, key: str, low: float, high: float | None) -> float:
+    """A number from `low` to `high` (no upper end when None). Outside, a setting does not fail where it is used: it
+    quietly gives nothing or everything."""
+    value = _value(raw, section, key)
+    ok = isinstance(value, int | float) and not isinstance(value, bool) and low <= value
+    if not ok or (high is not None and value > high):
+        span = f"{low:g}〜{high:g}" if high is not None else f"{low:g} 以上"
+        raise _bad(f"設定の {section}.{key} は {span} の数にしてください", f"{section}.{key}: {value!r}")
+    return float(value)
+
+
+def _int_in(raw: dict[str, Any], section: str, key: str, low: int) -> int:
+    value = _value(raw, section, key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < low:
+        raise _bad(f"設定の {section}.{key} は {low} 以上の整数にしてください", f"{section}.{key}: {value!r}")
+    return value
 
 
 def _int_at_least(raw: dict[str, Any], key: str, low: int) -> int:

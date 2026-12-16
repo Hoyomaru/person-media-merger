@@ -95,6 +95,30 @@ pub struct MediaSettings {
     pub sidecar_exts: Vec<String>,
 }
 
+/// The floor a face has to pass to be compared at all (the old pmm's `[people]` floor).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FacesSettings {
+    pub min_det_score: f64,
+    pub min_face_px: i64,
+    pub max_abs_yaw: f64,
+    pub min_blur: f64,
+}
+
+/// How faces are grouped and what a folder's groups say about it (`folder-stats`, design doc 4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeopleSettings {
+    /// faces this alike or more (cosine, average linkage) are one group
+    pub cluster_sim: f64,
+    /// a group holding this share of a folder's faced files counts as one of its people
+    pub multi_share: f64,
+    /// a folder whose largest group holds this share is one person's
+    pub cluster_majority: f64,
+    /// fewer faced files than this: the faces say too little about the folder
+    pub min_faced_files: i64,
+}
+
 /// How alike a file to sort is to a person (the old pmm's `[lookup]`; `pmm-domain::lookup::judge`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,6 +143,8 @@ pub struct Settings {
     pub analysis: AnalysisSettings,
     pub scan: ScanSettings,
     pub media: MediaSettings,
+    pub faces: FacesSettings,
+    pub people: PeopleSettings,
     pub lookup: LookupSettings,
 }
 
@@ -277,6 +303,40 @@ impl Settings {
                     "設定の media.{key} の拡張子は先頭にドットを付けてください: {exts:?}"
                 )));
             }
+        }
+        let f = &self.faces;
+        let p = &self.people;
+        // (key, value, low, high); a comparison with NaN is false, so NaN is refused as well
+        for (key, v, low, high) in [
+            ("faces.min_det_score", f.min_det_score, 0.0, 1.0),
+            (
+                "faces.min_face_px",
+                f.min_face_px as f64,
+                0.0,
+                f64::INFINITY,
+            ),
+            ("faces.max_abs_yaw", f.max_abs_yaw, 0.0, f64::INFINITY),
+            ("faces.min_blur", f.min_blur, 0.0, f64::INFINITY),
+            ("people.cluster_sim", p.cluster_sim, -1.0, 1.0),
+            ("people.multi_share", p.multi_share, 0.0, 1.0),
+            ("people.cluster_majority", p.cluster_majority, 0.0, 1.0),
+        ] {
+            if !(low <= v && v <= high) {
+                let span = if high.is_finite() {
+                    format!("{low}〜{high}")
+                } else {
+                    format!("{low} 以上")
+                };
+                return Err(invalid(format!(
+                    "設定の {key} は {span} にしてください: {v}"
+                )));
+            }
+        }
+        if p.min_faced_files < 1 {
+            return Err(invalid(format!(
+                "設定の people.min_faced_files は 1 以上にしてください: {}",
+                p.min_faced_files
+            )));
         }
         let l = &self.lookup;
         if !(0.0 < l.mid && l.mid <= l.high && 0.0 < l.folder_share && l.folder_share <= 1.0) {
@@ -448,7 +508,7 @@ fn drive_key(path: &str) -> String {
 
 /// The old pmm's sections and keys that pmm.toml keeps, as (old section, old key, new section, new key).
 /// Everything else of config.toml is dropped (design doc 3) and listed at the top of the draft.
-const CARRIED: [(&str, &str, &str, &str); 18] = [
+const CARRIED: [(&str, &str, &str, &str); 26] = [
     ("move", "retreat_dir", "move", "retreat_dir"),
     (
         "move",
@@ -484,6 +544,14 @@ const CARRIED: [(&str, &str, &str, &str); 18] = [
     ("media", "image_exts", "media", "image_exts"),
     ("media", "video_exts", "media", "video_exts"),
     ("media", "sidecar_exts", "media", "sidecar_exts"),
+    ("people", "min_det_score", "faces", "min_det_score"),
+    ("people", "min_face_px", "faces", "min_face_px"),
+    ("people", "max_abs_yaw", "faces", "max_abs_yaw"),
+    ("people", "min_blur", "faces", "min_blur"),
+    ("people", "cluster_sim", "people", "cluster_sim"),
+    ("people", "multi_share", "people", "multi_share"),
+    ("folder", "cluster_majority", "people", "cluster_majority"),
+    ("folder", "min_faced_files", "people", "min_faced_files"),
     ("lookup", "high", "lookup", "high"),
     ("lookup", "mid", "lookup", "mid"),
     ("lookup", "folder_share", "lookup", "folder_share"),
@@ -567,7 +635,10 @@ mod tests {
         sections.sort();
         assert_eq!(
             sections,
-            ["analysis", "lookup", "media", "move", "scan"].map(String::from)
+            [
+                "analysis", "faces", "lookup", "media", "move", "people", "scan"
+            ]
+            .map(String::from)
         );
         // the defaults alone, written back, read the same
         assert_eq!(Settings::from_toml(&s.to_toml()).unwrap(), s);
@@ -583,12 +654,14 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_refused() {
-        let e = load("typo = 1\n[analysis]\nframe_intervals = 1\n[people]\nx = 1").unwrap_err();
+        let e = load("typo = 1\n[analysis]\nframe_intervals = 1\n[people]\nx = 1\n[pre]\ny = 1")
+            .unwrap_err();
         assert_eq!(
             e,
             ConfigError::Unknown(vec![
                 "analysis.frame_intervals".into(),
-                "people".into(),
+                "people.x".into(),
+                "pre".into(),
                 "typo".into()
             ])
         );
@@ -630,6 +703,13 @@ mod tests {
             "[media]\nvideo_exts = [\"mp4\"]",
             "[lookup]\nmid = 0.8\nhigh = 0.7",
             "[lookup]\nfolder_share = 0",
+            "[faces]\nmin_det_score = 1.5",
+            "[faces]\nmin_face_px = -1",
+            "[faces]\nmax_abs_yaw = nan",
+            "[people]\ncluster_sim = -2",
+            "[people]\nmulti_share = 1.1",
+            "[people]\ncluster_majority = -0.1",
+            "[people]\nmin_faced_files = 0",
             "[move]\nretreat_junk_dirname = \"a\\\\b\"",
             "[move]\nretreat_junk_dirname = \"_フレーム切り抜き退避\"",
             "[move]\njunk_names = [\"..\"]",
@@ -687,6 +767,8 @@ mod tests {
              [cleanup]\njunk_names = ['Thumbs.db']\n\
              [analysis]\nio_threads = 4\n\
              [lookup]\nfolder_share = 0.5\n\
+             [people]\nmin_face_px = 64\ncluster_sim = 0.5\ntarget_dir = 'X:\\t'\n\
+             [folder]\ncluster_majority = 0.8\n\
              [web]\nport = 1\n"
         );
         let draft = draft_from_old(&old, "D:\\pmm-data2").unwrap();
@@ -698,9 +780,14 @@ mod tests {
         assert_eq!(s.analysis.io_threads, 4);
         assert_eq!(s.analysis.gpu_threads, 2); // a default
         assert_eq!(s.lookup.folder_share, 0.5);
+        assert_eq!(s.faces.min_face_px, 64);
+        assert_eq!(s.people.cluster_sim, 0.5);
+        assert_eq!(s.people.cluster_majority, 0.8);
+        assert_eq!(s.people.min_faced_files, 3); // a default
         for gone in [
             "move.retreat_dup_dirname",
             "move.db_backups_keep",
+            "people.target_dir",
             "web.port",
         ] {
             assert!(draft.contains(&format!("#   {gone}\n")), "{gone}: {draft}");
