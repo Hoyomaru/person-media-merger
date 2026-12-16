@@ -23,6 +23,19 @@ models_dir = ""                                 # the face and scene models; emp
 # never walked into; the retreat folders of [move] are added whatever they are called
 exclude_dirnames = ["_重複退避", "_フレーム切り抜き退避", ".zfs", "#recycle", "$RECYCLE.BIN", "System Volume Information"]
 
+[faces]
+# the floor a face has to pass to be compared at all (the old pmm's [people] floor)
+min_det_score = 0.6
+min_face_px = 48
+max_abs_yaw = 60.0
+min_blur = 0.0
+
+[people]
+cluster_sim = 0.45      # faces this alike or more (cosine, average linkage) are one group
+multi_share = 0.3       # a group holding this share of a folder's faced files counts as one of its people
+cluster_majority = 0.7  # a folder whose largest group holds this share is one person's
+min_faced_files = 3     # fewer faced files than this: the faces say too little about the folder
+
 [lookup]
 high = 0.7          # this alike or more: 「高」
 mid = 0.6           # this alike or more: 「中」; below, the person is not a candidate

@@ -420,7 +420,7 @@ junk_names = ["Thumbs.db", "desktop.ini", ".DS_Store"]
 
 [analysis]   # 現行と同じキー（frame_interval_s, max_frames_per_video, video_fp_points, video_fp_chunk_bytes, io_threads, decode_workers, gpu_threads, use_fp16）と models_dir（空なら data_dir/models）
 [faces]      # min_det_score, min_face_px, max_abs_yaw, min_blur（現行 [people] の足切り）
-[people]     # cluster_sim, multi_share, cluster_majority, min_faced_files, reps_per_folder, knn_k, propose_threshold, review_threshold
+[people]     # cluster_sim, multi_share, cluster_majority, min_faced_files（現行 [folder] から）, reps_per_folder, knn_k, propose_threshold, review_threshold
 [lookup]     # high, mid, folder_share
 [framegrab]  # coarse_top_k, coarse_min_sim, fine_min_inliers, fine_min_ncc, not_grab_scale, gpu_search
 [scan]       # exclude_dirnames
@@ -496,14 +496,15 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 
 **`folder-stats` の役割の推定**（現行 `people/cluster.py`・`folders.py` の考えを、フォルダの下全体に広げる）
 
-1. 各フォルダについて、その下すべての顔（足切り後、上限あり）を `group_faces` でまとめ、`top_share`・`second_share`・`n_clusters`・`top_face_ids` を出す
-2. ルートから下へたどり、`role_source='owner'` の行はそのまま残して、その下だけを推定する（`group` の下は推定せず、すべて中身）。推定する行は次の順に当てはめる
-   1. 顔のあるファイルが `min_faced_files` 以上で、`top_share ≥ cluster_majority` → **人物**。その下はすべて**中身**
-   2. 子フォルダの中に人物と推定されるものが 2 つ以上ある → **分類**。子フォルダへ進む
-   3. 顔が 2〜3 人に分かれている（`top_share ≥ multi_share` かつ `second_share ≥ multi_share`）→ **振り分け**（`needs_check=1`。グループかどうかは持ち主が選ぶ）
-   4. 顔がばらばら → **振り分け**（`needs_check=1`。撮影元でまとめたグループかもしれないので、持ち主が選ぶ。2.4 節）
-   5. 顔がほとんど無い（`min_faced_files` 未満）で、子フォルダに人物が無い → **人物**（名前で人物を表しているとみなす）。`needs_check=1`
-3. 分類フォルダにファイルが直接ある場合（持ち主の NAS では基本的に無い）は `needs_check=1` にして画面で知らせる
+1. 各フォルダについて、その下すべての顔（足切り後。動画 1 本からは 1 人につき 5 顔まで、フォルダごとに質の高い順に 3000 顔まで）を `group_faces` でまとめ、`top_share`・`second_share`・`n_clusters`・`top_face_ids` を出す
+2. ルートから下へたどり、`role_source='owner'` の行はそのまま残して、その下だけを推定する。人物・中身・グループ・振り分けの下は（推定でも持ち主の決めた役割でも）推定せず、すべて**中身**にする。推定する行は次の順に当てはめる
+   1. その下（子と、分類の子の下）に人物と推定されるものがあり、**別人**が 2 人以上いる → **分類**。子フォルダへ進む。人物ごとに一番大きなまとまりの顔の平均を取り、`cluster_sim` 以上似ていれば同じ人とみなす（年ごとのサブフォルダに分けた人物のフォルダは、人物のまま）
+   2. 顔のあるファイルが `min_faced_files` 未満 → **人物**（名前で人物を表しているとみなす）。`needs_check=1`
+   3. `top_share ≥ cluster_majority` → **人物**。その下はすべて**中身**。`second_share ≥ multi_share` なら `needs_check=1`（いつも 2 人で写っているフォルダはこの形になる）
+   4. 顔が 2〜3 人に分かれている（`top_share ≥ multi_share` かつ `second_share ≥ multi_share`）→ **振り分け**（`needs_check=1`。グループかどうかは持ち主が選ぶ）
+   5. 顔がばらばら → **振り分け**（`needs_check=1`。撮影元でまとめたグループかもしれないので、持ち主が選ぶ。2.4 節）
+3. 分類フォルダにファイルが直接ある場合（持ち主の NAS では基本的に無い）と、分類の下の顔の `top_share ≥ cluster_majority` の場合（人物のフォルダに別人のサブフォルダがあるのかもしれない）は `needs_check=1` にして画面で知らせる
+4. 統計と役割はメモリの上で決め、最後に 1 つのトランザクションで書く（取り消せば何も書かない）。役割を書くのは、そのときまだ `role_source='estimated'` の行だけ
 
 **`match-people` の中身**
 

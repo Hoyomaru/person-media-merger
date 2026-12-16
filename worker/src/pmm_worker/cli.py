@@ -165,12 +165,20 @@ def _crops(ctx: Context) -> dict[str, Any]:
     ).summary()
 
 
+def _folder_stats(ctx: Context) -> dict[str, Any]:
+    from pmm_worker import folder_stats  # numpy and scipy: only for this command
+
+    return folder_stats.folder_stats(ctx.conn, config.load(ctx.config), ctx.data_dir, ctx.emit, ctx.cancel).summary()
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
     # writes nothing, so no DB (it can run before migrate); the GPU lock keeps it off a running analysis
     "probe": Command(_probe, lock="gpu", opens_db=False),
     "scan": Command(_scan, lock="fs"),
     "analyze": Command(_analyze, lock="gpu"),
+    # in the app's GPU slot (design doc 5.4): the lock keeps it off a running analysis, whose faces it reads
+    "folder-stats": Command(_folder_stats, lock="gpu"),
     # no lock: they write only tool files under data_dir (each through a temporary file of its own), and the app
     # runs one at a time in its CPU slot (design doc 5.4)
     "thumbs": Command(_thumbs, lock=None),
@@ -210,6 +218,11 @@ def _parser() -> argparse.ArgumentParser:
     an = sub.add_parser("analyze", parents=[common], help="未解析の画像と動画を解析する（顔・場面のベクトル・サムネ）")
     an.add_argument("--file-ids", help="解析するファイルの id（JSON の配列。既定は未解析のすべて）")
     an.add_argument("--limit", type=_positive, help="解析するファイルの数の上限")
+    sub.add_parser(
+        "folder-stats",
+        parents=[common],
+        help="人物別のフォルダの統計を作り、役割を推定する（持ち主が決めた役割は変えない）",
+    )
     th = sub.add_parser(
         "thumbs", parents=[common], help="未解析のファイルのサムネだけを作る（CPU。あるサムネは変えない）"
     )
