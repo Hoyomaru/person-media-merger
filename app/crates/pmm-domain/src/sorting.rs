@@ -556,20 +556,43 @@ impl SortIndex {
             .dest
             .clone()
             .ok_or_else(|| format!("{} には移す先のフォルダがありません", p.name))?;
+        Ok(self.items_to(files, &dest, sidecars))
+    }
+
+    /// The persons a file can go to (those with a folder) whose name holds `query` (case ignored), by name.
+    pub fn persons_matching(&self, query: &str) -> Vec<&Person> {
+        let q = query.trim().to_lowercase();
+        let mut found: Vec<&Person> = self
+            .persons
+            .values()
+            .filter(|p| p.dest.is_some() && p.name.to_lowercase().contains(&q))
+            .collect();
+        found.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        found
+    }
+
+    /// What moving `files` (with their `sidecars`, as for [`SortIndex::sort_items`]) into the folder `dest` (an
+    /// absolute path; made when missing) takes.
+    pub fn items_to(
+        &self,
+        files: &[i64],
+        dest: &str,
+        sidecars: &[(i64, i64, String, String)],
+    ) -> Vec<Item> {
         let abs = |root: &str, rel: &str| {
             self.roots
                 .iter()
                 .find(|(n, _)| n == root)
                 .map(|(_, path)| join(path, rel))
         };
-        Ok(files
+        files
             .iter()
             .filter_map(|f| {
                 Some(Item {
                     action: Action::Move,
                     file_id: Some(*f),
                     src: self.path_of(*f)?,
-                    dst_dir: dest.clone(),
+                    dst_dir: dest.to_owned(),
                     sidecars: sidecars
                         .iter()
                         .filter(|(parent, ..)| parent == f)
@@ -582,7 +605,15 @@ impl SortIndex {
                         .collect(),
                 })
             })
-            .collect())
+            .collect()
+    }
+
+    /// The absolute path of root `root`.
+    pub fn root_path(&self, root: &str) -> Option<&str> {
+        self.roots
+            .iter()
+            .find(|(n, _)| n == root)
+            .map(|(_, p)| p.as_str())
     }
 }
 
@@ -855,5 +886,23 @@ mod tests {
         assert!(items[1].sidecars.is_empty());
         assert!(ix.sort_items(&[1], 2, &[]).unwrap_err().contains("佐藤"));
         assert!(ix.sort_items(&[1], 3, &[]).is_err());
+        // into any folder (a new person's)
+        let new = ix.items_to(&[2], "X:\\人物別\\女優\\新人", &[]);
+        assert_eq!(new[0].dst_dir, "X:\\人物別\\女優\\新人");
+        assert_eq!(ix.root_path("人物別"), Some("X:\\人物別"));
+    }
+
+    #[test]
+    fn persons_are_found_by_name_and_need_a_folder() {
+        let ix = index();
+        let names = |q: &str| {
+            ix.persons_matching(q)
+                .iter()
+                .map(|p| p.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(""), ["山田"], "佐藤 has nowhere to go");
+        assert_eq!(names("田"), ["山田"]);
+        assert!(names("鈴").is_empty());
     }
 }

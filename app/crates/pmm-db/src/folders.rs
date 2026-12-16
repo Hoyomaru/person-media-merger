@@ -64,6 +64,26 @@ pub fn folders(conn: &Connection) -> rusqlite::Result<Vec<Folder>> {
     .collect()
 }
 
+/// The present `category` folders, as (root, rel_dir), by root and path: where a new person's folder goes.
+pub fn categories(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT root, rel_dir FROM folders WHERE present = 1 AND role = 'category' ORDER BY root, rel_dir",
+    )?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
+/// The id of the present folder at (`root`, `rel_dir`), if there is one.
+pub fn id_of(conn: &Connection, root: &str, rel_dir: &str) -> rusqlite::Result<Option<i64>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT id FROM folders WHERE root = ?1 AND rel_dir = ?2 AND present = 1",
+        [root, rel_dir],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// The roles the owner chooses (design doc 6.3: `C` `P` `G` `R`).
 pub const OWNER_ROLES: [&str; 4] = ["category", "person", "group", "sort"];
 
@@ -163,6 +183,12 @@ mod tests {
         assert!(f[1].needs_check && !f[1].by_owner);
         assert!(f[0].top_face_ids.is_empty() && f[2].top_face_ids.is_empty());
         assert!(f[3].by_owner);
+        assert_eq!(
+            categories(&c).unwrap(),
+            [("人物別".to_owned(), String::new())]
+        );
+        assert_eq!(id_of(&c, "人物別", "箱\\a").unwrap(), Some(3));
+        assert_eq!(id_of(&c, "人物別", "消えた").unwrap(), None, "not present");
     }
 
     #[test]

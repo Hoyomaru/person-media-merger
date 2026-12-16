@@ -600,6 +600,28 @@ impl Session {
     /// Moves `files` into `person`'s folder (design doc 6.5), or, when moves are not for real, only plans it
     /// and says what would move.
     pub fn sort_move(&mut self, files: Vec<i64>, person: i64, cx: &mut Context<Self>) {
+        self.move_files(files, Target::Person(person), cx);
+    }
+
+    /// `N` (design doc 2.4, 6.3): makes the folder `name` in the category folder (`root`, `parent`), moves
+    /// `files` into it, and makes it a person's folder (`role='person'`, the owner's choice) with its person.
+    pub fn new_person_move(
+        &mut self,
+        files: Vec<i64>,
+        root: String,
+        parent: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let rel = if parent.is_empty() {
+            name
+        } else {
+            format!("{parent}\\{name}")
+        };
+        self.move_files(files, Target::New { root, rel }, cx);
+    }
+
+    fn move_files(&mut self, files: Vec<i64>, target: Target, cx: &mut Context<Self>) {
         if self.busy || files.is_empty() {
             return;
         }
@@ -612,15 +634,33 @@ impl Session {
         let index = self.index.clone();
         let settings = self.settings.clone();
         let real = self.moves_for_real();
-        let name = index
-            .person(person)
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
+        let name = match &target {
+            Target::Person(p) => index.person(*p).map(|p| p.name.clone()).unwrap_or_default(),
+            Target::New { root, rel } => {
+                format!(
+                    "新しい人物「{}」",
+                    pmm_domain::persons::person_name(root, rel)
+                )
+            }
+        };
         let work = cx.background_executor().spawn(async move {
             let _hold = hold;
             let mut conn = db.lock().unwrap();
             let side = pmm_db::sorting::sidecars(&conn, &files).map_err(|e| e.to_string())?;
-            let items = index.sort_items(&files, person, &side)?;
+            let items = match &target {
+                Target::Person(p) => index.sort_items(&files, *p, &side)?,
+                Target::New { root, rel } => {
+                    let base = index
+                        .root_path(root)
+                        .ok_or_else(|| format!("{root} は設定にありません"))?;
+                    let dest = pmm_core::paths::join(base, rel);
+                    // a new person gets a new folder; one already there is someone's
+                    if std::path::Path::new(&dest).exists() {
+                        return Err(format!("{dest} はもうあります。別の名前にしてください"));
+                    }
+                    index.items_to(&files, &dest, &side)
+                }
+            };
             let plan = plan_moves(&items);
             if !real {
                 return Ok(Moved::Planned {
@@ -646,11 +686,17 @@ impl Session {
                 .iter()
                 .filter(|f| media.contains(&f.src.as_str()))
                 .count();
+            let moved = media.len() - media_failed;
+            let after = match &target {
+                Target::New { root, rel } if moved > 0 => Some(make_person(&mut conn, root, rel)),
+                _ => None,
+            };
             Ok::<_, String>(Moved::Done {
-                moved: media.len() - media_failed,
+                moved,
                 media_failed,
                 report,
                 refused: plan.refused.iter().map(|r| r.why.clone()).collect(),
+                after,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -809,6 +855,12 @@ impl Session {
 }
 
 impl Session {
+    /// Says `text` on the line under the screens (`error`: as something that went wrong).
+    pub fn say(&mut self, text: String, error: bool, cx: &mut Context<Self>) {
+        self.set_note(text, None, error);
+        cx.notify();
+    }
+
     /// Passes `files` over (`on`, `S` on the sorting screen) or takes that back, on the background executor.
     pub fn set_skip(&mut self, files: Vec<i64>, on: bool, title: String, cx: &mut Context<Self>) {
         let db = self.db.clone();
@@ -864,7 +916,29 @@ enum Moved {
         report: Report,
         /// why the plan left items out (nothing of them moved)
         refused: Vec<String>,
+        /// what came after the move (a new person's folder made a person), said at the end of the line
+        after: Option<Result<(), String>>,
     },
+}
+
+/// Where a move goes.
+enum Target {
+    Person(i64),
+    /// a new folder (`rel` under `root`) for a new person
+    New {
+        root: String,
+        rel: String,
+    },
+}
+
+/// The new folder (`root`, `rel`), made by the move, becomes a person's folder and gets its person.
+fn make_person(conn: &mut Connection, root: &str, rel: &str) -> Result<(), String> {
+    let id = pmm_db::folders::id_of(conn, root, rel)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "作ったフォルダが記録にありません".to_owned())?;
+    pmm_db::folders::set_role(conn, id, "person").map_err(|e| e.to_string())?;
+    pmm_domain::persons::sync_persons(conn).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// The line under a move: (text, the operation to undo, whether it went wrong).
@@ -882,8 +956,14 @@ fn move_note(name: &str, m: &Moved) -> (String, Option<i64>, bool) {
             media_failed,
             report,
             refused,
+            after,
         } => {
             let mut t = format!("{name} へ {moved} 件移しました");
+            if let Some(Err(e)) = after {
+                t.push_str(&format!(
+                    "。人物にできませんでした（{e}）。「フォルダの役割」画面で P で決めてください"
+                ));
+            }
             let n_failed = media_failed + refused.len();
             if n_failed > 0 {
                 let why = report

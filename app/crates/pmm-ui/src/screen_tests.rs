@@ -698,13 +698,15 @@ fn sort_screen(
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join(f), f).unwrap();
     }
+    std::fs::create_dir_all(t.nas().join("人物別").join("女優")).unwrap();
     parts
         .db
         .execute_batch(
             "INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES
                  (4, 'Pre', '別\\d.jpg', 'image', 'done'),
                  (5, 'Pre', '残り\\c.jpg', 'image', 'done');
-             INSERT INTO match_candidates VALUES (4, 1, 1, 0.8, 'face', NULL, NULL, 1);",
+             INSERT INTO match_candidates VALUES (4, 1, 1, 0.8, 'face', NULL, NULL, 1);
+             INSERT INTO folders (root, rel_dir, role) VALUES ('人物別', '', 'category'), ('人物別', '女優', 'category');",
         )
         .unwrap();
     app.update(bind_keys);
@@ -814,6 +816,143 @@ fn the_sort_screen_moves_steps_passes_over_and_shows_the_rest() {
     app.run_until_parked();
     win.read(|w, cx| assert_eq!(w.tree.read(cx).visible().len(), 3, "the top, Pre, 残り"));
     assert!(app.read(|cx| s.read(cx).index.step_folder(None, true).is_some()));
+}
+
+fn picker_labels(win: &TestAppWindow<SortScreen>) -> Option<Vec<String>> {
+    win.read(|w, _| {
+        w.picker()
+            .map(|p| p.labels().into_iter().map(str::to_owned).collect())
+    })
+}
+
+#[test]
+fn the_sort_screen_finds_a_person_makes_a_new_one_chooses_all_and_shows_large() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = sort_screen(&mut app, "sort2");
+    win.simulate_keystrokes("j");
+    assert_eq!(sort_folder(&win).as_deref(), Some("別"));
+
+    // Space: 別's file large; ← → go round its files; Esc back (the tree keeps its row)
+    win.simulate_keystrokes("space");
+    win.read(|w, _| assert!(w.large()));
+    win.simulate_keystrokes("right left escape");
+    win.read(|w, _| assert!(!w.large()));
+    assert_eq!(sort_folder(&win).as_deref(), Some("別"));
+
+    // /: the typing goes to the input, not to the screen's keys; Esc closes it
+    win.simulate_keystrokes("/");
+    assert_eq!(picker_labels(&win), Some(vec!["山田".to_owned()]));
+    win.simulate_keystrokes("j");
+    win.read(|w, cx| assert_eq!(w.picker().unwrap().input.read(cx).text(), "j"));
+    assert_eq!(picker_labels(&win), Some(vec![]), "no name holds j");
+    assert_eq!(sort_folder(&win).as_deref(), Some("別"));
+    win.simulate_keystrokes("escape");
+    assert_eq!(picker_labels(&win), None);
+
+    // / 山 Enter: 別's file goes to 山田, and the screen goes on to 撮影
+    win.simulate_keystrokes("/");
+    win.simulate_input("山");
+    win.simulate_keystrokes("enter");
+    app.run_until_parked();
+    assert!(t.nas().join("人物別").join("山田").join("d.jpg").is_file());
+    assert_eq!(sort_folder(&win).as_deref(), Some("撮影"));
+
+    // A: every file chosen (and again: none); a click chooses one
+    win.simulate_keystrokes("a");
+    win.read(|w, cx| assert_eq!(w.files_to_move(cx), [1, 2]));
+    win.simulate_keystrokes("a");
+    win.read(|w, cx| assert!(w.grid.read(cx).selected_items().is_empty()));
+    win.update(|w, _, cx| w.grid.update(cx, |g, cx| g.click(1, false, cx)));
+    win.read(|w, cx| assert_eq!(w.files_to_move(cx), [2]));
+    win.simulate_keystrokes("a");
+
+    // N: a name (refused when Windows does not take it), then the category folder; the folder is made, the
+    // files go in, and it becomes a person's folder with its person
+    win.simulate_keystrokes("n");
+    win.simulate_input("a:b");
+    win.simulate_keystrokes("enter");
+    win.read(|w, cx| {
+        let p = w.picker().unwrap();
+        assert_eq!(p.step, crate::sort::Step::Name);
+        assert!(p.input.read(cx).error().is_some());
+    });
+    win.update(|w, _, cx| {
+        let input = w.picker().unwrap().input.clone();
+        input.update(cx, |i, cx| i.set_text("新人", cx));
+    });
+    win.simulate_keystrokes("enter");
+    assert_eq!(
+        picker_labels(&win),
+        Some(vec!["人物別".to_owned(), "人物別\\女優".to_owned()])
+    );
+    win.simulate_input("女");
+    assert_eq!(picker_labels(&win), Some(vec!["人物別\\女優".to_owned()]));
+    win.simulate_keystrokes("enter");
+    app.run_until_parked();
+    let new = t.nas().join("人物別").join("女優").join("新人");
+    assert!(
+        new.join("a.jpg").is_file()
+            && new.join("a.jpg.xmp").is_file()
+            && new.join("b.jpg").is_file()
+    );
+    let (role, source, person): (String, String, String) = app.read(|cx| {
+        s.read(cx)
+            .ro()
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT f.role, f.role_source, p.name FROM folders f JOIN persons p ON p.id = f.person_id
+                 WHERE f.rel_dir = '女優\\新人' AND f.present = 1 AND f.is_primary = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    });
+    assert_eq!(
+        (role.as_str(), source.as_str(), person.as_str()),
+        ("person", "owner", "新人")
+    );
+    let note = app.read(|cx| s.read(cx).note.as_ref().unwrap().text.clone());
+    assert!(
+        note.contains("新しい人物「新人」 へ 2 件移しました"),
+        "{note}"
+    );
+    assert_eq!(
+        app.read(|cx| s.read(cx).index.persons_matching("新人").len()),
+        1
+    );
+
+    let batch = app.read(|cx| s.read(cx).undo_offer()).expect("元に戻す");
+
+    // a name already there is refused, and nothing moves
+    for _ in 0..4 {
+        if sort_folder(&win).as_deref() == Some("残り") {
+            break;
+        }
+        win.simulate_keystrokes("down");
+    }
+    assert_eq!(sort_folder(&win).as_deref(), Some("残り"));
+    win.simulate_keystrokes("n");
+    win.simulate_input("新人");
+    win.simulate_keystrokes("enter");
+    win.simulate_input("女");
+    win.simulate_keystrokes("enter");
+    app.run_until_parked();
+    assert!(app.read(|cx| {
+        s.read(cx)
+            .note
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("もうあります")
+    }));
+    assert!(t.nas().join("Pre").join("残り").join("c.jpg").is_file());
+
+    // the new person's move is taken back like any other: the files return and the folder made goes
+    app.update(|cx| s.update(cx, |s, cx| s.undo(batch, cx)));
+    app.run_until_parked();
+    assert!(t.nas().join("Pre").join("撮影").join("a.jpg").is_file());
+    assert!(!new.exists());
 }
 
 #[test]
