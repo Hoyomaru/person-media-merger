@@ -7,10 +7,12 @@ written to, the destination must be an existing, empty folder. It gets:
     <to>\\nas\\     the stand-in for the share: a person root (categories two levels deep), a Pre root and a genre root
 
 The files are written first and then scanned with the worker's own scan, so `files` and `folders` are exactly what a
-scan makes (scanning the demo again changes nothing). On top of that it writes what analysis and matching would
-(M2): sizes, frames, faces, thumbnails, persons, folder roles and statistics, and the candidates (`match_candidates`)
-of the files to sort. The faces have no feature vectors (M1 has no matching); each made-up person has a face colour
-of its own, so a crop shows whose face it is.
+scan makes (scanning the demo again changes nothing). On top of that it writes what analysis would (the pictures have
+no real faces, so `analyze` is not run): sizes, frames, thumbnails, and faces with made-up feature vectors, each
+person's near its own direction. Each made-up person also has a face colour of its own, so a crop shows whose face it
+is. Then the real code makes the rest, as the app's "do everything" would (M2 plan 3): `folder-stats` estimates the
+roles (two rows are the owner's: OWNER_ROLES), the persons are made for the person folders (the app's person sync,
+done here in Python), and `match-people --what pre` makes the candidates (`match_candidates`) of the files to sort.
 """
 
 import hashlib
@@ -20,7 +22,6 @@ import shutil
 import sqlite3
 import tempfile
 import tomllib
-from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,8 +29,10 @@ from typing import Any
 import cv2
 import numpy as np
 
-from pmm_worker import config, db, scan
+from pmm_worker import config, db, folder_stats, match_people, scan
+from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.cancel import CancelWatch
+from pmm_worker.dims import FACE_DIM
 from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 from pmm_worker.fs.fingerprint import image_fp_from_bytes
 from pmm_worker.protocol import Emitter, now_ts
@@ -50,8 +53,13 @@ PERSONS = (
 )
 CATEGORIES = ("", "アイドル", "アイドル\\グループA", "アイドル\\ソロ", "俳優")
 CONTENT = ("アイドル\\グループA\\山田花子\\2023",)
-GROUP = "集合写真"
+# the owner's rows: ソロ holds one person only (an estimate would take it for that person's folder), and the sort
+# folder is one the owner has checked, so its files get candidates
+SOLO = "アイドル\\ソロ"
+GROUP = "集合写真"  # faces of several people: estimated a sort folder to check (group or sort, #26)
+MIXED = "撮影会 2024"  # scattered faces: estimated a sort folder to check as well
 SORT = "振り分け待ち"
+OWNER_ROLES = ((SOLO, "category"), (SORT, "sort"))
 # the Pre folder whose files have three persons as candidates (M1 plan 5, step 3)
 PRE_THREE = "2024-05 撮影"
 
@@ -64,6 +72,8 @@ VIDEO_FPS = 10
 VIDEO_SECONDS = 9  # one scene a second; the frames table has one frame per scene (frame_interval_s 1)
 VIDEO_SIZE = (640, 360)
 VIDEO_FACE_FRAME = 4
+VECTOR_SEED = 2024  # the made-up persons' face directions
+VECTOR_NOISE = 0.25  # length of the noise on each face (two faces of one person about 0.9 alike)
 
 
 @dataclass
@@ -75,7 +85,9 @@ class Item:
     faces: tuple[int, ...] = ()
     portrait: bool = False
     copy_of: str | None = None  # (root-less rel in the person root) the same bytes as that file
-    candidates: tuple[tuple[int, float], ...] = ()  # (person, score) best first; written for files to sort
+    # how much the first face looks like each person, as (person, weight): roughly the likeness match-people finds.
+    # Empty: the face is its person's (about 0.9 alike to the person's other faces)
+    looks: tuple[tuple[int, float], ...] = ()
     raw: bytes | None = None  # a file that is not a picture (a sidecar, a junk file)
     # filled in while writing
     width: int = 0
@@ -84,6 +96,7 @@ class Item:
     file_id: int = 0
     face_boxes: list[tuple[int, tuple[float, float, float, float]]] = field(default_factory=list)
     face_ids: list[tuple[int, int]] = field(default_factory=list)  # (person, faces.id)
+    face_vecs: list[np.ndarray] = field(default_factory=list)  # one per face box
 
     @property
     def kind(self) -> str:
@@ -93,11 +106,12 @@ class Item:
 
 
 def _items() -> list[Item]:
-    """The demo's files. Scores are made up, at or above [lookup] mid (0.6) like real candidates."""
+    """The demo's files. The `looks` of the files to sort give second persons at about [lookup] mid (0.6)."""
     p = PERSON_ROOT
     items: list[Item] = []
     for i, (_name, folder, _colour) in enumerate(PERSONS):
-        for n in range(1, 4 + (i == 0)):
+        # 佐藤美咲 has one more, so 山田花子 does not hold most of グループA's faces (that would be checked)
+        for n in range(1, 4 + (i in (0, 1))):
             items.append(Item(p, f"{folder}\\IMG_{i + 1}{n:03d}.jpg", (i,), portrait=n == 2))
     yamada = PERSONS[0][1]
     items += [
@@ -106,28 +120,33 @@ def _items() -> list[Item]:
         Item(p, f"{yamada}\\2023\\IMG_1102.jpg", (0,), portrait=True),
         Item(p, f"{yamada}\\2023\\clip_0412.mp4", (0,)),
         Item(p, f"{PERSONS[3][1]}\\風景_0001.jpg"),  # a photo without a face
-        Item(p, f"{GROUP}\\集合_0001.jpg", (0, 1, 2)),
+        # two of three people in each photo, and a fourth photo of two others: no one holds most of it
+        Item(p, f"{GROUP}\\集合_0001.jpg", (0, 1)),
         Item(p, f"{GROUP}\\集合_0002.jpg", (1, 2)),
-        Item(p, f"{SORT}\\IMG_9001.jpg", (3,), candidates=((3, 0.84), (4, 0.63))),
-        Item(p, f"{SORT}\\IMG_9002.jpg", (4,), candidates=((4, 0.79), (3, 0.61))),
-        Item(p, f"{SORT}\\IMG_9003.jpg", (3,), candidates=((3, 0.71),)),
+        Item(p, f"{GROUP}\\集合_0003.jpg", (2, 0)),
+        Item(p, f"{GROUP}\\集合_0004.jpg", (3, 4)),
     ]
-    three = ((0, 0.83), (1, 0.66), (2, 0.62))
+    items += [Item(p, f"{MIXED}\\DSC_{k + 1:04d}.jpg", (k,)) for k in range(len(PERSONS))]
+    items += [
+        Item(p, f"{SORT}\\IMG_9001.jpg", (3,), looks=((3, 0.8), (4, 0.66))),
+        Item(p, f"{SORT}\\IMG_9002.jpg", (4,), looks=((4, 0.78), (3, 0.66))),
+        Item(p, f"{SORT}\\IMG_9003.jpg", (3,), looks=((3, 0.85),)),
+    ]
     pre_three = [
-        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0101.jpg", (0,), candidates=three),
-        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0102.jpg", (0,), portrait=True, candidates=((0, 0.77), (2, 0.64))),
-        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0103.jpg", (1,), candidates=((1, 0.81), (0, 0.65), (2, 0.6))),
-        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0104.jpg", (1,), candidates=((1, 0.74),)),
-        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0105.jpg", (2,), candidates=((2, 0.86), (1, 0.62))),
-        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0106.jpg", (2,), candidates=((2, 0.69), (0, 0.61))),
-        Item(PRE_ROOT, f"{PRE_THREE}\\MOV_0107.mp4", (0,), candidates=((0, 0.72), (1, 0.6))),
+        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0101.jpg", (0,), looks=((0, 0.78), (1, 0.69))),
+        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0102.jpg", (0,), portrait=True, looks=((0, 0.76), (2, 0.66))),
+        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0103.jpg", (1,), looks=((1, 0.8), (0, 0.66))),
+        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0104.jpg", (1,), looks=((1, 0.9),)),
+        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0105.jpg", (2,), looks=((2, 0.86),)),
+        Item(PRE_ROOT, f"{PRE_THREE}\\DSC_0106.jpg", (2,), looks=((2, 0.72), (0, 0.66))),
+        Item(PRE_ROOT, f"{PRE_THREE}\\MOV_0107.mp4", (0,), looks=((0, 0.9),)),
         Item(PRE_ROOT, f"{PRE_THREE}\\Thumbs.db", raw=b"made-up junk file\n"),
     ]
     items += pre_three
     items += [
         # the same bytes as a photo in 山田花子's folder: a candidate by content, score 1
         Item(PRE_ROOT, "スマホ\\IMG_1001 のコピー.jpg", (0,), copy_of=f"{yamada}\\IMG_1001.jpg"),
-        Item(PRE_ROOT, "スマホ\\IMG_5001.jpg", (3,), candidates=((3, 0.65),)),
+        Item(PRE_ROOT, "スマホ\\IMG_5001.jpg", (3,), looks=((3, 0.66),)),
         Item(PRE_ROOT, "スマホ\\IMG_5002.jpg"),  # no face: no candidates
         Item(GENRE_ROOT, "風景\\海_0001.jpg"),
     ]
@@ -234,6 +253,31 @@ def _settings_toml(data_dir: Path, nas: Path) -> str:
     return "\n".join(lines)
 
 
+class _Vectors:
+    """The made-up face vectors: each person a random direction (random directions in 512 dimensions are nearly
+    orthogonal), each face its person's direction with noise. Seeded, so every demo is the same."""
+
+    def __init__(self) -> None:
+        self.rng = np.random.default_rng(VECTOR_SEED)
+        dirs = self.rng.standard_normal((len(PERSONS), FACE_DIM))
+        self.dirs = dirs / np.linalg.norm(dirs, axis=1, keepdims=True)
+
+    def _unit(self, v: np.ndarray) -> np.ndarray:
+        return v / np.linalg.norm(v)
+
+    def face(self, person: int, looks: tuple[tuple[int, float], ...] = ()) -> np.ndarray:
+        if looks:
+            # each person's share, the rest a stranger's; the noise lowers every likeness a little, so scale up
+            scale = 1 + VECTOR_NOISE**2
+            base = sum(w * scale * self.dirs[p] for p, w in looks)
+            rest = max(0.0, 1.0 - sum((w * scale) ** 2 for _p, w in looks))
+            base = base + np.sqrt(rest) * self._unit(self.rng.standard_normal(FACE_DIM))
+        else:
+            base = self.dirs[person]
+        noise = self._unit(self.rng.standard_normal(FACE_DIM)) * VECTOR_NOISE
+        return self._unit(base + noise).astype(np.float32)
+
+
 def _write_files(
     items: list[Item], nas: Path, data_dir: Path, emit: Emitter, cancel: CancelWatch
 ) -> dict[tuple[str, str], Any]:
@@ -241,6 +285,7 @@ def _write_files(
     pictures are kept until then: returns {(root, rel): picture or list of video scenes}."""
     pictures: dict[tuple[str, str], Any] = {}
     by_rel = {(it.root, it.rel): it for it in items}
+    vectors = _Vectors()
     emit.phase("files", "デモのファイル", len(items))
     for done, it in enumerate(items, 1):
         cancel.check()
@@ -251,8 +296,11 @@ def _write_files(
         elif it.copy_of is not None:
             src = by_rel[(PERSON_ROOT, it.copy_of)]
             it.data, it.width, it.height, it.face_boxes = src.data, src.width, src.height, src.face_boxes
+            it.face_vecs = src.face_vecs  # the same bytes analyse to the same faces
             path.write_bytes(it.data)
             pictures[(it.root, it.rel)] = pictures[(src.root, src.rel)]
+            emit.progress("files", done, len(items), force=done == len(items))
+            continue
         elif it.kind == "video":
             it.width, it.height = VIDEO_SIZE
             scenes = []
@@ -270,6 +318,7 @@ def _write_files(
             it.data = _jpeg(img)
             path.write_bytes(it.data)
             pictures[(it.root, it.rel)] = img
+        it.face_vecs = [vectors.face(p, it.looks if k == 0 else ()) for k, (p, _box) in enumerate(it.face_boxes)]
         emit.progress("files", done, len(items), force=done == len(items))
     (data_dir / "thumbs").mkdir()
     return pictures
@@ -282,9 +331,14 @@ def _write_thumb(data_dir: Path, file_id: int, jpeg: bytes) -> None:
 
 
 def _analysis(
-    conn: sqlite3.Connection, items: list[Item], pictures: dict[tuple[str, str], Any], data_dir: Path
+    conn: sqlite3.Connection,
+    items: list[Item],
+    pictures: dict[tuple[str, str], Any],
+    data_dir: Path,
+    store: FeatureStore,
 ) -> None:
-    """What `analyze` would write (M2): sizes, fingerprints, frames, faces and thumbnails."""
+    """What `analyze` would write: sizes, fingerprints, frames, faces with their feature vectors, and thumbnails
+    (the caller commits the store's rows in its transaction)."""
     at = now_ts()
     for it in items:
         if it.kind == "other":
@@ -313,96 +367,50 @@ def _analysis(
             )
             face_frame = conn.execute("INSERT INTO frames (file_id, idx) VALUES (?, 0)", (it.file_id,)).lastrowid
             _write_thumb(data_dir, it.file_id, _image_thumb(pictures[(it.root, it.rel)]))
-        for person, (x1, y1, x2, y2) in it.face_boxes:
+        if not it.face_boxes:
+            continue
+        locs = store.append(np.stack(it.face_vecs))
+        for (person, (x1, y1, x2, y2)), (shard, row) in zip(it.face_boxes, locs, strict=True):
             face_id = conn.execute(
-                "INSERT INTO faces (file_id, frame_id, x1, y1, x2, y2, det_score, face_px, blur, yaw, pitch, roll)"
-                " VALUES (?, ?, ?, ?, ?, ?, 0.9, ?, 120.0, 0.0, 0.0, 0.0)",
-                (it.file_id, face_frame, x1, y1, x2, y2, min(x2 - x1, y2 - y1)),
+                "INSERT INTO faces (file_id, frame_id, x1, y1, x2, y2, det_score, face_px, blur, yaw, pitch, roll,"
+                " emb_shard, emb_row) VALUES (?, ?, ?, ?, ?, ?, 0.9, ?, 120.0, 0.0, 0.0, 0.0, ?, ?)",
+                (it.file_id, face_frame, x1, y1, x2, y2, min(x2 - x1, y2 - y1), shard, row),
             ).lastrowid
             it.face_ids.append((person, face_id))
 
 
-def _under(rel: str, folder: str) -> bool:
-    return folder == "" or rel.startswith(folder + "\\")
-
-
-def _persons_and_folders(conn: sqlite3.Connection, items: list[Item]) -> list[int]:
-    """Persons, the person root's folder roles (as folder-stats would estimate them, M2) and their statistics.
-    Returns the person ids in the order of PERSONS."""
-    at = now_ts()
-    person_ids: list[int] = []
-    for name, folder, _colour in PERSONS:
-        cover = next(
-            fid for it in items if it.root == PERSON_ROOT and _under(it.rel, folder) for _p, fid in it.face_ids
-        )
-        person_ids.append(
-            conn.execute(
-                "INSERT INTO persons (name, cover_face_id, created_at) VALUES (?, ?, ?)", (name, cover, at)
-            ).lastrowid
-        )
-    roles: dict[str, tuple[str, int | None, int]] = {c: ("category", None, 0) for c in CATEGORIES}
-    roles |= {folder: ("person", person_ids[i], 0) for i, (_n, folder, _c) in enumerate(PERSONS)}
-    roles |= {c: ("content", None, 0) for c in CONTENT}
-    roles[GROUP] = ("group", None, 1)  # several people: group or sort is the owner's to say
-    roles[SORT] = ("sort", None, 0)
-    rows = conn.execute("SELECT id, rel_dir FROM folders WHERE root = ?", (PERSON_ROOT,)).fetchall()
-    media = [it for it in items if it.root == PERSON_ROOT and it.kind != "other"]
-    for folder_id, rel_dir in rows:
-        role, person_id, needs_check = roles[rel_dir]
-        tree = [it for it in media if _under(it.rel, rel_dir)]
-        direct = [it for it in tree if it.rel.rpartition("\\")[0] == rel_dir]
-        faced = [it for it in tree if it.face_ids]
-        shares = Counter(p for it in faced for p in {p for p, _f in it.face_ids})
-        top = shares.most_common(3)
-        first_face = {}
-        for it in faced:
-            for p, f in it.face_ids:
-                first_face.setdefault(p, f)
+def _owner_roles(conn: sqlite3.Connection) -> None:
+    """The rows the owner decided (OWNER_ROLES), as if decided on the folder-roles screen."""
+    for rel, role in OWNER_ROLES:
         conn.execute(
-            "UPDATE folders SET role=?, role_source=?, needs_check=?, person_id=?, is_primary=?, n_direct=?,"
-            " n_tree=?, n_faced_tree=?, top_share=?, second_share=?, n_clusters=?, top_face_ids=?, stats_at=?"
-            " WHERE id=?",
-            (
-                role,
-                "owner" if role == "sort" else "estimated",
-                needs_check,
-                person_id,
-                int(role == "person"),
-                len(direct),
-                len(tree),
-                len(faced),
-                top[0][1] / len(faced) if faced else None,
-                top[1][1] / len(faced) if len(top) > 1 else None,
-                len(shares),
-                json.dumps([first_face[p] for p, _n in top]),
-                at,
-                folder_id,
-            ),
+            "UPDATE folders SET role=?, role_source='owner', needs_check=0 WHERE root=? AND rel_dir=?",
+            (role, PERSON_ROOT, rel),
         )
-    return person_ids
 
 
-def _candidates(conn: sqlite3.Connection, items: list[Item], person_ids: list[int], run_id: int) -> int:
-    """What `match-people --what pre` would write (M2): the top 3 persons of each file to sort."""
-    refs = {
-        p: next(f for it in items if it.root == PERSON_ROOT and _under(it.rel, folder) for _q, f in it.face_ids)
-        for p, (_n, folder, _c) in enumerate(PERSONS)
-    }
-    n = 0
-    for it in items:
-        q_face = it.face_ids[0][1] if it.face_ids else None
-        if it.copy_of is not None:
-            ranked = [(0, 1.0, "same_content")]  # the content is in 山田花子's folder already
-        else:
-            ranked = [(p, score, "face") for p, score in it.candidates]
-        for rank, (p, score, via) in enumerate(ranked, 1):
-            conn.execute(
-                "INSERT INTO match_candidates (file_id, rank, person_id, score, via, q_face_id, ref_face_id, run_id)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (it.file_id, rank, person_ids[p], score, via, q_face, refs[p], run_id),
-            )
-            n += 1
-    return n
+def _sync_persons(conn: sqlite3.Connection) -> int:
+    """What the app does after folder-stats (pmm-domain::persons::sync_persons, design doc 2.4), for the demo only:
+    a person for each person folder without one, named after the folder and with the folder as its primary one. The
+    demo also gives each person a cover face, the first of its folder's top faces. Returns how many it made."""
+    at = now_ts()
+    rows = conn.execute(
+        "SELECT id, rel_dir, top_face_ids FROM folders"
+        " WHERE role = 'person' AND person_id IS NULL AND present = 1 ORDER BY root, rel_dir"
+    ).fetchall()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for folder_id, rel_dir, top_faces in rows:
+            faces = json.loads(top_faces or "[]")
+            person_id = conn.execute(
+                "INSERT INTO persons (name, cover_face_id, created_at) VALUES (?, ?, ?)",
+                (rel_dir.rpartition("\\")[2] or PERSON_ROOT, faces[0] if faces else None, at),
+            ).lastrowid
+            conn.execute("UPDATE folders SET person_id=?, is_primary=1 WHERE id=?", (person_id, folder_id))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return len(rows)
 
 
 def make(to: Path, emit: Emitter, cancel: CancelWatch, args_json: dict[str, Any]) -> dict[str, Any]:
@@ -446,24 +454,37 @@ def _make(
     ids = {(r, p): i for i, r, p in conn.execute("SELECT id, root, rel_path FROM files")}
     for it in items:
         it.file_id = ids[(it.root, it.rel)]
-    emit.phase("db", "解析と候補（作り物）", None)
-    conn.execute("BEGIN IMMEDIATE")
+    emit.phase("db", "解析（作り物）", None)
+    with FeatureStore(conn, data_dir / "features" / "face", "face", FACE_DIM) as store:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _analysis(conn, items, pictures, data_dir, store)
+            store.commit()
+            _owner_roles(conn)
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    # from here on the real code, as the app's "do everything" runs it (design doc 5.4)
+    folder_stats.folder_stats(conn, settings, data_dir, emit, cancel)
+    n_persons = _sync_persons(conn)
+    match_run = db.start_run(conn, "match-people", {"what": "pre", "by": "demo"})
     try:
-        _analysis(conn, items, pictures, data_dir)
-        person_ids = _persons_and_folders(conn, items)
-        n_candidates = _candidates(conn, items, person_ids, run_id)
-        conn.execute("UPDATE worker_runs SET data_version = 0 WHERE id = ?", (run_id,))
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
+        matched = match_people.match_people(
+            conn, settings, data_dir, emit, cancel, match_run, {"pre"}, use_gpu=False
+        ).summary()
+    except BaseException as e:
+        db.finish_run(conn, match_run, "cancelled" if isinstance(e, Cancelled) else "failed", None)
         raise
+    db.finish_run(conn, match_run, "done", matched)
     (folders,) = conn.execute("SELECT COUNT(*) FROM folders").fetchone()
+    (candidates,) = conn.execute("SELECT COUNT(*) FROM match_candidates").fetchone()
     return {
         "run_id": run_id,
         "data_dir": str(data_dir),
         "roots": {name: str(nas / name) for name, _kind in ROOTS},
         "files": report.new,
         "folders": folders,
-        "persons": len(person_ids),
-        "candidates": n_candidates,
+        "persons": n_persons,
+        "candidates": candidates,
     }

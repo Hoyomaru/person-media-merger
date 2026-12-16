@@ -38,8 +38,10 @@ def test_demo_runs_from_hello_to_bye(made):
     assert result["roots"].keys() == {name for name, _k in demo.ROOTS}
     conn = connect(to)
     try:
-        assert conn.execute("SELECT id, command, status FROM worker_runs").fetchall() == [
-            (result["run_id"], "demo", "done")
+        # the demo's own run, and the match-people run that made the candidates
+        assert conn.execute("SELECT id, command, status FROM worker_runs ORDER BY id").fetchall() == [
+            (result["run_id"], "demo", "done"),
+            (result["run_id"] + 1, "match-people", "done"),
         ]
         assert {p.name for p in to.iterdir()} == {"data", "nas"}
     finally:
@@ -96,16 +98,24 @@ def test_the_database_holds_together(made):
     try:
         assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-        # every person has its one primary folder, a person folder
+        # folder-stats took each made-up person's folder for a person, and the sync gave each its person
         rows = conn.execute(
             "SELECT p.name, f.rel_dir, f.role FROM persons p JOIN folders f ON f.person_id = p.id AND f.is_primary = 1"
-            " ORDER BY p.id"
         ).fetchall()
-        assert rows == [(name, folder, "person") for name, folder, _c in demo.PERSONS]
-        # the categories are two levels deep (the shape the plan asks for)
-        nested = conn.execute("SELECT rel_dir FROM folders WHERE role = 'category' AND instr(rel_dir, '\\') > 0")
-        assert sorted(r for (r,) in nested) == ["アイドル\\グループA", "アイドル\\ソロ"]
-        assert conn.execute("SELECT COUNT(*) FROM folders WHERE role = 'unset'").fetchone() == (0,)
+        assert sorted(rows) == sorted((name, folder, "person") for name, folder, _c in demo.PERSONS)
+        # the roles as estimated (and the owner's two rows); the categories are two levels deep
+        roles = {
+            r: (role, src, check)
+            for r, role, src, check in conn.execute("SELECT rel_dir, role, role_source, needs_check FROM folders")
+        }
+        assert {r for r, v in roles.items() if v[0] == "category"} == set(demo.CATEGORIES)
+        assert {r for r, v in roles.items() if v[0] == "content"} == set(demo.CONTENT)
+        assert {r for r, v in roles.items() if v[1] == "owner"} == {r for r, _ in demo.OWNER_ROLES}
+        # the group and the scattered folder are the owner's to check (#26); nothing else is
+        assert {r for r, v in roles.items() if v[2]} == {demo.GROUP, demo.MIXED}
+        assert roles[demo.GROUP][0] == roles[demo.MIXED][0] == roles[demo.SORT][0] == "sort"
+        # every face has its feature vector
+        assert conn.execute("SELECT COUNT(*) FROM faces WHERE emb_shard IS NULL").fetchone() == (0,)
         # the sidecar was taken for one by scan
         (parent,) = conn.execute("SELECT parent_id FROM files WHERE kind = 'sidecar'").fetchone()
         assert conn.execute("SELECT rel_path FROM files WHERE id = ?", (parent,)).fetchone()[0].endswith("IMG_1001.jpg")
@@ -137,14 +147,18 @@ def test_candidates_are_for_files_to_sort_only(made):
         assert len(rows) == lines[-2]["candidates"]
         by_file: dict[str, list[int]] = {}
         for root, rel, rank, _person, score, _via, run_id, _h in rows:
+            # the folders to check (the group and the scattered one) have none until the owner decides
             assert root == demo.PRE_ROOT or rel.startswith(demo.SORT + "\\")
-            assert score >= 0.6  # [lookup] mid
-            assert run_id == lines[-2]["run_id"]
+            assert run_id == lines[-2]["run_id"] + 1  # the match-people run
             by_file.setdefault(rel, []).append(rank)
+            if rank == 1:
+                assert score >= 0.6  # [lookup] mid: each file with a face is near its own person
         assert all(ranks == list(range(1, len(ranks) + 1)) and len(ranks) <= 3 for ranks in by_file.values())
-        # the Pre folder for the watch window has three persons as candidates (M1 plan 5, step 3)
-        three = {p for root, rel, _r, p, *_ in rows if rel.startswith(demo.PRE_THREE + "\\")}
+        # the Pre folder for the watch window has three persons as candidates at mid or above (M1 plan 5, step 3)
+        three = {p for root, rel, _r, p, s, *_ in rows if rel.startswith(demo.PRE_THREE + "\\") and s >= 0.6}
         assert len(three) == 3
+        # second persons at the mid level, as the made-up looks say
+        assert len([1 for _root, _rel, r, _p, s, *_ in rows if r == 2 and 0.6 <= s < 0.7]) >= 5
         # the same-content candidate is the person whose folder has the same bytes
         same = [(p, h) for _root, _rel, _r, p, s, via, _run, h in rows if via == "same_content"]
         assert len(same) == 1
@@ -183,6 +197,31 @@ def test_thumbnails_are_in_the_old_layout(made):
                 assert conn.execute("SELECT COUNT(*) FROM frames WHERE file_id = ?", (file_id,)).fetchone() == (9,)
     finally:
         conn.close()
+
+
+def test_running_the_steps_again_gives_the_same(protocol, tmp_path):
+    """The M2 plan's check (2.7): folder-stats and match-people over the demo give what the demo made."""
+    code, lines, err = run_worker(protocol, "demo", "--to", tmp_path)
+    assert code == 0, err
+
+    def state():
+        conn = connect(tmp_path)
+        try:
+            return (
+                conn.execute("SELECT rel_dir, role, needs_check, person_id FROM folders ORDER BY id").fetchall(),
+                conn.execute(
+                    "SELECT file_id, rank, person_id, round(score, 5), via FROM match_candidates ORDER BY 1, 2"
+                ).fetchall(),
+            )
+        finally:
+            conn.close()
+
+    before = state()
+    data = tmp_path / "data"
+    assert run_worker(protocol, "folder-stats", "--data-dir", data)[0] == 0
+    code, lines, err = run_worker(protocol, "match-people", "--data-dir", data, "--what", "pre", "--cpu")
+    assert code == 0, err
+    assert state() == before
 
 
 def test_a_folder_with_anything_in_it_is_refused(protocol, tmp_path):
