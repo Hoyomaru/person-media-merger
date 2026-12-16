@@ -76,6 +76,8 @@ pub struct AnalysisSettings {
     pub decode_workers: i64,
     pub gpu_threads: i64,
     pub use_fp16: bool,
+    /// the face and scene models (design doc 12, Q12); empty: `<data_dir>\models`
+    pub models_dir: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -257,6 +259,12 @@ impl Settings {
             return Err(invalid(format!(
                 "設定の analysis.video_fp_points は 0〜1 の数を 1 つ以上並べてください: {:?}",
                 a.video_fp_points
+            )));
+        }
+        if !a.models_dir.is_empty() && !is_full_path(&a.models_dir) {
+            return Err(invalid(format!(
+                "設定の analysis.models_dir は空（data_dir の models）か、C:\\... や \\\\サーバー\\共有\\... の形の完全なパスにしてください: {:?}",
+                a.models_dir
             )));
         }
         for (key, exts) in [
@@ -618,6 +626,7 @@ mod tests {
             "[analysis]\ngpu_threads = 0",
             "[analysis]\nvideo_fp_points = []",
             "[analysis]\nvideo_fp_points = [1.5]",
+            "[analysis]\nmodels_dir = 'models'",
             "[media]\nvideo_exts = [\"mp4\"]",
             "[lookup]\nmid = 0.8\nhigh = 0.7",
             "[lookup]\nfolder_share = 0",
@@ -635,6 +644,7 @@ mod tests {
             );
         }
         assert!(load("[move]\nretreat_dir = 'x:\\media\\_退避'").is_ok());
+        assert!(load("[analysis]\nmodels_dir = 'D:\\models'").is_ok());
     }
 
     #[test]

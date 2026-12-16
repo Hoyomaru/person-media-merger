@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
-from pmm_worker import config, db, demo, locks, migrate, scan
+from pmm_worker import config, db, demo, locks, migrate, probe, scan
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 from pmm_worker.protocol import Emitter, take_stdout
@@ -39,8 +39,8 @@ class Context:
 class Command:
     run: Callable[[Context], dict[str, Any]]
     lock: str | None  # a key of locks.LOCK_FILES, or None
-    # False: the command makes its own DB (migrate). No DB is opened, `hello` has run_id null and the command
-    # records its own worker_runs row; Context.conn is None and Context.run_id 0
+    # False: the command makes its own DB (migrate, demo) or needs none (probe). No DB is opened, `hello` has run_id
+    # null and a command that makes a DB records its own worker_runs row; Context.conn is None and Context.run_id 0
     opens_db: bool = True
 
 
@@ -94,8 +94,15 @@ def _demo(ctx: Context) -> dict[str, Any]:
     return demo.make(ctx.data_dir, ctx.emit, ctx.cancel, _args_json(ctx.args))
 
 
+def _probe(ctx: Context) -> dict[str, Any]:
+    models = config.load_models(ctx.config)
+    return probe.probe(models.path(ctx.data_dir), models.use_fp16, ctx.emit, ctx.cancel)
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
+    # writes nothing, so no DB (it can run before migrate); the GPU lock keeps it off a running analysis
+    "probe": Command(_probe, lock="gpu", opens_db=False),
     "scan": Command(_scan, lock="fs"),
     "migrate": Command(_migrate, lock="fs", opens_db=False),
     # no lock: a lock file would be written into the folder that has to stay empty until demo checks it
@@ -116,6 +123,7 @@ def _parser() -> argparse.ArgumentParser:
     ping.add_argument("--lock", choices=sorted(locks.LOCK_FILES), help=argparse.SUPPRESS)
     ping.add_argument("--fail", choices=["gpu", "internal"], help=argparse.SUPPRESS)
     ping.add_argument("--noise", action="store_true", help=argparse.SUPPRESS)
+    sub.add_parser("probe", parents=[common], help="解析できるかを確かめる（CUDA・モデルファイル・PyAV。何も書かない）")
     sc = sub.add_parser("scan", parents=[common], help="最上位フォルダを歩いて files と folders を合わせる（読むだけ）")
     sc.add_argument("--roots", help="走査する最上位フォルダの名前（カンマ区切り。既定はすべて）")
     mg = sub.add_parser(

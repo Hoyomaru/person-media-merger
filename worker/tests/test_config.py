@@ -19,6 +19,16 @@ def test_defaults_come_from_the_shared_file():
     assert s.roots == (config.Root("R", "C:\\pmm-test\\r", "person"),)
 
 
+def test_models_are_in_data_dir_unless_the_settings_say_where(tmp_path):
+    # probe reads them before any root is set up: no [[roots]] needed
+    m = config.load_models({})
+    assert m == config.Models("", False) and m.path(tmp_path) == tmp_path / "models"
+    m = config.load_models({"analysis": {"models_dir": "D:\\pmm-models", "use_fp16": True}})
+    assert m.path(tmp_path) == config.Path("D:\\pmm-models") and m.use_fp16
+    assert config.load_models({"analysis": {"models_dir": "\\\\srv\\share\\m"}}).dir == "\\\\srv\\share\\m"
+    assert config.load({"roots": [ROOT]}).models == config.Models("", False)
+
+
 def test_unknown_keys_are_ignored():
     s = config.load({"roots": [{**ROOT, "retreat_base": "x"}], "people": {"cluster_sim": 0.5}, "data_dir": "D:\\x"})
     assert s.roots[0].name == "R"
@@ -54,6 +64,10 @@ def test_values_given_override_the_defaults():
         {"roots": [ROOT], "media": {"image_exts": ["jpg"]}},
         {"roots": [ROOT], "scan": {"exclude_dirnames": "x"}},
         {"roots": [ROOT], "move": {"retreat_junk_dirname": ""}},
+        {"roots": [ROOT], "analysis": {"models_dir": "models"}},
+        {"roots": [ROOT], "analysis": {"models_dir": "\\\\srv"}},
+        {"roots": [ROOT], "analysis": {"models_dir": 1}},
+        {"roots": [ROOT], "analysis": {"use_fp16": 1}},
     ],
 )
 def test_wrong_settings_are_exit_code_4(raw):

@@ -27,6 +27,18 @@ class Root:
 
 
 @dataclass(frozen=True)
+class Models:
+    """The model settings of [analysis]: all that `probe` needs (it runs before any root is set up)."""
+
+    dir: str  # models_dir as written: empty means <data_dir>\models (design doc 12, Q12)
+    use_fp16: bool
+
+    def path(self, data_dir: Path) -> Path:
+        """Where the face and scene models are."""
+        return Path(self.dir) if self.dir else data_dir / "models"
+
+
+@dataclass(frozen=True)
 class Settings:
     roots: tuple[Root, ...]
     image_exts: frozenset[str]
@@ -35,6 +47,7 @@ class Settings:
     exclude_dirnames: tuple[str, ...]  # with the retreat folder names of [move]
     video_fp_points: tuple[float, ...]
     video_fp_chunk_bytes: int
+    models: Models
 
 
 def _bad(message: str, detail: str) -> WorkerError:
@@ -66,6 +79,15 @@ def _exts(raw: dict[str, Any], key: str) -> frozenset[str]:
     if any(len(v) < 2 or not v.startswith(".") for v in items):
         raise _bad(f"設定の media.{key} の拡張子は先頭にドットを付けてください", f"media.{key}: {list(items)}")
     return frozenset(items)
+
+
+def _is_full_path(path: str) -> bool:
+    """`C:\\...` or `\\\\server\\share\\...` (pmm-core's is_full_path): a relative path would depend on where the
+    worker started."""
+    p = ntpath.normpath(path)
+    if len(p) >= 3 and p[0].isascii() and p[0].isalpha() and p[1:3] == ":\\":
+        return True
+    return p.startswith("\\\\") and len([s for s in p[2:].split("\\") if s]) >= 2
 
 
 def _path_key(path: str) -> str:
@@ -125,4 +147,20 @@ def load(raw: dict[str, Any]) -> Settings:
         exclude_dirnames=tuple(excluded),
         video_fp_points=tuple(float(p) for p in points),
         video_fp_chunk_bytes=chunk,
+        models=load_models(raw),
     )
+
+
+def load_models(raw: dict[str, Any]) -> Models:
+    """Read [analysis] models_dir and use_fp16 from the parsed pmm.toml (no roots needed)."""
+    models_dir = _value(raw, "analysis", "models_dir")
+    if not isinstance(models_dir, str) or (models_dir and not _is_full_path(models_dir)):
+        raise _bad(
+            "設定の analysis.models_dir は空（data_dir の models）か、"
+            "C:\\... や \\\\サーバー\\共有\\... の形の完全なパスにしてください",
+            f"analysis.models_dir: {models_dir!r}",
+        )
+    use_fp16 = _value(raw, "analysis", "use_fp16")
+    if not isinstance(use_fp16, bool):
+        raise _bad("設定の analysis.use_fp16 は true か false にしてください", f"analysis.use_fp16: {use_fp16!r}")
+    return Models(models_dir, use_fp16)

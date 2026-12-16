@@ -33,7 +33,7 @@ SPACE_MARGIN = 1.1
 SAMPLE_FACES = 1000
 CHUNK_BYTES = 8 << 20
 # what an earlier try leaves in the new data_dir: the run stops instead of mixing with it
-LEFTOVERS = (db.DB_NAME, PARTIAL_NAME, "features", "thumbs")
+LEFTOVERS = (db.DB_NAME, PARTIAL_NAME, "features", "thumbs", "models")
 MIGRATED_KEY = "migrated_from_v25"
 
 # the rows carried over, in the order they are copied
@@ -321,10 +321,13 @@ def _copy_shards(shards: tuple[Shard, ...], old_data: Path, new_data: Path, emit
     emit.progress("shards", done, total, force=True)
 
 
-def _link_thumbs(old_data: Path, new_data: Path, emit: Emitter, cancel: CancelWatch) -> dict[str, int]:
-    """Step 6: thumbs/ (framegrab/ included) as hard links, or copies where a link cannot be made."""
-    src_root, dst_root = old_data / "thumbs", new_data / "thumbs"
-    emit.phase("thumbs", "サムネのリンク", None)
+def _link_tree(
+    name: str, label: str, old_data: Path, new_data: Path, emit: Emitter, cancel: CancelWatch
+) -> dict[str, int]:
+    """Step 6: old_data/<name> (thumbs/ with framegrab/, or models/) as hard links, or copies where a link cannot be
+    made."""
+    src_root, dst_root = old_data / name, new_data / name
+    emit.phase(name, label, None)
     linked = copied = 0
     if not src_root.is_dir():
         return {"linked": 0, "copied": 0}
@@ -332,8 +335,8 @@ def _link_thumbs(old_data: Path, new_data: Path, emit: Emitter, cancel: CancelWa
         cancel.check()
         here = dst_root / Path(dirpath).relative_to(src_root)
         here.mkdir(parents=True, exist_ok=True)
-        for name in filenames:
-            src, dst = Path(dirpath) / name, here / name
+        for filename in filenames:
+            src, dst = Path(dirpath) / filename, here / filename
             try:
                 os.link(src, dst)
                 linked += 1
@@ -342,8 +345,8 @@ def _link_thumbs(old_data: Path, new_data: Path, emit: Emitter, cancel: CancelWa
                     raise
                 shutil.copy2(src, dst)
                 copied += 1
-        emit.progress("thumbs", linked + copied, None, counts={"linked": linked, "copied": copied})
-    emit.progress("thumbs", linked + copied, None, counts={"linked": linked, "copied": copied}, force=True)
+        emit.progress(name, linked + copied, None, counts={"linked": linked, "copied": copied})
+    emit.progress(name, linked + copied, None, counts={"linked": linked, "copied": copied}, force=True)
     return {"linked": linked, "copied": copied}
 
 
@@ -448,7 +451,13 @@ def migrate(
             _check_shard_files(shards, old_data)
             _copy_rows(conn, emit, cancel)
             _copy_shards(shards, old_data, new_data, emit, cancel)
-            thumbs = _link_thumbs(old_data, new_data, emit, cancel)
+            thumbs = _link_tree("thumbs", "サムネのリンク", old_data, new_data, emit, cancel)
+            # the models stay where the new settings say, when they say (design doc 12, Q12)
+            models = (
+                None
+                if settings.models.dir
+                else _link_tree("models", "モデルファイルのリンク", old_data, new_data, emit, cancel)
+            )
             row = conn.execute("SELECT value FROM old.meta WHERE key = ?", (scan.FP_SETTINGS_KEY,)).fetchone()
             if row is not None:
                 conn.execute("INSERT INTO main.meta (key, value) VALUES (?, ?)", (scan.FP_SETTINGS_KEY, row[0]))
@@ -473,6 +482,7 @@ def migrate(
                 framegrab_skipped=skipped,
                 shards={"files": len(shards), "bytes": sum(s.nbytes for s in shards)},
                 thumbs=thumbs,
+                models=models,
                 fp_settings_copied=row is not None,
                 vectors_checked=checked,
             )

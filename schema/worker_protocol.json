@@ -21,7 +21,7 @@
     },
     "count": { "type": "integer", "minimum": 0 },
     "hello": {
-      "description": "Once, right after the DB is open (migrate and demo: before it starts; run_id is null, the run row is in the DB it makes and its id comes in result)",
+      "description": "Once, right after the DB is open (migrate and demo: before it starts; run_id is null, the run row is in the DB it makes and its id comes in result. probe: no DB and no run row; run_id is null)",
       "type": "object",
       "required": ["v", "t", "ts", "cmd", "run_id", "worker_version", "schema_version", "pid"],
       "properties": {
