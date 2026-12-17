@@ -16,6 +16,7 @@ from pmm_worker.analysis import pipeline
 from pmm_worker.analysis.thumbs import thumb_path
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.errors import Cancelled
+from pmm_worker.media.frames import iter_keyframes
 from test_pipeline import fakes
 
 
@@ -233,6 +234,17 @@ def test_crops_decode_a_file_once_for_all_its_faces(env, monkeypatch):
     monkeypatch.setattr(crops, "_image", lambda p: opened.append(p) or real(p))
     assert env.crops([second, face]).made == 2
     assert len(opened) == 1
+
+
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv", ".ts"])
+def test_crops_find_every_frame_the_analysis_took(tmp_path, suffix):
+    # issue #66: a pts turned back into ticks truncated one tick early, and the seek found the keyframe before
+    # (mp4, mkv); MPEG-TS seeks land on an earlier keyframe whatever the target
+    path = str(make_video(tmp_path / f"c{suffix}", seconds=10, fps=30, size=(320, 180), gop=7))
+    taken = list(iter_keyframes(path, [i * 0.1 for i in range(100)]))
+    assert len(taken) > 30
+    for pts, rgb in taken:
+        assert np.array_equal(crops._video_frame(path, pts), rgb), pts
 
 
 def test_cut_outside_the_picture_is_none():
