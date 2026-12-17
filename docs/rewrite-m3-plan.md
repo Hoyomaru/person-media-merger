@@ -59,7 +59,7 @@ M1・M2 の 2 章をそのまま守る（旧 pmm は変えない・作り物の�
 | # | 何を | 確かめ方 |
 |---|---|---|
 | 3.1 | 設定（`pmm-core::config` とワーカーの `config.py`）に 3 章のしきい値を足す。`person_reps` の表を足し、schema の版を 2 に上げる（`pmm-db` の上げ方の Step・`tests/fixtures`・ハッシュ） | 設定の読み込みと誤りのテスト。版 1 の DB を開くと版 2 に上がる。済み: `[people]` に 5 つのしきい値、`[move] takeout_dir`（既定 `外した`。走査しないフォルダと同じ名前は断る）。旧 config.toml からの下書きは `reps_per_folder`・`partners_per_folder` を `_person` に読み替えて持ってくる。版 1 の形は `app/crates/pmm-db/tests/fixtures/schema_v1.sql` に残し、上げた DB が新しく作った DB と同じ形になることを確かめる |
-| 3.2 | `match-people` で人物ごとの代表の顔を作る（`group_faces` の一番大きなまとまりから `pick_reps`。動画は `condense_videos`）。`person_reps` を丸ごと書き換える | 作り物の顔ベクトル（人物ごとに近いベクトル）で、代表がその人物のまとまりから選ばれる |
+| 3.2 | `match-people` で人物ごとの代表の顔を作る（`group_faces` の一番大きなまとまりから `pick_reps`。動画は `condense_videos`）。`person_reps` を丸ごと書き換える | 作り物の顔ベクトル（人物ごとに近いベクトル）で、代表がその人物のまとまりから選ばれる。済み: `--what` に `pairs` か `outliers` があるときに作る（`pre` だけのときは前のまま）。人物の顔は統合された人物ぶんも含め、多すぎれば質の高い 3,000 個まで。1 番は一番大きなまとまりで質が一番高い顔、1 ファイル 1 枚まで。顔の無い人物は行なし。`match_candidates` と同じ 1 回の書き込みで、取り消された実行は何も書かない |
 | 3.3 | `pairs`: 旧 `pair_proposals` の核を写す（近傍で組を集め、`pair_score` で並べ、1 人あたり `partners_per_person` 組まで）。`different` の組と、統合済みの人物は出さない | 同じ人のベクトルを 2 人に分けた作り物で組が出る。`different` を書くと出なくなる |
 | 3.4 | `outliers`: 人物の各ファイルについて、自分の代表との一番高い似ている度合いと、ほかの人物との一番を比べる（設計書 4.3 節の 4）。`member` の判断（中身が同じあいだだけ）は出さない | 別人のベクトルを 1 つ混ぜた作り物で `other_person`、どの人物にも似ない顔で `minority` が出る |
 
