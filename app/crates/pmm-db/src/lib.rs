@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
+pub mod backup;
 pub mod folders;
 pub mod reads;
 pub mod sorting;
@@ -49,6 +50,8 @@ pub enum DbError {
     /// No upgrade step from this version.
     NoUpgrade(u32),
     Sqlite(rusqlite::Error),
+    /// A backup's file could not be made, renamed or removed ([`backup`]).
+    Backup(std::io::Error),
 }
 
 impl fmt::Display for DbError {
@@ -64,6 +67,7 @@ impl fmt::Display for DbError {
             ),
             DbError::NoUpgrade(v) => write!(f, "DB の版 {v} から上げる手順がありません"),
             DbError::Sqlite(e) => write!(f, "DB を読み書きできません: {e}"),
+            DbError::Backup(e) => write!(f, "DB のバックアップを書けません: {e}"),
         }
     }
 }
@@ -72,6 +76,7 @@ impl std::error::Error for DbError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             DbError::Sqlite(e) => Some(e),
+            DbError::Backup(e) => Some(e),
             _ => None,
         }
     }
@@ -159,8 +164,14 @@ pub fn upgrade_with(
 }
 
 /// Open the database at `path` for writing: the connection rules, then the version is checked and an older
-/// one upgraded ([`UPGRADES`]). A missing file is an error, never a new empty database.
+/// one upgraded ([`UPGRADES`]), after a backup of it as it was ([`backup::before_upgrade`]; no backup, no
+/// upgrade). A missing file is an error, never a new empty database.
 pub fn open(path: &Path) -> Result<Connection, DbError> {
+    open_with(path, current(), UPGRADES)
+}
+
+/// [`open`] up to version `target` with `steps` (tests give their own).
+pub fn open_with(path: &Path, target: u32, steps: &[Upgrade]) -> Result<Connection, DbError> {
     if !path.is_file() {
         return Err(DbError::Missing(path.to_owned()));
     }
@@ -169,7 +180,11 @@ pub fn open(path: &Path) -> Result<Connection, DbError> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     apply_pragmas(&conn)?;
-    upgrade_with(&mut conn, current(), UPGRADES)?;
+    let v = version_of(&conn)?;
+    if v < target {
+        backup::before_upgrade(&conn, path, v)?;
+    }
+    upgrade_with(&mut conn, target, steps)?;
     Ok(conn)
 }
 
