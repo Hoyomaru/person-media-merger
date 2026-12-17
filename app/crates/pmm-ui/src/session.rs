@@ -54,6 +54,8 @@ pub struct Parts {
     pub moves_confirmed: bool,
     pub unsure: Vec<Unsure>,
     pub worker: Option<WorkerCommand>,
+    /// why today's backup of the database could not be made (the app opens anyway, and says so)
+    pub backup_error: Option<String>,
 }
 
 /// Opens the data_dir: its pmm.toml, its database (upgraded when older), then settles the operations a crash
@@ -69,6 +71,10 @@ pub fn open(
     let settings = Settings::from_toml(&text).map_err(|e| e.to_string())?;
     let db_path = data_dir.join(pmm_db::DB_NAME);
     let mut db = pmm_db::open(&db_path).map_err(|e| e.to_string())?;
+    // before anything is written: the database as the last session left it (design doc 6.5)
+    let backup_error = pmm_db::backup::daily(&db, &db_path)
+        .err()
+        .map(|e| e.to_string());
     let unsure = if dry_moves {
         // a dry run moves nothing, so it leaves the record as it is
         Vec::new()
@@ -92,6 +98,7 @@ pub fn open(
         moves_confirmed,
         unsure,
         worker,
+        backup_error,
     })
 }
 
@@ -337,7 +344,12 @@ impl Session {
             data_version,
             candidates_behind,
             generation: 0,
-            note: None,
+            note: parts.backup_error.map(|text| Note {
+                text,
+                batch: None,
+                error: true,
+                at: Instant::now(),
+            }),
             busy: false,
             unsure: parts.unsure,
             queue: Queue::default(),

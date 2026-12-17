@@ -278,3 +278,102 @@ fn the_record_by_operation() {
     assert_eq!(planned.len(), 1);
     assert_eq!((planned[0].batch, planned[0].seq), (2, 2));
 }
+
+// ---------------------------------------------------------------- backups (M3 plan 3.0a)
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    v.sort();
+    v
+}
+
+fn version_in(path: &Path) -> String {
+    pmm_db::schema_version(&Connection::open(path).unwrap())
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn a_daily_backup_is_made_once_a_day_and_reads_as_the_database() {
+    let dir = TempDir::new();
+    make_db(&dir.db());
+    let conn = pmm_db::open(&dir.db()).unwrap();
+    conn.execute(
+        "UPDATE meta SET value = '42' WHERE key = 'data_version'",
+        [],
+    )
+    .unwrap();
+    let made = pmm_db::backup::daily_on(&conn, &dir.db(), "20261217", 7)
+        .unwrap()
+        .unwrap();
+    assert_eq!(made, dir.0.join("backups").join("pmm-20261217.sqlite"));
+    let copy = Connection::open(&made).unwrap();
+    assert_eq!(pmm_db::data_version(&copy).unwrap(), 42);
+    // the same day again: nothing new, the first one stays as it was
+    conn.execute(
+        "UPDATE meta SET value = '43' WHERE key = 'data_version'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        pmm_db::backup::daily_on(&conn, &dir.db(), "20261217", 7)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(pmm_db::data_version(&copy).unwrap(), 42);
+    // the real clock: today's name
+    let today = pmm_db::backup::daily(&conn, &dir.db()).unwrap();
+    assert!(today.is_none_or(|p| p.file_name().unwrap().len() == "pmm-20261217.sqlite".len()));
+}
+
+#[test]
+fn daily_backups_keep_the_newest_seven_and_nothing_else_is_removed() {
+    let dir = TempDir::new();
+    make_db(&dir.db());
+    let conn = pmm_db::open(&dir.db()).unwrap();
+    let backups = dir.0.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::write(backups.join("pmm-v1-20261201-120000.sqlite"), b"x").unwrap();
+    std::fs::write(backups.join("memo.txt"), b"x").unwrap();
+    // a copy that did not finish is replaced
+    std::fs::write(backups.join("pmm-20261208.sqlite.partial"), b"broken").unwrap();
+    for day in 1..=8 {
+        pmm_db::backup::daily_on(&conn, &dir.db(), &format!("202612{day:02}"), 7).unwrap();
+    }
+    let mut want: Vec<String> = (2..=8)
+        .map(|d| format!("pmm-202612{d:02}.sqlite"))
+        .collect();
+    want.push("memo.txt".into());
+    want.push("pmm-v1-20261201-120000.sqlite".into());
+    want.sort();
+    assert_eq!(names_in(&backups), want);
+    assert_eq!(version_in(&backups.join("pmm-20261208.sqlite")), "1");
+}
+
+#[test]
+fn opening_backs_up_before_an_upgrade_and_not_otherwise() {
+    let dir = TempDir::new();
+    make_db(&dir.db());
+    let backups = dir.0.join("backups");
+    drop(pmm_db::open_with(&dir.db(), 1, STEPS).unwrap());
+    assert!(!backups.exists());
+    let conn = pmm_db::open_with(&dir.db(), 3, STEPS).unwrap();
+    assert_eq!(pmm_db::schema_version(&conn).unwrap().as_deref(), Some("3"));
+    let names = names_in(&backups);
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(names[0].starts_with("pmm-v1-") && names[0].ends_with(".sqlite"));
+    assert_eq!(version_in(&backups.join(&names[0])), "1");
+    // a failed upgrade still leaves the backup, and the version as it was
+    let dir = TempDir::new();
+    make_db(&dir.db());
+    let broken = [Upgrade {
+        from: 1,
+        sql: "SELECT * FROM no_such_table",
+    }];
+    assert!(pmm_db::open_with(&dir.db(), 2, &broken).is_err());
+    assert_eq!(names_in(&dir.0.join("backups")).len(), 1);
+    assert_eq!(version_in(&dir.db()), "1");
+}

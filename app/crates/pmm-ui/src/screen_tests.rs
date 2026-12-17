@@ -123,6 +123,27 @@ fn ctrl_z_takes_the_move_back_after_the_offer_is_gone() {
 }
 
 #[test]
+fn opening_backs_up_the_database_and_says_so_when_it_cannot() {
+    let (t, parts) = test_support::make("backup");
+    assert_eq!(parts.backup_error, None);
+    let backups = t.data().join("backups");
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
+    drop(parts);
+    // a file where the folder goes: the app opens all the same, and says why on the line at the bottom
+    std::fs::remove_dir_all(&backups).unwrap();
+    std::fs::write(&backups, b"x").unwrap();
+    let parts = crate::session::open(&t.data(), false, None).unwrap();
+    let why = parts.backup_error.clone().unwrap();
+    assert!(why.starts_with("DB のバックアップを書けません"), "{why}");
+    let mut app = TestApp::new();
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    app.read(|cx| {
+        let note = s.read(cx).note.clone().unwrap();
+        assert!(note.error && note.batch.is_none() && note.text == why);
+    });
+}
+
+#[test]
 fn nothing_moves_while_a_scan_runs_or_waits() {
     let mut app = TestApp::new();
     let (t, mut parts) = test_support::make("scan-blocks");
