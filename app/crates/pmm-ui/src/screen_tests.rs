@@ -846,6 +846,44 @@ fn the_sort_screen_moves_steps_passes_over_and_shows_the_rest() {
     assert!(app.read(|cx| s.read(cx).index.step_folder(None, true).is_some()));
 }
 
+#[test]
+fn the_rest_shows_every_file_of_a_folder_without_a_decisive_candidate() {
+    let mut app = TestApp::new();
+    let (_t, _s, mut win) = sort_screen_with(&mut app, "rest-split", |t, parts| {
+        // 割れ: e.jpg points at 山田, f.jpg at 佐藤; neither decides the folder (決め手なし)
+        let d = t.nas().join("Pre").join("割れ");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::create_dir_all(t.nas().join("人物別").join("佐藤")).unwrap();
+        for f in ["e.jpg", "f.jpg"] {
+            std::fs::write(d.join(f), f).unwrap();
+        }
+        parts
+            .db
+            .execute_batch(
+                "INSERT INTO persons (id, name, created_at) VALUES (2, '佐藤', 't');
+                 INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES
+                     (6, 'Pre', '割れ\\e.jpg', 'image', 'done'),
+                     (7, 'Pre', '割れ\\f.jpg', 'image', 'done');
+                 INSERT INTO match_candidates VALUES (6, 1, 1, 0.8, 'face', NULL, NULL, 1);
+                 INSERT INTO match_candidates VALUES (7, 1, 2, 0.8, 'face', NULL, NULL, 1);",
+            )
+            .unwrap();
+    });
+    win.simulate_keystrokes("l");
+    // open_folder leaves 「残り」 when the folder is not listed there
+    win.update(|w, _, cx| w.open_folder(&("Pre".to_owned(), "割れ".to_owned()), cx));
+    app.run_until_parked();
+    win.read(|w, _| {
+        assert!(w.rest(), "割れ is listed in 「残り」");
+        assert_eq!(w.folder().map(|k| k.1.as_str()), Some("割れ"));
+        assert!(
+            !w.view().has_candidate && !w.view().cands.is_empty(),
+            "決め手なし"
+        );
+        assert_eq!(w.shown(), [6, 7], "both files, though each has a candidate");
+    });
+}
+
 fn picker_labels(win: &TestAppWindow<SortScreen>) -> Option<Vec<String>> {
     win.read(|w, _| {
         w.picker()
