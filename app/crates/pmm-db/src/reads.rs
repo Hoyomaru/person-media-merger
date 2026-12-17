@@ -54,7 +54,7 @@ pub fn last_done_run(conn: &Connection, command: &str) -> rusqlite::Result<Optio
     .optional()
 }
 
-/// How many changes the candidates are behind (design doc 5.3: 「候補が古い（N 件動かしたあと）」):
+/// How many changes the candidates are behind (design doc 5.3: 「候補が古い（N 回変わったあと）」):
 /// `meta.data_version` minus the one the last finished `match-people` used. `None` when there are no
 /// candidates yet.
 pub fn candidates_behind(conn: &Connection) -> rusqlite::Result<Option<i64>> {
