@@ -6,13 +6,13 @@ estimated from the root down (design doc 2.4, 4.3):
 
 - a row the owner decided (`role_source='owner'`) is never changed; below a person, a group, a sort folder or a
   content folder (estimated or the owner's), every folder is content and nothing is estimated;
-- an estimated folder is a category when two or more distinct people are found below it (through categories), a
-  sort folder to be checked when it has `PAIR_MIN_FACED` faced files or more and its two largest groups of faces
-  each hold `multi_share` of them (two or three people: the owner says whether it is a group to keep, #26), and
+- an estimated folder is a category when two or more distinct people are found below it (through categories), and
   otherwise a person, not checked: as in the old pmm, a folder in a person root stands for the person named by it,
-  however its faces split (edited and unedited photos, or other people in them, split one person's faces into
-  several groups: the rehearsal found 345 one-person folders estimated as sort folders when the largest group had
-  to hold `cluster_majority`);
+  however its faces split. In the rehearsal, edited photos split one person's faces into several groups, so
+  estimating sort folders from the shares (the largest group under `cluster_majority`, or two groups of
+  `multi_share`) took one-person folders for them by the hundred, and the owner has no groups of two or three in
+  the person roots. A group to keep is the owner's to set (`G`, #26); another person's photos in a person's
+  folder are the outlier candidates' to find (M3);
 - a category with files directly in it, or with one person holding most of its faces, is checked.
 
 Distinct people: each person below has the unit mean of its largest group of faces; two whose means are
@@ -47,9 +47,6 @@ MAX_FACES_PER_FOLDER = 3000
 # in each video, at most this many faces of each person seen in it (the old [faces] reps_per_person_per_video)
 VIDEO_FACES_PER_PERSON = 5
 TOP_GROUPS = 3  # cover faces kept in top_face_ids
-# a folder of two or three people is told apart from one person's only with at least this many faced files: below
-# it, one other face in a few photos would make a second group of multi_share
-PAIR_MIN_FACED = 10
 
 
 @dataclass
@@ -167,14 +164,6 @@ def _guess(node: Node, people: People) -> tuple[str, int]:
         # folder with another person's subfolder in it
         dominated = (st.top_share or 0.0) >= people.cluster_majority and st.n_faced >= people.min_faced_files
         return "category", int(st.n_direct > 0 or dominated)
-    if (
-        st.n_faced >= PAIR_MIN_FACED
-        and (st.top_share or 0.0) >= people.multi_share
-        and (st.second_share or 0.0) >= people.multi_share
-    ):
-        # two or three people: whether to keep it as a group (#26) or sort it is the owner's to say; not a person
-        # until then, so no person is made for it
-        return "sort", 1
     return "person", 0  # the folder's name stands for the person, however its faces split
 
 

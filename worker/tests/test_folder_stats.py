@@ -148,8 +148,8 @@ EXPECTED = {
     "男優\\国内\\C": ("person", 0),
     "男優\\国内\\D": ("person", 0),
     "男優\\E": ("person", 0),
-    "共演": ("sort", 1),  # two people in 10 files: group or sort is the owner's to say
-    "二人組": ("person", 0),  # two people, but in 4 files only: too few to tell, the name stands for the person
+    "共演": ("person", 0),  # two people: the name stands for the person (a group is the owner's to set, #26)
+    "二人組": ("person", 0),  # two people in every file: the same
     "寄せ集め": ("person", 0),  # scattered: the name stands for the person, as in the old pmm
     "名前だけ": ("person", 0),  # no faces: the name stands for the person
     "空": ("person", 0),
