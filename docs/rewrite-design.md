@@ -769,6 +769,8 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 
 ### M3 人物の品質
 
+順番と確かめ方は [rewrite-m3-plan.md](rewrite-m3-plan.md)。
+
 - 人物画面（名前を変える、分類を変える、統合、外へ出す）
 - 統合候補・混入候補の画面と `verdicts`
 - `match-people` の `pairs`・`outliers`
