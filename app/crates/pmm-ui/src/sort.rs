@@ -8,7 +8,7 @@
 //! Keys (the tree has the focus): the tree's (`↑` `↓` `←` `→` …), `1` `2` `3` move to that candidate,
 //! `J`/`K` the next / previous folder with a candidate, `S` passes the folder over (again: takes it back),
 //! `F` whether the files without a face go too, `L` 「残り」 (only what has no candidate), `Ctrl+Z` takes back
-//! the move just made, `/` finds a person by name to move to, `N` makes a new person (a name, then the
+//! the move just made (later, the newest operation still in effect, as on 「記録」), `/` finds a person by name to move to, `N` makes a new person (a name, then the
 //! category folder to make its folder in), `A` chooses every file (a click chooses one, `Ctrl`+click more; a
 //! move takes the chosen files, or all shown when none is), `Space` shows the clicked file large (`←` `→`
 //! the others, `Space` or `Esc` back).
@@ -728,9 +728,7 @@ impl SortScreen {
     }
 
     pub fn undo_last(&mut self, cx: &mut Context<Self>) {
-        if let Some(batch) = self.session.read(cx).undo_offer() {
-            self.session.update(cx, |s, cx| s.undo(batch, cx));
-        }
+        self.session.update(cx, |s, cx| s.undo_last(cx));
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
