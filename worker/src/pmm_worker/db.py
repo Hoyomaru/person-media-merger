@@ -10,7 +10,7 @@ from typing import Any
 from pmm_worker.errors import ExitCode, WorkerError
 from pmm_worker.protocol import now_ts
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 # the files `analyze` works on (a WHERE clause on `files`)
 PENDING_MEDIA = "kind IN ('image','video') AND present=1 AND analysis_state='pending'"
 DB_NAME = "pmm.sqlite"

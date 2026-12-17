@@ -285,7 +285,10 @@ mod tests {
             sidecars(&c, &[1, 3]).unwrap(),
             [(1, 2, "Pre".to_owned(), "x\\1.jpg.xmp".to_owned())]
         );
-        assert_eq!(meta(&c, "schema_version").unwrap().as_deref(), Some("1"));
+        assert_eq!(
+            meta(&c, "schema_version").unwrap().as_deref(),
+            Some(crate::SCHEMA_VERSION)
+        );
         assert_eq!(meta(&c, "migrated_from_v25").unwrap(), None);
     }
 }

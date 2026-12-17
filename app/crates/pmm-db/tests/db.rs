@@ -41,6 +41,14 @@ fn make_db(path: &Path) {
     pmm_db::create_schema(&mut conn).unwrap();
 }
 
+/// A database at version 1, as the worker made it before version 2 (the steps below start from it).
+fn make_v1_db(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    pmm_db::apply_pragmas(&conn).unwrap();
+    conn.execute_batch(include_str!("fixtures/schema_v1.sql"))
+        .unwrap();
+}
+
 fn set_version(path: &Path, v: &str) {
     Connection::open(path)
         .unwrap()
@@ -97,7 +105,8 @@ fn a_database_without_our_version_is_refused() {
 
     let dir = TempDir::new();
     make_db(&dir.db());
-    for v in ["2", "x"] {
+    let newer = (pmm_db::SCHEMA_VERSION.parse::<u32>().unwrap() + 1).to_string();
+    for v in [newer.as_str(), "x"] {
         set_version(&dir.db(), v);
         let err = pmm_db::open(&dir.db()).unwrap_err();
         assert!(
@@ -126,7 +135,7 @@ const STEPS: &[Upgrade] = &[
 #[test]
 fn upgrades_run_one_step_at_a_time() {
     let dir = TempDir::new();
-    make_db(&dir.db());
+    make_v1_db(&dir.db());
     let mut conn = Connection::open(dir.db()).unwrap();
     assert_eq!(pmm_db::upgrade_with(&mut conn, 3, STEPS).unwrap(), [1, 2]);
     assert_eq!(pmm_db::schema_version(&conn).unwrap().as_deref(), Some("3"));
@@ -143,7 +152,7 @@ fn upgrades_run_one_step_at_a_time() {
 #[test]
 fn a_missing_or_failing_step_leaves_the_version() {
     let dir = TempDir::new();
-    make_db(&dir.db());
+    make_v1_db(&dir.db());
     let mut conn = Connection::open(dir.db()).unwrap();
     assert!(matches!(
         pmm_db::upgrade_with(&mut conn, 3, &STEPS[..1]),
@@ -350,13 +359,16 @@ fn daily_backups_keep_the_newest_seven_and_nothing_else_is_removed() {
     want.push("pmm-v1-20261201-120000.sqlite".into());
     want.sort();
     assert_eq!(names_in(&backups), want);
-    assert_eq!(version_in(&backups.join("pmm-20261208.sqlite")), "1");
+    assert_eq!(
+        version_in(&backups.join("pmm-20261208.sqlite")),
+        pmm_db::SCHEMA_VERSION
+    );
 }
 
 #[test]
 fn opening_backs_up_before_an_upgrade_and_not_otherwise() {
     let dir = TempDir::new();
-    make_db(&dir.db());
+    make_v1_db(&dir.db());
     let backups = dir.0.join("backups");
     drop(pmm_db::open_with(&dir.db(), 1, STEPS).unwrap());
     assert!(!backups.exists());
@@ -368,7 +380,7 @@ fn opening_backs_up_before_an_upgrade_and_not_otherwise() {
     assert_eq!(version_in(&backups.join(&names[0])), "1");
     // a failed upgrade still leaves the backup, and the version as it was
     let dir = TempDir::new();
-    make_db(&dir.db());
+    make_v1_db(&dir.db());
     let broken = [Upgrade {
         from: 1,
         sql: "SELECT * FROM no_such_table",

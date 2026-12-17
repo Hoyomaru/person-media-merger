@@ -1,0 +1,218 @@
+-- schema/pmm.sql as it was at version 1, kept unchanged: the tests make version-1 databases from it and check
+-- that pmm_db::UPGRADES brings them to what schema/pmm.sql makes now. Never edit it.
+
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+-- keys: schema_version='1', migrated_from_v25 (JSON: the old DB's path, size, mtime and row counts per table),
+--       real_moves_confirmed (seconds since 1970: the owner pressed 「実際に動かす」 on the migrated DB),
+--       data_version (a number: +1 on every change that makes the candidates stale; design doc 6.4),
+--       video_fp_settings (JSON: the [analysis] settings the video fingerprints were taken with; written by scan)
+
+-- ===== the analysis core (compatible with the old pmm; ids are carried over as they are) =====
+CREATE TABLE files (
+    id                  INTEGER PRIMARY KEY,
+    root                TEXT NOT NULL,          -- the [[roots]] name in the settings
+    rel_path            TEXT NOT NULL,          -- "\"-separated
+    kind                TEXT NOT NULL CHECK (kind IN ('image','video','sidecar','other')),
+    parent_id           INTEGER NULL REFERENCES files(id),   -- a sidecar's parent
+    size                INTEGER,
+    mtime_ns            INTEGER,
+    fp                  TEXT NULL,              -- video: "size:blake2b128" (scan), image: "b2:blake2b256" (analysis)
+    full_hash           TEXT NULL,
+    width INTEGER, height INTEGER, duration REAL, codec TEXT,
+    keyframe_interval_s REAL, frame_interval_s REAL, audio_bps INTEGER NULL,
+    analysis_state      TEXT NOT NULL DEFAULT 'pending' CHECK (analysis_state IN ('pending','done','error')),
+    analysis_error      TEXT,
+    model_failures      INTEGER NOT NULL DEFAULT 0,
+    analyzed_at         TEXT NULL,
+    present             INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (root, rel_path)
+);
+-- dropped from the old pmm: detail_q, detail_fp (only duplicate detection used them)
+CREATE INDEX idx_files_fp        ON files(fp);
+CREATE INDEX idx_files_full_hash ON files(full_hash);
+CREATE INDEX idx_files_parent    ON files(parent_id);
+CREATE INDEX idx_files_state     ON files(analysis_state);
+
+CREATE TABLE frames (                                  -- as in the old pmm
+    id INTEGER PRIMARY KEY,
+    file_id INTEGER NOT NULL REFERENCES files(id),
+    idx INTEGER NOT NULL, pts REAL NULL, phash INTEGER,
+    dino_shard INTEGER, dino_row INTEGER,
+    UNIQUE (file_id, idx)
+);
+CREATE INDEX idx_frames_file ON frames(file_id);
+
+CREATE TABLE faces (                                   -- as in the old pmm
+    id INTEGER PRIMARY KEY,
+    file_id  INTEGER NOT NULL REFERENCES files(id),
+    frame_id INTEGER NOT NULL REFERENCES frames(id),
+    x1 REAL, y1 REAL, x2 REAL, y2 REAL,
+    det_score REAL, face_px REAL, blur REAL, yaw REAL, pitch REAL, roll REAL,
+    emb_shard INTEGER, emb_row INTEGER
+);
+CREATE INDEX idx_faces_file  ON faces(file_id);
+CREATE INDEX idx_faces_frame ON faces(frame_id);
+
+CREATE TABLE feature_shards (                          -- as in the old pmm, without 'siglip' in kind
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('dino','face')),
+    path TEXT NOT NULL,                                -- "00001.f16" (the name under data_dir/features/<kind>/)
+    dim INTEGER,
+    committed_rows INTEGER
+);
+
+-- ===== persons and folders =====
+CREATE TABLE persons (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL,          -- the shown name = the last part of the primary folder (renaming renames it)
+    cover_face_id INTEGER NULL,           -- the cover face (no REFERENCES: re-analysis changes faces.id; pick again if gone)
+    merged_into   INTEGER NULL REFERENCES persons(id),   -- set on the merged-away side; the row is kept
+    note          TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX idx_persons_merged ON persons(merged_into);
+-- a person with no folder at all (e.g. its folder's role was changed) is not shown
+
+-- every folder in a person root (kind=person). scan makes the rows and sets present=0 when one is gone (rows are kept)
+CREATE TABLE folders (
+    id          INTEGER PRIMARY KEY,
+    root        TEXT NOT NULL,
+    rel_dir     TEXT NOT NULL,                 -- "" is the root itself
+    present     INTEGER NOT NULL DEFAULT 1,
+    role        TEXT NOT NULL DEFAULT 'unset' CHECK (role IN (
+                    'category',   -- sorts persons into genres
+                    'person',     -- a person's folder (everything below is this person's content)
+                    'content',    -- a subfolder inside a person's folder
+                    'group',      -- kept as several people (can be a destination; not used as a reference for matching)
+                    'sort',       -- its content goes to each person until it is empty (a mixed bag, or people to split)
+                    'unset')),    -- not decided yet (before the estimate)
+    role_source TEXT NOT NULL DEFAULT 'estimated' CHECK (role_source IN ('estimated','owner')),
+    needs_check INTEGER NOT NULL DEFAULT 0,    -- the estimate is unsure (several people: group or sort?)
+    person_id   INTEGER NULL REFERENCES persons(id),   -- only when role='person'
+    is_primary  INTEGER NOT NULL DEFAULT 0,             -- the folder files of the person are moved to (one per person)
+    -- below: statistics that folder-stats rebuilds (material for the estimate, and for the screens)
+    n_direct      INTEGER,     -- photos and videos directly in this folder
+    n_tree        INTEGER,     -- photos and videos anywhere below it
+    n_faced_tree  INTEGER,
+    top_share     REAL,        -- of the files below with a face, the share of the largest group of faces
+    second_share  REAL,
+    n_clusters    INTEGER,     -- face groups of at least multi_share
+    top_face_ids  TEXT,        -- the cover faces of the top 3 groups (JSON): shows whose folder it is
+    stats_at      TEXT,
+    UNIQUE (root, rel_dir)
+);
+CREATE INDEX idx_folders_person ON folders(person_id);
+CREATE INDEX idx_folders_role   ON folders(role);
+CREATE UNIQUE INDEX idx_folders_primary ON folders(person_id) WHERE is_primary = 1;
+
+-- the owner's decisions in the new app. Never rebuilt. A new decision on the same target overwrites (UNIQUE);
+-- undoing one sets revoked_at
+CREATE TABLE verdicts (
+    id          INTEGER PRIMARY KEY,
+    kind        TEXT NOT NULL CHECK (kind IN (
+                    'different',     -- persons a and b are different people (never a merge candidate again)
+                    'member',        -- the file is person a (never an outlier candidate again)
+                    'not_member',    -- the file is not person a (left out of sort candidates and outliers)
+                    'skip')),        -- the file was passed over (not "has candidates" until its content changes)
+    a_person    INTEGER NULL REFERENCES persons(id),   -- NULL for skip
+    b_person    INTEGER NOT NULL DEFAULT 0,             -- only for different; a < b
+    file_id     INTEGER NOT NULL DEFAULT 0,             -- member / not_member / skip
+    file_fp     TEXT,                                   -- the content when decided; the decision lapses if it changes
+    decided_at  TEXT NOT NULL,
+    revoked_at  TEXT NULL,
+    UNIQUE (kind, a_person, b_person, file_id)
+);
+CREATE INDEX idx_verdicts_file ON verdicts(file_id);
+
+-- ===== computed candidates (the worker rebuilds them whole) =====
+CREATE TABLE match_candidates (       -- the top 3 "maybe this person" for each file to sort (Pre and role='sort')
+    file_id     INTEGER NOT NULL,
+    rank        INTEGER NOT NULL,
+    person_id   INTEGER NOT NULL,
+    score       REAL NOT NULL,
+    via         TEXT NOT NULL CHECK (via IN ('face','same_content')),   -- a file with the same content is the person's
+    q_face_id   INTEGER, ref_face_id INTEGER,          -- the most alike pair of faces (shown side by side)
+    run_id      INTEGER NOT NULL REFERENCES worker_runs(id),
+    PRIMARY KEY (file_id, rank)
+);
+CREATE INDEX idx_match_person ON match_candidates(person_id);
+
+CREATE TABLE person_pairs (           -- merge candidates: pairs of persons that look like the same person
+    a_person INTEGER NOT NULL, b_person INTEGER NOT NULL,
+    score REAL NOT NULL, n_matched INTEGER, n_reps INTEGER,
+    a_face_id INTEGER, b_face_id INTEGER,
+    run_id INTEGER NOT NULL REFERENCES worker_runs(id),
+    PRIMARY KEY (a_person, b_person), CHECK (a_person < b_person)
+);
+
+CREATE TABLE member_outliers (        -- outlier candidates: files in a person's folder that do not look like them
+    file_id INTEGER PRIMARY KEY,
+    person_id INTEGER NOT NULL,
+    own_score REAL,                   -- the best likeness to the person's cover faces (NULL without a face)
+    best_other_person INTEGER NULL, best_other_score REAL NULL,
+    reason TEXT NOT NULL CHECK (reason IN ('other_person','minority')),
+    run_id INTEGER NOT NULL REFERENCES worker_runs(id)
+);
+CREATE INDEX idx_outliers_person ON member_outliers(person_id);
+
+-- ===== frame grabs =====
+CREATE TABLE framegrab_matches (
+    id INTEGER PRIMARY KEY,
+    image_id INTEGER NOT NULL REFERENCES files(id),
+    video_id INTEGER NOT NULL REFERENCES files(id),
+    pts REAL, coarse_sim REAL, ncc REAL, inliers INTEGER, scale REAL,
+    not_grab INTEGER,                 -- the image is larger (probably not a frame grab)
+    frame_thumb TEXT,                 -- "thumbs/framegrab/<id>.jpg"
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','retreated','dismissed')),
+    decided_at TEXT NULL
+);
+CREATE INDEX idx_fgm_image  ON framegrab_matches(image_id);
+CREATE INDEX idx_fgm_video  ON framegrab_matches(video_id);
+CREATE INDEX idx_fgm_status ON framegrab_matches(status);
+
+CREATE TABLE framegrab_checked (      -- as in the old pmm
+    image_id INTEGER PRIMARY KEY REFERENCES files(id),
+    fp TEXT, checked_at TEXT, matched INTEGER
+);
+
+-- ===== the record =====
+CREATE TABLE move_log (
+    id          INTEGER PRIMARY KEY,
+    batch       INTEGER NOT NULL,          -- one operation (one button, one key): the unit of undo
+    seq         INTEGER NOT NULL,
+    action      TEXT NOT NULL CHECK (action IN (
+                    'move',        -- moved a file
+                    'retreat',     -- moved a file to the retreat folder (frame grabs, junk files)
+                    'move_dir',    -- moved a whole folder (a person to another category; content subfolders on merge)
+                    'rename_dir',  -- renamed a folder (a person's name changed)
+                    'mkdir',       -- made a folder
+                    'rmdir')),     -- removed an empty folder (RemoveDirectoryW: always fails if anything is inside)
+    file_id     INTEGER NULL,
+    src         TEXT NOT NULL,             -- absolute path
+    dst         TEXT NOT NULL,             -- absolute path (the real name after numbering; empty for rmdir)
+    state       TEXT NOT NULL CHECK (state IN ('planned','done','failed','undone','undo_failed')),
+    error       TEXT NULL,
+    reason      TEXT NOT NULL DEFAULT '',  -- 'sort','merge','split','category','rename','framegrab','cleanup','manual'
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX idx_move_log_batch ON move_log(batch, seq);
+CREATE INDEX idx_move_log_file  ON move_log(file_id);
+CREATE INDEX idx_move_log_src   ON move_log(src);
+CREATE INDEX idx_move_log_dst   ON move_log(dst);
+
+CREATE TABLE worker_runs (
+    id          INTEGER PRIMARY KEY,
+    command     TEXT NOT NULL,             -- 'scan','analyze','folder-stats','match-people','framegrab','migrate' ...
+    args_json   TEXT NOT NULL,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('running','done','failed','cancelled','aborted')),
+    data_version INTEGER NULL,             -- the meta.data_version the computation used (to tell stale results)
+    summary_json TEXT NULL
+);
+
+INSERT INTO meta (key, value) VALUES ('schema_version', '1'), ('data_version', '0');

@@ -37,16 +37,18 @@ def test_analysis_settings_default_to_config_defaults():
 
 
 def test_unknown_keys_are_ignored():
-    s = config.load({"roots": [{**ROOT, "retreat_base": "x"}], "people": {"knn_k": 5}, "data_dir": "D:\\x"})
+    s = config.load({"roots": [{**ROOT, "retreat_base": "x"}], "people": {"not_read": 5}, "data_dir": "D:\\x"})
     assert s.roots[0].name == "R"
 
 
 def test_faces_and_people_default_to_config_defaults():
     s = config.load({"roots": [ROOT]})
     assert s.faces == config.Faces(0.6, 48.0, 60.0, 0.0)
-    assert s.people == config.People(0.45, 0.3, 0.7, 3)
+    assert s.people == config.People(0.45, 0.3, 0.7, 3, 8, 50, 10, 0.50, 0.35)
     s = config.load({"roots": [ROOT], "people": {"cluster_majority": 1, "min_faced_files": 1}})
     assert (s.people.cluster_majority, s.people.min_faced_files) == (1.0, 1)
+    s = config.load({"roots": [ROOT], "people": {"knn_k": 5, "propose_threshold": 0.4, "review_threshold": 0.4}})
+    assert (s.people.knn_k, s.people.propose_threshold, s.people.review_threshold) == (5, 0.4, 0.4)
 
 
 def test_values_given_override_the_defaults():
@@ -96,6 +98,12 @@ def test_values_given_override_the_defaults():
         {"roots": [ROOT], "people": {"multi_share": float("nan")}},
         {"roots": [ROOT], "people": {"cluster_majority": True}},
         {"roots": [ROOT], "people": {"min_faced_files": 0}},
+        {"roots": [ROOT], "people": {"reps_per_person": 0}},
+        {"roots": [ROOT], "people": {"knn_k": 2.5}},
+        {"roots": [ROOT], "people": {"partners_per_person": 0}},
+        {"roots": [ROOT], "people": {"propose_threshold": 1.5}},
+        {"roots": [ROOT], "people": {"review_threshold": float("nan")}},
+        {"roots": [ROOT], "people": {"propose_threshold": 0.3, "review_threshold": 0.4}},
     ],
 )
 def test_wrong_settings_are_exit_code_4(raw):

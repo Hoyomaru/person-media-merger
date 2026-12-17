@@ -425,7 +425,7 @@ junk_names = ["Thumbs.db", "desktop.ini", ".DS_Store"]
 
 [analysis]   # 現行と同じキー（frame_interval_s, max_frames_per_video, video_fp_points, video_fp_chunk_bytes, io_threads, decode_workers, gpu_threads, use_fp16）と models_dir（空なら data_dir/models）
 [faces]      # min_det_score, min_face_px, max_abs_yaw, min_blur（現行 [people] の足切り）
-[people]     # cluster_sim, multi_share, cluster_majority, min_faced_files（現行 [folder] から）, reps_per_folder, knn_k, propose_threshold, review_threshold
+[people]     # cluster_sim, multi_share, cluster_majority, min_faced_files（現行 [folder] から）, reps_per_person, knn_k, partners_per_person, propose_threshold, review_threshold（M3 3.1）
 [lookup]     # high, mid, folder_share
 [framegrab]  # coarse_top_k, coarse_min_sim, fine_min_inliers, fine_min_ncc, not_grab_scale, gpu_search
 [scan]       # exclude_dirnames

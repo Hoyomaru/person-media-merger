@@ -61,12 +61,17 @@ class Faces:
 
 @dataclass(frozen=True)
 class People:
-    """How faces are grouped and what a folder's groups say about it ([people])."""
+    """How faces are grouped, what a folder's groups say about it, and how persons are compared ([people])."""
 
     cluster_sim: float
     multi_share: float
     cluster_majority: float
     min_faced_files: int
+    reps_per_person: int  # each person's representative faces (person_reps)
+    knn_k: int  # neighbours looked at for each representative face when gathering merge candidates
+    partners_per_person: int  # at most this many merge candidates per person
+    propose_threshold: float  # this alike or more: a merge candidate 「普通」
+    review_threshold: float  # this alike or more: 「要注意」; below, not shown
 
 
 @dataclass(frozen=True)
@@ -189,13 +194,29 @@ def load(raw: dict[str, Any]) -> Settings:
             max_abs_yaw=_number(raw, "faces", "max_abs_yaw", 0.0, None),
             min_blur=_number(raw, "faces", "min_blur", 0.0, None),
         ),
-        people=People(
-            cluster_sim=_number(raw, "people", "cluster_sim", -1.0, 1.0),
-            multi_share=_number(raw, "people", "multi_share", 0.0, 1.0),
-            cluster_majority=_number(raw, "people", "cluster_majority", 0.0, 1.0),
-            min_faced_files=_int_in(raw, "people", "min_faced_files", 1),
-        ),
+        people=_people(raw),
     )
+
+
+def _people(raw: dict[str, Any]) -> People:
+    people = People(
+        cluster_sim=_number(raw, "people", "cluster_sim", -1.0, 1.0),
+        multi_share=_number(raw, "people", "multi_share", 0.0, 1.0),
+        cluster_majority=_number(raw, "people", "cluster_majority", 0.0, 1.0),
+        min_faced_files=_int_in(raw, "people", "min_faced_files", 1),
+        reps_per_person=_int_in(raw, "people", "reps_per_person", 1),
+        knn_k=_int_in(raw, "people", "knn_k", 1),
+        partners_per_person=_int_in(raw, "people", "partners_per_person", 1),
+        propose_threshold=_number(raw, "people", "propose_threshold", -1.0, 1.0),
+        review_threshold=_number(raw, "people", "review_threshold", -1.0, 1.0),
+    )
+    # below review nothing is shown, between the two it is shown with care
+    if people.review_threshold > people.propose_threshold:
+        raise _bad(
+            "設定の people.review_threshold は propose_threshold 以下にしてください",
+            f"review_threshold {people.review_threshold} > propose_threshold {people.propose_threshold}",
+        )
+    return people
 
 
 def _number(raw: dict[str, Any], section: str, key: str, low: float, high: float | None) -> float:
