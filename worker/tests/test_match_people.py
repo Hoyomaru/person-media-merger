@@ -16,6 +16,7 @@ from pmm_worker.errors import Cancelled
 from pmm_worker.knn import cpu_top_k, top_k
 from pmm_worker.people.faces import FaceSet
 from pmm_worker.people.match import file_top_people
+from pmm_worker.people.pairs import pair_score
 
 PERSON_ROOT, PRE = "人物", "Pre"
 RNG = np.random.default_rng(11)
@@ -269,12 +270,12 @@ def test_cancel_writes_nothing(env):
     assert env.conn.execute("SELECT * FROM match_candidates ORDER BY file_id, rank").fetchall() == before
 
 
-def test_pairs_and_outliers_are_not_made_yet(env):
+def test_outliers_are_not_made_yet(env):
     build(env)
     report = env.run(what={"pre", "pairs", "outliers"})
     warns = env.out.items("warn")
-    assert len(warns) == 2 and "pairs" in warns[0]["message"] and "outliers" in warns[1]["message"]
-    assert report.summary()["pairs"] is None and report.summary()["pre"]["files"] == 10
+    assert len(warns) == 1 and "outliers" in warns[0]["message"]
+    assert report.summary()["outliers"] is None and report.summary()["pre"]["files"] == 10
     only = env.run(what={"pairs"})
     assert only.pre is None and only.reps is not None
     assert env.conn.execute("SELECT COUNT(*) FROM match_candidates").fetchone()[0] > 0  # left as they were
@@ -383,6 +384,95 @@ def test_person_reps_picks_from_the_largest_group():
     assert match_people.person_reps(faces, 0.5, 8) == [3, 2, 1]
     assert match_people.person_reps(faces, 0.5, 1) == [3]
     assert match_people.person_reps(faces.take([]), 0.5, 8) == []
+
+
+def build_pairs(env: Env, split: int = 2) -> dict[str, int]:
+    """One person's faces (S) split over `split` persons S1, S2, ...; T another person's."""
+    names = [f"S{i}" for i in range(1, split + 1)]
+    for name in names:
+        for i in range(3):
+            env.file(PERSON_ROOT, f"{name}\\s{i}.jpg", "S")
+    for i in range(3):
+        env.file(PERSON_ROOT, f"T\\t{i}.jpg", "T")
+    env.analyse()
+    env.role("", "category")
+    return {name: env.person(name, name) for name in [*names, "T"]}
+
+
+def pairs_of(env: Env) -> list[tuple[int, int]]:
+    return [tuple(r) for r in env.conn.execute("SELECT a_person, b_person FROM person_pairs ORDER BY a_person, b_person")]
+
+
+def different(env: Env, a: int, b: int) -> None:
+    env.conn.execute(
+        "INSERT INTO verdicts (kind, a_person, b_person, decided_at) VALUES ('different', ?, ?, 't')", (a, b)
+    )
+
+
+def test_one_person_split_in_two_is_a_merge_candidate(env):
+    ids = build_pairs(env)
+    s1, s2 = ids["S1"], ids["S2"]
+    report = env.run(what={"pairs"})
+    assert pairs_of(env) == [(min(s1, s2), max(s1, s2))]
+    score, n_matched, n_reps, a_face, b_face, run = env.conn.execute(
+        "SELECT score, n_matched, n_reps, a_face_id, b_face_id, run_id FROM person_pairs"
+    ).fetchone()
+    assert score > 0.6 and n_matched == n_reps == 3 and run == env.run_id
+    # the faces shown side by side: a's and b's
+    owner = {
+        face: rel.split("\\")[0]
+        for face, rel in env.conn.execute("SELECT fc.id, f.rel_path FROM faces fc JOIN files f ON f.id = fc.file_id")
+    }
+    assert (owner[a_face], owner[b_face]) == ("S1", "S2")
+    assert report.pairs == {"pairs": 1, "propose": 1}
+
+
+def test_different_people_and_merged_persons_are_not_candidates(env):
+    ids = build_pairs(env, split=3)
+    s1, s2, s3 = ids["S1"], ids["S2"], ids["S3"]
+    env.run(what={"pairs"})
+    assert pairs_of(env) == [(s1, s2), (s1, s3), (s2, s3)]
+    different(env, s1, s2)
+    env.run(what={"pairs"})
+    assert pairs_of(env) == [(s1, s3), (s2, s3)]
+    # merged: S3 into S2. S3 never comes, and S1-S3 "different" now stands for S1-S2
+    env.conn.execute("UPDATE verdicts SET a_person=?, b_person=? WHERE kind='different'", (s1, s3))
+    env.conn.execute("UPDATE persons SET merged_into=? WHERE id=?", (s2, s3))
+    env.run(what={"pairs"})
+    assert pairs_of(env) == []
+    # revoked: the pair comes back
+    env.conn.execute("UPDATE verdicts SET revoked_at='t'")
+    env.run(what={"pairs"})
+    assert pairs_of(env) == [(s1, s2)]
+
+
+def test_partners_per_person_and_rebuilt_whole(env):
+    build_pairs(env, split=4)
+    env.run(what={"pairs"})
+    assert len(pairs_of(env)) == 6
+    env.settings = replace(env.settings, people=replace(env.settings.people, partners_per_person=1))
+    env.run(what={"pairs"})
+    got = pairs_of(env)
+    persons = [p for pair in got for p in pair]
+    assert len(got) == 2 and len(set(persons)) == 4  # each person in one pair at most
+    # outliers or pre alone leave them as they are
+    env.run(what={"outliers", "pre"})
+    assert pairs_of(env) == got
+    # a review threshold above every score: none
+    env.settings = replace(env.settings, people=replace(env.settings.people, review_threshold=0.99, propose_threshold=0.99))
+    env.run(what={"pairs"})
+    assert pairs_of(env) == []
+
+
+def test_pair_score():
+    a = np.stack([unit((0, 1)), unit((1, 1))])
+    b = np.stack([unit((0, 1), (2, 0.1)), unit((3, 1)), unit((4, 1))])
+    score, n_matched, n_reps, matches = pair_score(a, b, 0.5)
+    best = float(a[0] @ b[0])
+    # m = 2: the two best of the "best match" similarities (a0-b0 seen from both sides)
+    assert abs(score - best) < 1e-6
+    assert n_reps == 2 and n_matched == 1  # a has fewer faces: each of a's with its best partner
+    assert matches[0][:2] == (0, 0)
 
 
 def test_nothing_to_compare(env):
