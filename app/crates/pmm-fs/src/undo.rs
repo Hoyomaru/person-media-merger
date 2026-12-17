@@ -17,7 +17,7 @@ use pmm_core::paths::path_key;
 use crate::plan::Step;
 use crate::run::failure;
 use crate::win::{MoveError, exists, io_message, move_no_replace};
-use crate::{Action, Failure, bump_data_version, log};
+use crate::{Action, Failure, bump_data_version, folder, log};
 
 /// Why an operation was not undone at all.
 #[derive(Debug)]
@@ -154,7 +154,7 @@ pub fn undo(
     }
     let mut report = UndoReport::default();
     for (id, _, step) in steps.iter().rev() {
-        let r = undo_step(step);
+        let r = undo_step(settings, step);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match &r {
             Ok(()) => {
@@ -175,7 +175,14 @@ pub fn undo(
     Ok(report)
 }
 
-fn undo_step(step: &Step) -> Result<(), String> {
+fn undo_step(settings: &Settings, step: &Step) -> Result<(), String> {
+    if step.action.is_dir_move() {
+        folder::check(settings, &step.dst, &step.src)?;
+        if folder::name_taken(&step.dst, &step.src)? {
+            return Err("元の場所に何かあります".to_owned());
+        }
+        return move_back(step);
+    }
     match step.action {
         // only an empty folder goes; one that is already gone is fine
         Action::Mkdir => match std::fs::remove_dir(&step.dst) {
@@ -199,13 +206,17 @@ fn undo_step(step: &Step) -> Result<(), String> {
         _ => match exists(&step.src) {
             Some(true) => Err("元の場所に何かあります".to_owned()),
             None => Err("ディスクが答えません".to_owned()),
-            Some(false) => move_no_replace(&step.dst, &step.src).map_err(|e| match e {
-                MoveError::NotFound if exists(&step.dst) == Some(false) => {
-                    "動かした先にありません".to_owned()
-                }
-                MoveError::NotFound => "元のフォルダがありません".to_owned(),
-                e => e.to_string(),
-            }),
+            Some(false) => move_back(step),
         },
     }
+}
+
+fn move_back(step: &Step) -> Result<(), String> {
+    move_no_replace(&step.dst, &step.src).map_err(|e| match e {
+        MoveError::NotFound if exists(&step.dst) == Some(false) => {
+            "動かした先にありません".to_owned()
+        }
+        MoveError::NotFound => "元のフォルダがありません".to_owned(),
+        e => e.to_string(),
+    })
 }

@@ -27,6 +27,7 @@ use pmm_core::config::Settings;
 use pmm_core::paths::join;
 
 mod cleanup;
+mod folder;
 mod log;
 mod plan;
 mod recover;
@@ -81,6 +82,11 @@ impl Action {
         })
     }
 
+    /// A step that moves a whole folder: the rows of everything in it follow.
+    pub fn is_dir_move(self) -> bool {
+        matches!(self, Action::MoveDir | Action::RenameDir)
+    }
+
     /// A step that moves a file (what the owner counts as "moved").
     pub fn is_file(self) -> bool {
         matches!(self, Action::Move | Action::Retreat)
@@ -109,7 +115,9 @@ pub struct Report {
     pub batch: Option<i64>,
     /// files moved (or retreated) as asked
     pub moved: usize,
-    /// files that could not be moved; the rest went on
+    /// whole folders moved or renamed as asked
+    pub moved_dirs: usize,
+    /// files and whole folders that could not be moved; the rest went on
     pub failed: Vec<Failure>,
     /// emptied folders removed afterwards
     pub removed_dirs: usize,

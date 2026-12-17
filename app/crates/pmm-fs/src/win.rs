@@ -103,6 +103,23 @@ pub fn exists(path: &str) -> Option<bool> {
     }
 }
 
+/// Whether something at `path` has its name spelled exactly so (case too): `None` when the disk does not answer.
+pub(crate) fn spelled(path: &str) -> Option<bool> {
+    let path = Path::new(path);
+    match std::fs::read_dir(path.parent()?) {
+        Ok(entries) => {
+            for e in entries {
+                if Some(e.ok()?.file_name().as_os_str()) == path.file_name() {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 /// The text recorded for an I/O error.
 pub(crate) fn io_message(e: &io::Error) -> String {
     match e.raw_os_error() {
