@@ -8,7 +8,7 @@ use pmm_core::config::Settings;
 
 use crate::plan::{Plan, Step};
 use crate::win::{MoveError, exists, io_message, move_no_replace};
-use crate::{Action, Failure, Report, bump_data_version, cleanup, log};
+use crate::{Action, Failure, Report, bump_data_version, cleanup, folder, log};
 
 /// Write `plan` to `move_log` as a new operation, every step `planned`, in one transaction. Returns the batch
 /// and the row ids (one per step), or `None` for an empty plan. [`run`] calls it first; anything written here
@@ -64,12 +64,16 @@ pub fn run(
     let results = execute(conn, settings, &ids, &plan.steps)?;
     let mut emptied = Vec::new();
     for (step, r) in plan.steps.iter().zip(&results) {
-        if !step.action.is_file() {
+        if !step.action.is_file() && !step.action.is_dir_move() {
             continue;
         }
         match r {
             Ok(()) => {
-                report.moved += 1;
+                if step.action.is_file() {
+                    report.moved += 1;
+                } else {
+                    report.moved_dirs += 1;
+                }
                 emptied.push(parent_dir(&step.src).to_owned());
             }
             Err(e) => report.failed.push(failure(step, e)),
@@ -112,7 +116,7 @@ pub(crate) fn execute(
             Some(p) if out[p].is_err() => {
                 Err("一緒に動かすファイルが動かせなかったので、動かしていません".to_owned())
             }
-            _ => do_step(step),
+            _ => do_step(settings, step),
         };
         finish(conn, settings, id, step, &r)?;
         out.push(r);
@@ -140,7 +144,13 @@ pub(crate) fn finish(
     tx.commit()
 }
 
-fn do_step(step: &Step) -> Result<(), String> {
+fn do_step(settings: &Settings, step: &Step) -> Result<(), String> {
+    if step.action.is_dir_move() {
+        folder::check(settings, &step.src, &step.dst)?;
+        if folder::name_taken(&step.src, &step.dst)? {
+            return Err(MoveError::Exists.to_string());
+        }
+    }
     match step.action {
         Action::Mkdir => std::fs::create_dir(&step.dst).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {

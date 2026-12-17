@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rusqlite::{Connection, params};
 
 use pmm_core::config::Settings;
-use pmm_fs::{Action, Item, Sidecar, UndoError, plan_moves};
+use pmm_fs::{Action, Item, Plan, Sidecar, Step, UndoError, plan_moves};
 
 const SCHEMA_SQL: &str = include_str!("../../../../schema/pmm.sql");
 
@@ -548,4 +548,317 @@ fn something_at_the_old_place_is_never_overwritten() {
     assert_eq!(env.place(id).1, r"Alice\x.jpg");
     let states: Vec<String> = env.log(batch).into_iter().map(|r| r.3).collect();
     assert_eq!(states, ["undo_failed", "undo_failed"]);
+}
+
+// ----- M3 3.5 whole folders -----
+
+impl Env {
+    fn folder(&self, id: i64, rel: &str, role: &str, person: Option<i64>, present: i64) {
+        self.conn
+            .execute(
+                "INSERT INTO folders (id, root, rel_dir, role, role_source, person_id, is_primary, present) \
+                 VALUES (?1, 'P', ?2, ?3, 'owner', ?4, ?4 IS NOT NULL, ?5)",
+                params![id, rel, role, person, present],
+            )
+            .unwrap();
+    }
+
+    /// Two categories, the person Alice with a subfolder in one of them, and Alice2, whose name starts the same.
+    fn people(&self) -> [i64; 3] {
+        self.conn
+            .execute_batch(
+                "INSERT INTO persons (id, name, created_at) VALUES (1, 'Alice', 't'), (2, 'Alice2', 't')",
+            )
+            .unwrap();
+        self.folder(1, "g1", "category", None, 1);
+        self.folder(2, "g2", "category", None, 1);
+        self.folder(3, r"g1\Alice", "person", Some(1), 1);
+        self.folder(4, r"g1\Alice\trip", "content", None, 1);
+        self.folder(5, r"g1\Alice2", "person", Some(2), 1);
+        std::fs::create_dir_all(self.p(r"person\g2")).unwrap();
+        [
+            self.file(r"person\g1\Alice\a.jpg", "a"),
+            self.file(r"person\g1\Alice\trip\b.jpg", "b"),
+            self.file(r"person\g1\Alice2\c.jpg", "c"),
+        ]
+    }
+
+    fn dir_plan(&self, action: Action, src: &str, dst: &str) -> Plan {
+        Plan {
+            steps: vec![Step {
+                action,
+                file_id: None,
+                src: self.p(src),
+                dst: self.p(dst),
+                parent: None,
+            }],
+            refused: Vec::new(),
+        }
+    }
+
+    fn run_dir(&mut self, action: Action, src: &str, dst: &str) -> pmm_fs::Report {
+        let plan = self.dir_plan(action, src, dst);
+        pmm_fs::run(&mut self.conn, &self.settings, &plan, "manual").unwrap()
+    }
+
+    /// Every `files`, `folders` and `persons` row, as text.
+    fn rows(&self) -> Vec<String> {
+        self.conn
+            .prepare(
+                "SELECT 'file ' || id || ' ' || root, rel_path, present FROM files \
+                 UNION ALL SELECT 'folder ' || id || ' ' || root || ' ' || role || ' ' || role_source || ' ' || \
+                     COALESCE(person_id, '-') || ' ' || is_primary, rel_dir, present FROM folders \
+                 UNION ALL SELECT 'person ' || id, name, 1 FROM persons ORDER BY 1",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok(format!(
+                    "{} {} {}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn folder_row(&self, id: i64) -> (String, i64) {
+        self.conn
+            .query_row(
+                "SELECT rel_dir, present FROM folders WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    fn person(&self, id: i64) -> String {
+        self.conn
+            .query_row("SELECT name FROM persons WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_moved_folder_takes_its_rows_along_and_back() {
+    let mut env = Env::new();
+    let [a, b, c] = env.people();
+    let before = env.rows();
+    let report = env.run_dir(Action::MoveDir, r"person\g1\Alice", r"person\g2\Alice");
+    assert_eq!((report.moved, report.moved_dirs), (0, 1));
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        env.read(r"person\g2\Alice\trip\b.jpg").as_deref(),
+        Some("b")
+    );
+    assert_eq!(env.place(a), ("P".into(), r"g2\Alice\a.jpg".into(), 1));
+    assert_eq!(env.place(b), ("P".into(), r"g2\Alice\trip\b.jpg".into(), 1));
+    assert_eq!(env.place(c).1, r"g1\Alice2\c.jpg", "not below Alice");
+    assert_eq!(env.folder_row(3), (r"g2\Alice".into(), 1));
+    assert_eq!(env.folder_row(4), (r"g2\Alice\trip".into(), 1));
+    assert_eq!(env.folder_row(5), (r"g1\Alice2".into(), 1));
+    assert_eq!(env.person(1), "Alice");
+    assert_eq!(env.data_version(), 1);
+
+    let undone = pmm_fs::undo(&mut env.conn, &env.settings, report.batch.unwrap()).unwrap();
+    assert!(undone.failed.is_empty(), "{:?}", undone.failed);
+    assert_eq!(
+        env.read(r"person\g1\Alice\trip\b.jpg").as_deref(),
+        Some("b")
+    );
+    assert_eq!(env.rows(), before);
+}
+
+#[test]
+fn a_renamed_person_folder_renames_the_person_and_back() {
+    let mut env = Env::new();
+    let [a, ..] = env.people();
+    let before = env.rows();
+    let batch = env
+        .run_dir(Action::RenameDir, r"person\g1\Alice", r"person\g1\Bob")
+        .batch
+        .unwrap();
+    assert_eq!(env.place(a).1, r"g1\Bob\a.jpg");
+    assert_eq!(
+        (env.person(1), env.person(2)),
+        ("Bob".into(), "Alice2".into())
+    );
+    pmm_fs::undo(&mut env.conn, &env.settings, batch).unwrap();
+    assert_eq!(env.rows(), before);
+
+    // only the case: the folder itself is not "already there", neither going nor coming back
+    let r = env.run_dir(Action::RenameDir, r"person\g1\Alice", r"person\g1\ALICE");
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    assert_eq!(env.folder_row(4).0, r"g1\ALICE\trip");
+    let undone = pmm_fs::undo(&mut env.conn, &env.settings, r.batch.unwrap()).unwrap();
+    assert!(undone.failed.is_empty(), "{:?}", undone.failed);
+    assert_eq!(env.rows(), before);
+}
+
+#[test]
+fn a_renamed_content_folder_leaves_the_persons_name() {
+    let mut env = Env::new();
+    env.people();
+    env.run_dir(
+        Action::RenameDir,
+        r"person\g1\Alice\trip",
+        r"person\g1\Alice\trip 2",
+    );
+    assert_eq!(env.folder_row(4).0, r"g1\Alice\trip 2");
+    assert_eq!(env.person(1), "Alice");
+}
+
+#[test]
+fn a_folder_never_goes_where_it_may_not() {
+    let mut env = Env::new();
+    env.people();
+    // the same name, composed in another way: Windows would take it, name_key does not
+    std::fs::create_dir_all(env.p("person\\g2\\Ali\u{e9}")).unwrap();
+    let before = env.rows();
+    let taken = "行き先に同じ名前があります";
+    let outside = "人物のルートの中のフォルダどうしでしか動かせません";
+    for (dst, why) in [
+        (r"person\g1\alice2", taken),
+        ("person\\g2\\Alie\u{301}", taken),
+        (r"pre\Alice", outside),
+        (r"retreat\Alice", outside),
+        ("person", outside),
+        (
+            r"person\g1\Alice\trip\Alice",
+            "フォルダを自分の中へは動かせません",
+        ),
+        (r"person\none\Alice", "行き先のフォルダがありません"),
+    ] {
+        let r = env.run_dir(Action::MoveDir, r"person\g1\Alice", dst);
+        assert_eq!(r.moved_dirs, 0, "{dst}");
+        assert_eq!(r.failed[0].error, why, "{dst}");
+        assert_eq!(env.log(r.batch.unwrap())[0].3, "failed");
+    }
+    assert_eq!(env.rows(), before);
+    assert_eq!(env.read(r"person\g1\Alice\a.jpg").as_deref(), Some("a"));
+    assert_eq!(env.read(r"person\g1\Alice2\c.jpg").as_deref(), Some("c"));
+    assert_eq!(env.data_version(), 0);
+}
+
+#[test]
+fn a_folder_does_not_go_back_onto_another() {
+    let mut env = Env::new();
+    let [a, ..] = env.people();
+    let batch = env
+        .run_dir(Action::MoveDir, r"person\g1\Alice", r"person\g2\Alice")
+        .batch
+        .unwrap();
+    std::fs::create_dir_all(env.p(r"person\g1\Alice")).unwrap();
+    let undone = pmm_fs::undo(&mut env.conn, &env.settings, batch).unwrap();
+    assert_eq!(undone.failed[0].error, "元の場所に何かあります");
+    assert_eq!(env.place(a).1, r"g2\Alice\a.jpg");
+    assert_eq!(env.folder_row(3).0, r"g2\Alice");
+}
+
+#[test]
+fn stale_rows_where_a_folder_goes_are_marked_gone() {
+    let mut env = Env::new();
+    let [a, b, _] = env.people();
+    env.folder(8, r"g2\Alice", "person", None, 0);
+    env.folder(9, r"g2\Alice\trip", "content", None, 0);
+    env.conn
+        .execute(
+            "INSERT INTO files (id, root, rel_path, kind, present) VALUES (90, 'P', 'g2\\Alice\\a.jpg', 'image', 0)",
+            [],
+        )
+        .unwrap();
+    // a row marked gone earlier, inside the folder that moves, keeps its mark
+    env.conn
+        .execute(
+            "INSERT INTO files (id, root, rel_path, kind, present) VALUES (91, 'P', ?1, 'image', 0)",
+            ["g1\\Alice\\a.jpg\0gone:91"],
+        )
+        .unwrap();
+    let r = env.run_dir(Action::MoveDir, r"person\g1\Alice", r"person\g2\Alice");
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    assert_eq!(env.place(a).1, r"g2\Alice\a.jpg");
+    assert_eq!(env.place(b).1, r"g2\Alice\trip\b.jpg");
+    assert_eq!(env.place(90).1, "g2\\Alice\\a.jpg\0gone:90");
+    assert_eq!(env.place(91).1, "g2\\Alice\\a.jpg\0gone:91");
+    assert_eq!(env.folder_row(3), (r"g2\Alice".into(), 1));
+    assert_eq!(env.folder_row(8), ("g2\\Alice\0gone:8".into(), 0));
+    assert_eq!(env.folder_row(9), ("g2\\Alice\\trip\0gone:9".into(), 0));
+}
+
+#[test]
+fn a_folder_emptied_by_a_folder_move_is_cleaned_up() {
+    let mut env = Env::new();
+    env.people();
+    let trip = env.file(r"person\g2\Bob\trip2\d.jpg", "d");
+    env.folder(6, r"g2\Bob", "person", None, 1);
+    env.folder(7, r"g2\Bob\trip2", "content", None, 1);
+    std::fs::write(env.p(r"person\g2\keep.txt"), "keep").unwrap();
+    let before = env.rows();
+    let r = env.run_dir(
+        Action::MoveDir,
+        r"person\g2\Bob\trip2",
+        r"person\g1\Alice\trip2",
+    );
+    assert_eq!((r.moved_dirs, r.removed_dirs), (1, 1));
+    assert_eq!(env.folder_row(6), (r"g2\Bob".into(), 0));
+    assert_eq!(env.place(trip).1, r"g1\Alice\trip2\d.jpg");
+    pmm_fs::undo(&mut env.conn, &env.settings, r.batch.unwrap()).unwrap();
+    assert_eq!(env.rows(), before);
+    assert_eq!(env.read(r"person\g2\Bob\trip2\d.jpg").as_deref(), Some("d"));
+}
+
+#[test]
+fn operations_inside_a_moved_folder_are_undone_in_order() {
+    let mut env = Env::new();
+    let x = env.file(r"pre\a\x.jpg", "x");
+    env.file(r"pre\a\keep.jpg", "keep");
+    env.people();
+    let into = env
+        .move_items(&[env.item(Some(x), r"pre\a\x.jpg", r"person\g1\Alice")])
+        .batch
+        .unwrap();
+    let rename = env
+        .run_dir(Action::RenameDir, r"person\g1\Alice", r"person\g1\Bob")
+        .batch
+        .unwrap();
+    assert_eq!(env.place(x).1, r"g1\Bob\x.jpg");
+    assert_eq!(pmm_fs::blockers(&env.conn, into).unwrap(), [rename]);
+    pmm_fs::undo(&mut env.conn, &env.settings, rename).unwrap();
+    pmm_fs::undo(&mut env.conn, &env.settings, into).unwrap();
+    assert_eq!(env.place(x), ("Pre".into(), r"a\x.jpg".into(), 1));
+}
+
+#[test]
+fn a_folder_step_left_planned_is_settled_with_its_rows() {
+    let mut env = Env::new();
+    let [a, ..] = env.people();
+    for (dst, happened) in [("ALICE", false), ("ALICE", true), ("Bob", true)] {
+        let src = env.folder_row(3).0;
+        let (src, dst) = (format!(r"person\{src}"), format!(r"person\g1\{dst}"));
+        let plan = env.dir_plan(Action::RenameDir, &src, &dst);
+        let (batch, _) = pmm_fs::begin(&mut env.conn, &plan, "rename")
+            .unwrap()
+            .unwrap();
+        if happened {
+            std::fs::rename(env.p(&src), env.p(&dst)).unwrap();
+        }
+        assert!(
+            pmm_fs::recover_planned(&mut env.conn, &env.settings)
+                .unwrap()
+                .is_empty()
+        );
+        let (state, at) = if happened {
+            ("done", &dst)
+        } else {
+            ("failed", &src)
+        };
+        assert_eq!(env.log(batch)[0].3, state);
+        assert_eq!(
+            format!(r"person\{}", env.place(a).1),
+            format!(r"{at}\a.jpg")
+        );
+    }
+    assert_eq!(env.person(1), "Bob");
 }

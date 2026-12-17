@@ -702,7 +702,7 @@ golden は `scripts/export_golden.py` が旧 pmm のコードで作る（旧 pmm
 
 1. 動かす前に計画を作る: 行き先のフォルダの今の名前一覧を読み、`name_key` で比べ、ぶつかれば連番。サイドカーは親と一緒に、親と同じ名前の付け方で
 2. 計画を `move_log` に `state='planned'` で 1 トランザクションで書く
-3. 1 件ずつ `MoveFileExW(src, dst, 0)`（上書きしない・コピーに逃げない）。成功したら同じトランザクションで `move_log.state='done'` と `files.root/rel_path` の付け替え（現行 `relocate.set_place` と同じ: そこに古い行があれば `\x00gone:<id>` を付けて `present=0`）。フォルダの操作では `folders` の行の付け替えも行う
+3. 1 件ずつ `MoveFileExW(src, dst, 0)`（上書きしない・コピーに逃げない）。成功したら同じトランザクションで `move_log.state='done'` と `files.root/rel_path` の付け替え（現行 `relocate.set_place` と同じ: そこに古い行があれば `\x00gone:<id>` を付けて `present=0`）。フォルダの操作（`move_dir`・`rename_dir`）では、その下のすべての `files` と `folders` の行を付け替え、人物の主フォルダの名前が変われば `persons.name` も変える（取り消しでも同じ）。フォルダの操作は人物のルートの中どうしだけで、行き先に `name_key` で同じ名前があれば動かさない
 4. 失敗（行き先がある・元が無い・別のデータセット）は `failed` と理由を書き、残りは続ける。最後に「N 件動かした / M 件動かせなかった（理由ごと）」
 5. 移動で空になったフォルダは 2.5 節の決まりで片付ける（同じ操作の一部として記録）
 6. 起動時に `planned` のまま残った行があれば（途中で落ちた）、元と先のどちらにあるかを見て `done` / `failed` に直す。両方にある・どちらにも無いときは直さずに画面で知らせる

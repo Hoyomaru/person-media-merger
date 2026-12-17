@@ -7,8 +7,8 @@ use pmm_core::config::Settings;
 use pmm_core::naming::name_key;
 use pmm_core::paths;
 
-use crate::Action;
 use crate::plan::Step;
+use crate::{Action, folder};
 
 /// Added to the path of a stale `files` row that stood where a moved file now is (the old pmm's
 /// `relocate.GONE`): the row is kept, with `present=0`, never deleted.
@@ -165,7 +165,10 @@ pub(crate) fn after_done(
     step: &Step,
 ) -> rusqlite::Result<()> {
     match step.action {
-        Action::Move | Action::MoveDir | Action::RenameDir => {
+        Action::MoveDir | Action::RenameDir => {
+            folder::now_at(conn, settings, &step.src, &step.dst)?;
+        }
+        Action::Move => {
             if let Some(id) = step.file_id {
                 file_now_at(conn, settings, id, &step.dst)?;
             }
@@ -188,7 +191,10 @@ pub(crate) fn after_undone(
     step: &Step,
 ) -> rusqlite::Result<()> {
     match step.action {
-        Action::Move | Action::Retreat | Action::MoveDir | Action::RenameDir => {
+        Action::MoveDir | Action::RenameDir => {
+            folder::now_at(conn, settings, &step.dst, &step.src)?;
+        }
+        Action::Move | Action::Retreat => {
             if let Some(id) = step.file_id {
                 file_now_at(conn, settings, id, &step.src)?;
             }

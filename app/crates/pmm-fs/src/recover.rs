@@ -5,9 +5,10 @@
 use rusqlite::Connection;
 
 use pmm_core::config::Settings;
+use pmm_core::paths::path_key;
 
 use crate::run::finish;
-use crate::win::exists;
+use crate::win::{exists, spelled};
 use crate::{Action, bump_data_version, log};
 
 /// A `planned` row the disk could not settle.
@@ -43,6 +44,15 @@ pub fn recover_planned(
                 Some(true) => Ok(Err(format!("{STOPPED}（フォルダは残っています）"))),
                 None => Err("ディスクが答えません"),
             },
+            // only the case of the name changes: both paths name the one folder, its spelling tells
+            a if a.is_dir_move() && path_key(&step.src) == path_key(&step.dst) => {
+                match (spelled(&step.src), spelled(&step.dst)) {
+                    (_, Some(true)) => Ok(Ok(())),
+                    (Some(true), Some(false)) => Ok(Err(format!("{STOPPED}（動いていません）"))),
+                    (Some(false), Some(false)) => Err("元にも行き先にもありません"),
+                    _ => Err("ディスクが答えません"),
+                }
+            }
             _ => match (exists(&step.src), exists(&step.dst)) {
                 (Some(false), Some(true)) => Ok(Ok(())),
                 (Some(true), Some(false)) => Ok(Err(format!("{STOPPED}（動いていません）"))),
