@@ -263,7 +263,7 @@ def _parser() -> argparse.ArgumentParser:
     mp = sub.add_parser(
         "match-people",
         parents=[common],
-        help="振り分ける側のファイルの候補を作り直す（pairs・outliers はまだ無い）",
+        help="振り分け・統合・混入の候補を作り直す",
     )
     mp.add_argument("--what", default="pre,pairs,outliers", help="作るもの（pre,pairs,outliers。既定はすべて）")
     mp.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")

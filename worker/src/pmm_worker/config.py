@@ -75,6 +75,13 @@ class People:
 
 
 @dataclass(frozen=True)
+class Lookup:
+    """How alike a file has to be to a person to be taken for that person's ([lookup])."""
+
+    mid: float
+
+
+@dataclass(frozen=True)
 class Settings:
     roots: tuple[Root, ...]
     image_exts: frozenset[str]
@@ -87,6 +94,7 @@ class Settings:
     analysis: Analysis
     faces: Faces
     people: People
+    lookup: Lookup
 
 
 def _bad(message: str, detail: str) -> WorkerError:
@@ -195,6 +203,7 @@ def load(raw: dict[str, Any]) -> Settings:
             min_blur=_number(raw, "faces", "min_blur", 0.0, None),
         ),
         people=_people(raw),
+        lookup=Lookup(mid=_number(raw, "lookup", "mid", 0.0, 1.0)),
     )
 
 

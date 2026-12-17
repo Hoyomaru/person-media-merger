@@ -1,6 +1,6 @@
 """`match-people` (design doc 4.3): the candidates of the files to sort (`--what pre`), each person's
 representative faces (`person_reps`, made whenever `pairs` or `outliers` is asked for: they are compared by them),
-and the merge candidates (`--what pairs`). The outlier candidates (`outliers`) come later in M3.
+the merge candidates (`--what pairs`) and the outlier candidates (`--what outliers`).
 
 The reference, read once for both: every face (past the floor) of the files under each person's folders. A file
 belongs to the folder row nearest above it that is not a content folder; a `person` folder with a person gives the
@@ -28,6 +28,12 @@ revoked; merged persons count as the one they were merged into) never comes. Mer
 representatives, so never come either. Whether a pair is a "normal" or an "attention" one (`propose_threshold`) is
 left to the screens.
 
+`member_outliers`, rebuilt whole each run that makes them: the files under a person's folders that do not look like
+the person (`find_outliers`): `other_person` when another person is at least `[lookup] mid` alike and more than
+their own, `minority` when outside the largest group and less than `review_threshold` alike to every representative.
+A file the owner said is the person (`member`) or is not (`not_member`) never comes, nor is a person named that the
+file was said not to be; both while not revoked and the file's content is as when decided.
+
 Everything is written in one transaction at the end (a cancelled run writes nothing), and a run that makes `pre`
 records the `meta.data_version` read when it started, so the screens can tell how far the candidates are behind.
 """
@@ -44,6 +50,7 @@ from pmm_worker.config import Settings
 from pmm_worker.people.cluster import condense_videos, group_faces, pick_reps
 from pmm_worker.people.faces import FaceSet, load_faces, open_store
 from pmm_worker.people.match import file_top_people
+from pmm_worker.people.outliers import Limits, find_outliers
 from pmm_worker.people.pairs import Unit, person_pairs
 from pmm_worker.protocol import Emitter
 
@@ -54,19 +61,17 @@ NEIGHBOURS = 64  # reference faces looked at per query face
 MAX_FACES_PER_PERSON = 3000
 # in each video, at most this many faces of each person seen in it (as folder-stats)
 VIDEO_FACES_PER_PERSON = 5
-_NOT_YET = {"outliers": "混入候補（outliers）"}
 
 
 @dataclass
 class MatchReport:
     pre: dict[str, int] | None = None
     reps: dict[str, int] | None = None
-    pairs: Any = None
-    outliers: Any = None
+    pairs: dict[str, int] | None = None
+    outliers: dict[str, int] | None = None
     persons: int = 0
     ref_faces: int = 0
     query_faces: int = 0
-    skipped: list[str] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -130,12 +135,14 @@ def _final_persons(conn: sqlite3.Connection) -> dict[int, int]:
     return out
 
 
-def _not_members(conn: sqlite3.Connection, final: dict[int, int]) -> set[tuple[int, int]]:
-    """(file id, person) pairs the owner said are not the person, while the file is as it was when decided."""
+def _file_verdicts(conn: sqlite3.Connection, final: dict[int, int], kind: str) -> set[tuple[int, int]]:
+    """(file id, person) pairs the owner said are the person (`member`) or not (`not_member`), while the file is as
+    it was when decided."""
     out: set[tuple[int, int]] = set()
     for file_id, person, file_fp, fp in conn.execute(
         "SELECT v.file_id, v.a_person, v.file_fp, f.fp FROM verdicts v JOIN files f ON f.id = v.file_id"
-        " WHERE v.kind = 'not_member' AND v.revoked_at IS NULL AND v.a_person IS NOT NULL"
+        " WHERE v.kind = ? AND v.revoked_at IS NULL AND v.a_person IS NOT NULL",
+        (kind,),
     ):
         if file_fp is None or file_fp == fp:
             out.add((file_id, final.get(person, person)))
@@ -201,10 +208,6 @@ def match_people(
     use_gpu: bool = True,
 ) -> MatchReport:
     report = MatchReport()
-    for name in _NOT_YET:
-        if name in what:
-            emit.item("warn", f"{_NOT_YET[name]}はまだ作れないので飛ばしました（M3 で足します）")
-            report.skipped.append(name)
     make_pre = "pre" in what
     make_reps = bool(what & {"pairs", "outliers"})
     if not (make_pre or make_reps):
@@ -228,11 +231,14 @@ def match_people(
     report.query_faces = 0 if qry is None else len(qry)
 
     pre_rows = _pre(conn, files, ref, qry, emit, cancel, run_id, use_gpu, report) if qry is not None else None
-    reps_rows = pair_rows = None
+    reps_rows = pair_rows = outlier_rows = None
     if make_reps:
-        reps_rows, units = _reps(files, ref, settings, emit, cancel, run_id, report)
+        reps = _reps(files, ref, settings, emit, cancel, run_id, report)
+        reps_rows = reps.rows
         if "pairs" in what:
-            pair_rows = _pairs(conn, files, units, settings, emit, cancel, run_id, use_gpu, report)
+            pair_rows = _pairs(conn, files, reps.units, settings, emit, cancel, run_id, use_gpu, report)
+        if "outliers" in what:
+            outlier_rows = _outliers(conn, files, reps, settings, emit, cancel, run_id, use_gpu, report)
 
     emit.phase("write", "候補を書く", None)
     cancel.check()
@@ -258,6 +264,13 @@ def match_people(
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 pair_rows,
             )
+        if outlier_rows is not None:
+            conn.execute("DELETE FROM member_outliers")
+            conn.executemany(
+                "INSERT INTO member_outliers (file_id, person_id, own_score, best_other_person, best_other_score,"
+                " reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                outlier_rows,
+            )
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -281,7 +294,7 @@ def _pre(
     for fid, person in files.ref_person.items():
         for key in _content_keys(*files.content[fid]):
             same_of.setdefault(key, set()).add(person)
-    not_member = _not_members(conn, files.final)
+    not_member = _file_verdicts(conn, files.final, "not_member")
     same: dict[int, list[int]] = {}
     for fid in files.queries:
         holders = {p for key in _content_keys(*files.content[fid]) for p in same_of.get(key, ())}
@@ -320,11 +333,10 @@ def _pre(
     return rows
 
 
-def person_reps(faces: FaceSet, sim: float, n: int) -> list[int]:
-    """The rows of one person's representative faces, rank order: picked from the largest group of the faces (by
-    the files in it; the lower label on a tie), at most one per file."""
+def largest_group(faces: FaceSet, sim: float) -> np.ndarray:
+    """The rows of one person's largest group of faces (by the files in it; the lower label on a tie)."""
     if len(faces) == 0:
-        return []
+        return np.zeros(0, np.int64)
     rows = np.arange(len(faces))
     if len(rows) > MAX_FACES_PER_PERSON:
         rows = rows[np.argsort(-faces.quality, kind="stable")[:MAX_FACES_PER_PERSON]]
@@ -333,8 +345,22 @@ def person_reps(faces: FaceSet, sim: float, n: int) -> list[int]:
     for r, lab in zip(rows.tolist(), labels.tolist(), strict=True):
         files_of.setdefault(lab, set()).add(int(faces.file_ids[r]))
     largest = min(files_of, key=lambda lab: (-len(files_of[lab]), lab))
-    sel = rows[labels == largest]
+    return rows[labels == largest]
+
+
+def person_reps(faces: FaceSet, group: np.ndarray, n: int) -> list[int]:
+    """The rows of one person's representative faces, rank order: picked from `group` (rows), at most one per
+    file."""
+    sel = group
     return [int(sel[i]) for i in pick_reps(faces.vecs[sel], faces.quality[sel], faces.file_ids[sel], n)]
+
+
+@dataclass
+class _Reps:
+    faces: FaceSet  # the reference, videos condensed
+    rows: list[tuple[int, int, int, int]] = field(default_factory=list)  # of person_reps
+    units: list[Unit] = field(default_factory=list)
+    main_files: set[int] = field(default_factory=set)  # the files in their person's largest group
 
 
 def _reps(
@@ -345,25 +371,26 @@ def _reps(
     cancel: CancelWatch,
     run_id: int,
     report: MatchReport,
-) -> tuple[list[tuple[int, int, int, int]], list[Unit]]:
+) -> _Reps:
     people = settings.people
     faces = condense_videos(ref, files.videos, VIDEO_FACES_PER_PERSON, people.cluster_sim)
     rows_of: dict[int, list[int]] = {}
     for row, fid in enumerate(faces.file_ids.tolist()):
         rows_of.setdefault(files.ref_person[fid], []).append(row)
     emit.phase("reps", "人物ごとの代表の顔", len(rows_of))
-    out: list[tuple[int, int, int, int]] = []
-    units: list[Unit] = []
+    out = _Reps(faces)
     for i, person in enumerate(sorted(rows_of), start=1):
         cancel.check()
         own = faces.take(rows_of[person])
-        picked = person_reps(own, people.cluster_sim, people.reps_per_person)
+        group = largest_group(own, people.cluster_sim)
+        out.main_files.update(own.file_ids[group].tolist())
+        picked = person_reps(own, group, people.reps_per_person)
         for rank, r in enumerate(picked, start=1):
-            out.append((person, rank, int(own.face_ids[r]), run_id))
-        units.append(Unit(person, own.vecs[picked], [int(own.face_ids[r]) for r in picked]))
+            out.rows.append((person, rank, int(own.face_ids[r]), run_id))
+        out.units.append(Unit(person, own.vecs[picked], [int(own.face_ids[r]) for r in picked]))
         emit.progress("reps", i, len(rows_of), force=i == len(rows_of))
-    report.reps = {"persons": len(rows_of), "faces": len(out)}
-    return out, units
+    report.reps = {"persons": len(rows_of), "faces": len(out.rows)}
+    return out
 
 
 def _different(conn: sqlite3.Connection, final: dict[int, int]) -> set[tuple[int, int]]:
@@ -406,3 +433,38 @@ def _pairs(
         "propose": sum(1 for p in found if p.score >= people.propose_threshold),
     }
     return [(p.a, p.b, p.score, p.n_matched, p.n_reps, p.a_face, p.b_face, run_id) for p in found]
+
+
+def _outliers(
+    conn: sqlite3.Connection,
+    files: _Files,
+    reps: _Reps,
+    settings: Settings,
+    emit: Emitter,
+    cancel: CancelWatch,
+    run_id: int,
+    use_gpu: bool,
+    report: MatchReport,
+) -> list[tuple[Any, ...]]:
+    people = settings.people
+    emit.phase("outliers", "混入候補を探す", None)
+    not_member = _file_verdicts(conn, files.final, "not_member")
+    decided = _file_verdicts(conn, files.final, "member") | not_member
+    found = find_outliers(
+        reps.faces,
+        files.ref_person,
+        reps.main_files,
+        reps.units,
+        {f for f, p in decided if files.ref_person.get(f) == p},
+        not_member,
+        _different(conn, files.final),
+        Limits(settings.lookup.mid, people.review_threshold, people.propose_threshold, people.min_faced_files),
+        use_gpu,
+    )
+    cancel.check()
+    report.outliers = {
+        "files": len(found),
+        "other_person": sum(1 for o in found if o.reason == "other_person"),
+        "minority": sum(1 for o in found if o.reason == "minority"),
+    }
+    return [(o.file_id, o.person, o.own_score, o.other, o.other_score, o.reason, run_id) for o in found]
