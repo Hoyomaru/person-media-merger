@@ -111,8 +111,8 @@ def test_the_database_holds_together(made):
         assert {r for r, v in roles.items() if v[0] == "category"} == set(demo.CATEGORIES)
         assert {r for r, v in roles.items() if v[0] == "content"} == set(demo.CONTENT)
         assert {r for r, v in roles.items() if v[1] == "owner"} == {r for r, _ in demo.OWNER_ROLES}
-        # the group and the scattered folder are the owner's to check (#26); nothing else is
-        assert {r for r, v in roles.items() if v[2]} == {demo.GROUP, demo.MIXED}
+        # the folder of a few people is the owner's to check (#26); nothing else is
+        assert {r for r, v in roles.items() if v[2]} == {demo.GROUP}
         assert roles[demo.GROUP][0] == roles[demo.MIXED][0] == roles[demo.SORT][0] == "sort"
         # every face has its feature vector
         assert conn.execute("SELECT COUNT(*) FROM faces WHERE emb_shard IS NULL").fetchone() == (0,)
@@ -147,8 +147,8 @@ def test_candidates_are_for_files_to_sort_only(made):
         assert len(rows) == lines[-2]["candidates"]
         by_file: dict[str, list[int]] = {}
         for root, rel, rank, _person, score, _via, run_id, _h in rows:
-            # the folders to check (the group and the scattered one) have none until the owner decides
-            assert root == demo.PRE_ROOT or rel.startswith(demo.SORT + "\\")
+            # the folder to check (the group) has none until the owner decides
+            assert root == demo.PRE_ROOT or rel.startswith((demo.SORT + "\\", demo.MIXED + "\\"))
             assert run_id == lines[-2]["run_id"] + 1  # the match-people run
             by_file.setdefault(rel, []).append(rank)
             if rank == 1:

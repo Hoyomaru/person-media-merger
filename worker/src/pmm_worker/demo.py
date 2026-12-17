@@ -56,10 +56,12 @@ CONTENT = ("アイドル\\グループA\\山田花子\\2023",)
 # the owner's rows: ソロ holds one person only (an estimate would take it for that person's folder), and the sort
 # folder is one the owner has checked, so its files get candidates
 SOLO = "アイドル\\ソロ"
-GROUP = "集合写真"  # faces of several people: estimated a sort folder to check (group or sort, #26)
-MIXED = "撮影会 2024"  # scattered faces: estimated a sort folder to check as well
+GROUP = "集合写真"  # faces of a few people: estimated a sort folder to check (group or sort, #26)
+# scattered faces: the estimate would take it for a person named by the folder (as the old pmm did), so the owner has
+# said it is to be sorted
+MIXED = "撮影会 2024"
 SORT = "振り分け待ち"
-OWNER_ROLES = ((SOLO, "category"), (SORT, "sort"))
+OWNER_ROLES = ((SOLO, "category"), (SORT, "sort"), (MIXED, "sort"))
 # the Pre folder whose files have three persons as candidates (M1 plan 5, step 3)
 PRE_THREE = "2024-05 撮影"
 
@@ -120,12 +122,11 @@ def _items() -> list[Item]:
         Item(p, f"{yamada}\\2023\\IMG_1102.jpg", (0,), portrait=True),
         Item(p, f"{yamada}\\2023\\clip_0412.mp4", (0,)),
         Item(p, f"{PERSONS[3][1]}\\風景_0001.jpg"),  # a photo without a face
-        # two of three people in each photo, and a fourth photo of two others: no one holds most of it
-        Item(p, f"{GROUP}\\集合_0001.jpg", (0, 1)),
-        Item(p, f"{GROUP}\\集合_0002.jpg", (1, 2)),
-        Item(p, f"{GROUP}\\集合_0003.jpg", (2, 0)),
-        Item(p, f"{GROUP}\\集合_0004.jpg", (3, 4)),
     ]
+    # two of three people in each photo, and a tenth photo of two others: three people of 6 in 10 photos each, enough
+    # photos to tell it is a few people's (folder_stats.PAIR_MIN_FACED)
+    trio = ((0, 1), (1, 2), (2, 0)) * 3 + ((3, 4),)
+    items += [Item(p, f"{GROUP}\\集合_{k + 1:04d}.jpg", faces) for k, faces in enumerate(trio)]
     items += [Item(p, f"{MIXED}\\DSC_{k + 1:04d}.jpg", (k,)) for k in range(len(PERSONS))]
     items += [
         Item(p, f"{SORT}\\IMG_9001.jpg", (3,), looks=((3, 0.8), (4, 0.66))),
