@@ -1,4 +1,4 @@
-"""match-people (design doc 4.3), the candidates of the files to sort and the persons' representative faces: made-up files under tmp_path, with made-up face vectors written straight
+"""match-people (design doc 4.3), all it makes: made-up files under tmp_path, with made-up face vectors written straight
 into the DB and the face feature store (no pictures, no models), and the folder roles set by hand."""
 
 import sqlite3
@@ -16,7 +16,8 @@ from pmm_worker.errors import Cancelled
 from pmm_worker.knn import cpu_top_k, top_k
 from pmm_worker.people.faces import FaceSet
 from pmm_worker.people.match import file_top_people
-from pmm_worker.people.pairs import pair_score
+from pmm_worker.people.outliers import Limits, find_outliers
+from pmm_worker.people.pairs import Unit, pair_score
 
 PERSON_ROOT, PRE = "人物", "Pre"
 RNG = np.random.default_rng(11)
@@ -270,14 +271,13 @@ def test_cancel_writes_nothing(env):
     assert env.conn.execute("SELECT * FROM match_candidates ORDER BY file_id, rank").fetchall() == before
 
 
-def test_outliers_are_not_made_yet(env):
+def test_what_is_asked_for_is_made_and_the_rest_left(env):
     build(env)
     report = env.run(what={"pre", "pairs", "outliers"})
-    warns = env.out.items("warn")
-    assert len(warns) == 1 and "outliers" in warns[0]["message"]
-    assert report.summary()["outliers"] is None and report.summary()["pre"]["files"] == 10
+    assert env.out.items("warn") == []
+    assert report.pre["files"] == 10 and None not in (report.reps, report.pairs, report.outliers)
     only = env.run(what={"pairs"})
-    assert only.pre is None and only.reps is not None
+    assert only.pre is None and only.outliers is None and only.reps is not None
     assert env.conn.execute("SELECT COUNT(*) FROM match_candidates").fetchone()[0] > 0  # left as they were
 
 
@@ -381,9 +381,12 @@ def test_person_reps_picks_from_the_largest_group():
     )
     # the a-like rows (1, 2, 3) outnumber the b-like ones (0, 4) though row 0 is the best face of all; within them the
     # best first (3), then the one least like it (2)
-    assert match_people.person_reps(faces, 0.5, 8) == [3, 2, 1]
-    assert match_people.person_reps(faces, 0.5, 1) == [3]
-    assert match_people.person_reps(faces.take([]), 0.5, 8) == []
+    group = match_people.largest_group(faces, 0.5)
+    assert group.tolist() == [1, 2, 3]
+    assert match_people.person_reps(faces, group, 8) == [3, 2, 1]
+    assert match_people.person_reps(faces, group, 1) == [3]
+    none = faces.take([])
+    assert match_people.person_reps(none, match_people.largest_group(none, 0.5), 8) == []
 
 
 def build_pairs(env: Env, split: int = 2) -> dict[str, int]:
@@ -473,6 +476,139 @@ def test_pair_score():
     assert abs(score - best) < 1e-6
     assert n_reps == 2 and n_matched == 1  # a has fewer faces: each of a's with its best partner
     assert matches[0][:2] == (0, 0)
+
+
+def build_outliers(env: Env) -> dict[str, int]:
+    """V's folder: 5 files of V's, one of W's, one of V and W together, one of a stranger, one without a face.
+    W: 4 files of W's. X: 2 files unlike each other."""
+    for i in range(5):
+        env.file(PERSON_ROOT, f"V\\v{i}.jpg", "V")
+    env.file(PERSON_ROOT, "V\\w.jpg", "W")
+    env.file(PERSON_ROOT, "V\\vw.jpg", "W", "V")
+    env.file(PERSON_ROOT, "V\\stranger.jpg", "nobody")
+    env.file(PERSON_ROOT, "V\\none.jpg")
+    for i in range(4):
+        env.file(PERSON_ROOT, f"W\\w{i}.jpg", "W")
+    env.file(PERSON_ROOT, "X\\x0.jpg", "X")
+    env.file(PERSON_ROOT, "X\\x1.jpg", "X'")
+    env.analyse()
+    env.role("", "category")
+    return {name: env.person(name, name) for name in ("V", "W", "X")}
+
+
+def outliers_of(env: Env) -> dict[str, tuple[int, int | None, str]]:
+    """rel_path -> (person, best other person, reason)."""
+    return {
+        rel: (p, other, reason)
+        for rel, p, other, reason in env.conn.execute(
+            "SELECT f.rel_path, o.person_id, o.best_other_person, o.reason FROM member_outliers o"
+            " JOIN files f ON f.id = o.file_id"
+        )
+    }
+
+
+def verdict(env: Env, kind: str, person: int, rel: str) -> int:
+    """The owner's verdict on a file as it is now."""
+    return env.conn.execute(
+        "INSERT INTO verdicts (kind, a_person, file_id, file_fp, decided_at)"
+        " SELECT ?, ?, id, fp, 't' FROM files WHERE root=? AND rel_path=?",
+        (kind, person, PERSON_ROOT, rel),
+    ).lastrowid
+
+
+def test_another_persons_file_and_a_strangers_are_outliers(env):
+    ids = build_outliers(env)
+    report = env.run(what={"outliers"})
+    # not the photo of both, the file without a face, nor X's (too few files to tell which is X)
+    assert outliers_of(env) == {
+        "V\\w.jpg": (ids["V"], ids["W"], "other_person"),
+        "V\\stranger.jpg": (ids["V"], None, "minority"),
+    }
+    rows = env.conn.execute(
+        "SELECT own_score, best_other_score, run_id FROM member_outliers ORDER BY reason DESC"
+    ).fetchall()
+    (w_own, w_other, run), (s_own, s_other, _) = rows
+    assert w_own < 0.35 and w_other > 0.6 and s_own < 0.35 and s_other is None and run == env.run_id
+    assert report.outliers == {"files": 2, "other_person": 1, "minority": 1} and report.pairs is None
+
+
+def test_member_holds_while_the_file_is_the_same(env):
+    ids = build_outliers(env)
+    env.conn.execute("UPDATE files SET fp='now' WHERE rel_path='V\\w.jpg'")
+    v = verdict(env, "member", ids["V"], "V\\w.jpg")
+    env.run(what={"outliers"})
+    assert set(outliers_of(env)) == {"V\\stranger.jpg"}
+    # the file changed since, or the verdict revoked: it comes back
+    env.conn.execute("UPDATE files SET fp='changed' WHERE rel_path='V\\w.jpg'")
+    env.run(what={"outliers"})
+    assert "V\\w.jpg" in outliers_of(env)
+    env.conn.execute("UPDATE files SET fp='now' WHERE rel_path='V\\w.jpg'")
+    env.run(what={"outliers"})
+    assert "V\\w.jpg" not in outliers_of(env)
+    env.conn.execute("UPDATE verdicts SET revoked_at='t' WHERE id=?", (v,))
+    env.run(what={"outliers"})
+    assert "V\\w.jpg" in outliers_of(env)
+
+
+def test_not_member_is_left_out_of_outliers(env):
+    ids = build_outliers(env)
+    # not W: W is not named, and the file is like nobody else
+    verdict(env, "not_member", ids["W"], "V\\w.jpg")
+    verdict(env, "not_member", ids["V"], "V\\stranger.jpg")
+    env.run(what={"outliers"})
+    assert outliers_of(env) == {"V\\w.jpg": (ids["V"], None, "minority")}
+
+
+LIMITS = Limits(mid=0.6, review=0.35, same_person=0.5, min_files=1)
+
+
+def ask_outliers(vecs, reps1, reps2, different=()) -> list[tuple[int, int | None, str]]:
+    """(file, other, reason): files 1, 2, ... of person 1, one face each; persons 1 and 2 with the given
+    representatives."""
+    n = len(vecs)
+    faces = FaceSet(np.arange(n), np.arange(1, n + 1), np.full(n, 0.9, np.float32), np.stack(vecs).astype(np.float32))
+    units = [Unit(p, np.stack(r).astype(np.float32), list(range(len(r)))) for p, r in ((1, reps1), (2, reps2))]
+    found = find_outliers(
+        faces, dict.fromkeys(range(1, n + 1), 1), set(), units, set(), set(), set(different), LIMITS, False
+    )
+    return [(o.file_id, o.other, o.reason) for o in found]
+
+
+def test_one_person_split_in_two_is_no_outlier():
+    one, two = unit((0, 1)), unit((0, 1), (1, 0.5))  # about 0.9 alike: a merge candidate
+    near_two = unit((0, 1), (1, 0.6))
+    assert ask_outliers([one, near_two], [one], [two]) == []
+    # like the other half only: still the same person, as far as can be told
+    assert ask_outliers([unit((1, 1), (0, 0.1))], [one], [two]) == []
+    # said to be different people: each file goes by whom it is more alike
+    assert ask_outliers([one, near_two], [one], [two], {(1, 2)}) == [(2, 2, "other_person")]
+
+
+def test_outlier_limits():
+    one, two = unit((0, 1)), unit((1, 1))
+    cases = [
+        unit((0, 0.65), (1, 0.7), (2, 0.3)),  # more like the other, past mid
+        unit((0, 0.7), (1, 0.65), (2, 0.3)),  # more like its own
+        unit((0, 0.4), (1, 0.55), (2, 0.73)),  # more like the other, but under mid
+        unit((0, 0.3), (1, 0.55), (2, 0.78)),  # under review, and the other under mid
+    ]
+    assert ask_outliers(cases, [one], [two]) == [(1, 2, "other_person"), (4, None, "minority")]
+
+
+def test_outliers_rebuilt_whole_and_cancel_writes_none(env):
+    build_outliers(env)
+    env.conn.execute(
+        "INSERT INTO member_outliers (file_id, person_id, reason, run_id) VALUES (999, 1, 'minority', ?)",
+        (db.start_run(env.conn, "match-people", {}),),
+    )
+    cancel = CancelWatch()
+    cancel.cancel()
+    with pytest.raises(Cancelled):
+        env.run(what={"outliers"}, cancel=cancel)
+    env.run(what={"pre", "pairs"})
+    assert [r[0] for r in env.conn.execute("SELECT file_id FROM member_outliers")] == [999]
+    env.run(what={"outliers"})
+    assert len(outliers_of(env)) == env.conn.execute("SELECT COUNT(*) FROM member_outliers").fetchone()[0] == 2
 
 
 def test_nothing_to_compare(env):

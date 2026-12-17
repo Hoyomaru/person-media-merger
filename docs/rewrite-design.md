@@ -524,6 +524,10 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
    - 近傍探索は GPU（`pmm_worker/knn.py`。旧 `dup/knn.py`）で、使えなければ numpy で同じ答えを出す。`--cpu` で GPU を使わない
 3. `pairs`: 人物の代表顔どうしで `pair_proposals` の核。`review_threshold` 以上、`different` の組は除く
 4. `outliers`: 人物の各ファイルについて、自分の人物の代表顔との最高の似ている度合いと、他の人物との最高を比べる。別の人物のほうが `mid` 以上かつ自分より高い → `other_person`、まとまりの外 → `minority`。`member` 判断のあるファイルは出さない
+   - 顔ごとに比べる。自分の人物の顔（別の人物のものでなく、自分の代表に `review_threshold` 以上似た顔）が 1 つでもあれば、ほかの人と写っていても出さない
+   - `minority` は、一番大きなまとまりの外で、どの代表とも `review_threshold` 未満のもの。顔のあるファイルが `min_faced_files` より少ない人物には出さない。「もっと似ている人物」は空
+   - 代表どうしが `propose_threshold` 以上似た 2 人（統合候補の「普通」）は、`different` の判断がなければ同じ人とみなし、互いを「別の人物」に数えない（1 人が 2 つのフォルダに分かれていると、半分のファイルが混入に見えるため）
+   - `member` と `not_member` は、取り消されておらず中身が同じあいだだけ効く。`not_member` は、その人物を「もっと似ている人物」に出さず、自分の人物についての判断ならファイルごと出さない
 
 ### 4.4 JSON Lines 進捗の形式
 
@@ -549,7 +553,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 {"v":1,"t":"bye","ts":"...","status":"done","elapsed_s":131.5}
 ```
 
-`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, reps:{persons, faces}, pairs:{pairs, propose}, outliers, persons, ref_faces, query_faces}`（`reps` は `person_reps` に書いた人物と顔の数、`pairs` は `person_pairs` に書いた組の数と、そのうち `propose_threshold` 以上の数）（作らなかったものは `null`）、`framegrab` は `{candidates, matched, not_grab, errors, processed}`、`thumbs`/`crops` は `{made, skipped, failed}`（`skipped` は、`thumbs` では解析済み・サムネがある・画像と動画の行がないもの、`crops` では DB にない顔。`failed` は 1 件ずつ `item` の `warn` も出す）、`migrate` は `{dry_run, counts:{files, frames, faces, feature_shards, framegrab_matches, framegrab_checked}, framegrab_skipped, shards:{files, bytes}, free_bytes, unknown_roots, fp_settings_differ}`（`--dry-run` でないときは加えて `run_id, thumbs:{linked, copied}, fp_settings_copied, vectors_checked`。`unknown_roots` は新しい設定の `[[roots]]` にない旧 DB のルート、`fp_settings_differ` は動画の指紋の設定が旧 DB と違うこと。どちらも `item` の `warn` 行も出し、止まらない）。
+`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, reps:{persons, faces}, pairs:{pairs, propose}, outliers:{files, other_person, minority}, persons, ref_faces, query_faces}`（`reps` は `person_reps` に書いた人物と顔の数、`pairs` は `person_pairs` に書いた組の数と、そのうち `propose_threshold` 以上の数、`outliers` は `member_outliers` に書いたファイルの数と理由ごとの内訳）（作らなかったものは `null`）、`framegrab` は `{candidates, matched, not_grab, errors, processed}`、`thumbs`/`crops` は `{made, skipped, failed}`（`skipped` は、`thumbs` では解析済み・サムネがある・画像と動画の行がないもの、`crops` では DB にない顔。`failed` は 1 件ずつ `item` の `warn` も出す）、`migrate` は `{dry_run, counts:{files, frames, faces, feature_shards, framegrab_matches, framegrab_checked}, framegrab_skipped, shards:{files, bytes}, free_bytes, unknown_roots, fp_settings_differ}`（`--dry-run` でないときは加えて `run_id, thumbs:{linked, copied}, fp_settings_copied, vectors_checked`。`unknown_roots` は新しい設定の `[[roots]]` にない旧 DB のルート、`fp_settings_differ` は動画の指紋の設定が旧 DB と違うこと。どちらも `item` の `warn` 行も出し、止まらない）。
 
 形式は `schema/worker_protocol.json`（JSON Schema）に書き、Python は出す行を、Rust は受け取る行をテストで突き合わせる。
 
