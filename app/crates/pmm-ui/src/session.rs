@@ -50,6 +50,8 @@ pub struct Parts {
     pub dry_moves: bool,
     /// `meta.migrated_from_v25` is set: the rehearsal's database (M1 plan 2)
     pub migrated: bool,
+    /// the owner pressed 「実際に動かす」 on this database before (`meta.real_moves_confirmed`)
+    pub moves_confirmed: bool,
     pub unsure: Vec<Unsure>,
     pub worker: Option<WorkerCommand>,
 }
@@ -77,6 +79,9 @@ pub fn open(
     let migrated = pmm_db::sorting::meta(&ro, "migrated_from_v25")
         .map_err(|e| e.to_string())?
         .is_some();
+    let moves_confirmed = pmm_db::sorting::meta(&ro, pmm_db::sorting::REAL_MOVES_KEY)
+        .map_err(|e| e.to_string())?
+        .is_some();
     Ok(Parts {
         data_dir: data_dir.to_owned(),
         settings,
@@ -84,6 +89,7 @@ pub fn open(
         ro,
         dry_moves,
         migrated,
+        moves_confirmed,
         unsure,
         worker,
     })
@@ -326,7 +332,7 @@ impl Session {
             ro: Arc::new(Mutex::new(parts.ro)),
             dry_moves: parts.dry_moves,
             migrated: parts.migrated,
-            moves_confirmed: false,
+            moves_confirmed: parts.moves_confirmed,
             index: Arc::new(index),
             data_version,
             candidates_behind,
@@ -641,8 +647,24 @@ impl Session {
         !self.dry_moves && (!self.migrated || self.moves_confirmed)
     }
 
+    /// 「実際に動かす」: real moves from now on, remembered in the database so later starts do not ask again.
     pub fn confirm_real_moves(&mut self, cx: &mut Context<Self>) {
         self.moves_confirmed = true;
+        let when = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let saved = pmm_db::sorting::set_meta(
+            &self.db.lock().unwrap(),
+            pmm_db::sorting::REAL_MOVES_KEY,
+            &when.to_string(),
+        );
+        if let Err(e) = saved {
+            self.set_note(
+                format!("「実際に動かす」を覚えられませんでした（この起動の間は動かします）: {e}"),
+                None,
+                true,
+            );
+        }
         cx.notify();
     }
 
@@ -661,11 +683,12 @@ impl Session {
         });
     }
 
-    /// 「候補が古い（N 件動かしたあと）」 when something changed since the candidates were made (design doc 5.3).
+    /// 「候補が古い（N 回変わったあと）」 when something changed since the candidates were made (design doc 5.3).
+    /// N counts `data_version` steps (one per change, however many files it moved), not files.
     pub fn stale_candidates(&self) -> Option<String> {
         self.candidates_behind
             .filter(|&n| n > 0)
-            .map(|n| format!("候補が古い（{n} 件動かしたあと）"))
+            .map(|n| format!("候補が古い（{n} 回変わったあと）"))
     }
 
     fn check_data_version(&mut self, cx: &mut Context<Self>) {

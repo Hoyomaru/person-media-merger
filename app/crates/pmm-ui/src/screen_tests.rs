@@ -224,6 +224,23 @@ fn a_migrated_database_moves_nothing_until_the_owner_says_so() {
 }
 
 #[test]
+fn real_moves_once_confirmed_stay_confirmed_on_the_next_start() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "remembered");
+    app.update(|cx| s.update(cx, |s, _| s.migrated = true));
+    app.update(|cx| s.update(cx, |s, cx| s.confirm_real_moves(cx)));
+    let data_dir = app.read(|cx| s.read(cx).data_dir.clone());
+    let again = crate::session::open(&data_dir, false, None).unwrap();
+    assert!(again.moves_confirmed, "remembered in meta");
+    let dry = crate::session::open(&data_dir, true, None).unwrap();
+    assert!(
+        dry.dry_moves && dry.moves_confirmed,
+        "--dry-moves still wins (moves_for_real checks it first)"
+    );
+    drop(t);
+}
+
+#[test]
 fn the_record_lists_operations_and_undoes_the_chosen_one() {
     let mut app = TestApp::new();
     let (t, s) = session(&mut app, "record");
@@ -338,7 +355,7 @@ fn the_open_screens_read_again_when_another_connection_writes() {
         assert_eq!(w.view().files, [1, 2, 4]);
         assert_eq!(
             s.read(cx).stale_candidates().as_deref(),
-            Some("候補が古い（2 件動かしたあと）")
+            Some("候補が古い（2 回変わったあと）")
         );
     });
 }
