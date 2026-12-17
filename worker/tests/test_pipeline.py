@@ -782,6 +782,10 @@ def test_cli_analyze_without_models_is_exit_4_and_a_failed_run(protocol, data_di
     root = tmp_path / "root"
     root.mkdir()
     (data_dir / "pmm.toml").write_text(f"[[roots]]\nname = 'R'\npath = '{root}'\nkind = 'unsorted'\n", encoding="utf-8")
+    conn = db.open_db(data_dir)
+    conn.execute("INSERT INTO files (id, root, rel_path, kind) VALUES (1, 'R', 'a.jpg', 'image')")  # pending
+    conn.commit()
+    conn.close()
     code, lines, err = run_worker(protocol, "analyze", "--data-dir", data_dir)
     assert code == 4, err
     assert [x["t"] for x in lines] == ["hello", "error", "bye"]
@@ -791,6 +795,23 @@ def test_cli_analyze_without_models_is_exit_4_and_a_failed_run(protocol, data_di
         assert conn.execute("SELECT command, status FROM worker_runs").fetchall() == [("analyze", "failed")]
     finally:
         conn.close()
+
+
+def test_cli_analyze_with_nothing_pending_needs_no_models(protocol, data_dir, tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (data_dir / "pmm.toml").write_text(f"[[roots]]\nname = 'R'\npath = '{root}'\nkind = 'unsorted'\n", encoding="utf-8")
+    conn = db.open_db(data_dir)
+    conn.execute("INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES (1, 'R', 'a.jpg', 'image', 'done')")
+    conn.execute("INSERT INTO files (id, root, rel_path, kind) VALUES (2, 'R', 'a.xmp', 'sidecar')")  # pending, not media
+    conn.execute("INSERT INTO files (id, root, rel_path, kind) VALUES (3, 'R', 'b.jpg', 'image')")  # pending
+    conn.commit()
+    conn.close()
+    # nothing pending among the ids asked for: done, though the data_dir has no models (a demo, say)
+    code, lines, err = run_worker(protocol, "analyze", "--data-dir", data_dir, "--file-ids", "[1, 2]")
+    assert code == 0, err
+    assert [x["t"] for x in lines] == ["hello", "phase", "result", "bye"]
+    assert lines[2]["done"] == 0
 
 
 @pytest.mark.parametrize(

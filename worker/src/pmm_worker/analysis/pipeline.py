@@ -56,6 +56,7 @@ import numpy as np
 import pillow_heif
 from PIL import Image, ImageOps
 
+from pmm_worker import db
 from pmm_worker.analysis.features import face_quality, phash64_of_crop
 from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.analysis.thumbs import image_thumb_jpeg, video_grid_jpeg, write_thumb
@@ -792,10 +793,7 @@ class _Writer:
 
 def _select(conn, settings, limit: int | None, file_ids: list[int] | None) -> list[_Job]:
     roots = {r.name: r.path for r in settings.roots}
-    sql = (
-        "SELECT id, root, rel_path, kind, fp, model_failures, size, mtime_ns FROM files"
-        " WHERE kind IN ('image','video') AND present=1 AND analysis_state='pending'"
-    )
+    sql = f"SELECT id, root, rel_path, kind, fp, model_failures, size, mtime_ns FROM files WHERE {db.PENDING_MEDIA}"
     params: list = []
     if file_ids is not None:
         sql += " AND id IN (SELECT value FROM json_each(?))"
