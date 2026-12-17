@@ -1,6 +1,6 @@
-"""`match-people` (design doc 4.3): the candidates of the files to sort (`--what pre`), and each person's
-representative faces (`person_reps`, made whenever `pairs` or `outliers` is asked for: they are compared by them).
-The merge and outlier candidates themselves (`pairs`, `outliers`) come later in M3.
+"""`match-people` (design doc 4.3): the candidates of the files to sort (`--what pre`), each person's
+representative faces (`person_reps`, made whenever `pairs` or `outliers` is asked for: they are compared by them),
+and the merge candidates (`--what pairs`). The outlier candidates (`outliers`) come later in M3.
 
 The reference, read once for both: every face (past the floor) of the files under each person's folders. A file
 belongs to the folder row nearest above it that is not a content folder; a `person` folder with a person gives the
@@ -21,6 +21,13 @@ file to that person (merged persons count as the one they were merged into). Gro
 `reps_per_person` faces are picked from the largest group (`pick_reps`: the best-quality face is rank 1, then each
 time the face least like those chosen, one per file). A person without faces gets no rows.
 
+`person_pairs`, rebuilt whole each run that makes them: the pairs of persons whose representatives come among each
+other's `knn_k` nearest, scored by `pair_score` (the old pmm's), at least `review_threshold`, at most
+`partners_per_person` pairs a person, best first. A pair the owner said are different people (`different`, not
+revoked; merged persons count as the one they were merged into) never comes. Merged-away persons have no
+representatives, so never come either. Whether a pair is a "normal" or an "attention" one (`propose_threshold`) is
+left to the screens.
+
 Everything is written in one transaction at the end (a cancelled run writes nothing), and a run that makes `pre`
 records the `meta.data_version` read when it started, so the screens can tell how far the candidates are behind.
 """
@@ -37,6 +44,7 @@ from pmm_worker.config import Settings
 from pmm_worker.people.cluster import condense_videos, group_faces, pick_reps
 from pmm_worker.people.faces import FaceSet, load_faces, open_store
 from pmm_worker.people.match import file_top_people
+from pmm_worker.people.pairs import Unit, person_pairs
 from pmm_worker.protocol import Emitter
 
 WHAT = ("pre", "pairs", "outliers")
@@ -46,7 +54,7 @@ NEIGHBOURS = 64  # reference faces looked at per query face
 MAX_FACES_PER_PERSON = 3000
 # in each video, at most this many faces of each person seen in it (as folder-stats)
 VIDEO_FACES_PER_PERSON = 5
-_NOT_YET = {"pairs": "統合候補（pairs）", "outliers": "混入候補（outliers）"}
+_NOT_YET = {"outliers": "混入候補（outliers）"}
 
 
 @dataclass
@@ -193,7 +201,7 @@ def match_people(
     use_gpu: bool = True,
 ) -> MatchReport:
     report = MatchReport()
-    for name in WHAT[1:]:
+    for name in _NOT_YET:
         if name in what:
             emit.item("warn", f"{_NOT_YET[name]}はまだ作れないので飛ばしました（M3 で足します）")
             report.skipped.append(name)
@@ -220,7 +228,11 @@ def match_people(
     report.query_faces = 0 if qry is None else len(qry)
 
     pre_rows = _pre(conn, files, ref, qry, emit, cancel, run_id, use_gpu, report) if qry is not None else None
-    reps_rows = _reps(files, ref, settings, emit, cancel, run_id, report) if make_reps else None
+    reps_rows = pair_rows = None
+    if make_reps:
+        reps_rows, units = _reps(files, ref, settings, emit, cancel, run_id, report)
+        if "pairs" in what:
+            pair_rows = _pairs(conn, files, units, settings, emit, cancel, run_id, use_gpu, report)
 
     emit.phase("write", "候補を書く", None)
     cancel.check()
@@ -238,6 +250,13 @@ def match_people(
             conn.execute("DELETE FROM person_reps")
             conn.executemany(
                 "INSERT INTO person_reps (person_id, rank, face_id, run_id) VALUES (?, ?, ?, ?)", reps_rows
+            )
+        if pair_rows is not None:
+            conn.execute("DELETE FROM person_pairs")
+            conn.executemany(
+                "INSERT INTO person_pairs (a_person, b_person, score, n_matched, n_reps, a_face_id, b_face_id, run_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                pair_rows,
             )
         conn.execute("COMMIT")
     except BaseException:
@@ -326,7 +345,7 @@ def _reps(
     cancel: CancelWatch,
     run_id: int,
     report: MatchReport,
-) -> list[tuple[int, int, int, int]]:
+) -> tuple[list[tuple[int, int, int, int]], list[Unit]]:
     people = settings.people
     faces = condense_videos(ref, files.videos, VIDEO_FACES_PER_PERSON, people.cluster_sim)
     rows_of: dict[int, list[int]] = {}
@@ -334,11 +353,56 @@ def _reps(
         rows_of.setdefault(files.ref_person[fid], []).append(row)
     emit.phase("reps", "人物ごとの代表の顔", len(rows_of))
     out: list[tuple[int, int, int, int]] = []
+    units: list[Unit] = []
     for i, person in enumerate(sorted(rows_of), start=1):
         cancel.check()
         own = faces.take(rows_of[person])
-        for rank, r in enumerate(person_reps(own, people.cluster_sim, people.reps_per_person), start=1):
+        picked = person_reps(own, people.cluster_sim, people.reps_per_person)
+        for rank, r in enumerate(picked, start=1):
             out.append((person, rank, int(own.face_ids[r]), run_id))
+        units.append(Unit(person, own.vecs[picked], [int(own.face_ids[r]) for r in picked]))
         emit.progress("reps", i, len(rows_of), force=i == len(rows_of))
     report.reps = {"persons": len(rows_of), "faces": len(out)}
+    return out, units
+
+
+def _different(conn: sqlite3.Connection, final: dict[int, int]) -> set[tuple[int, int]]:
+    """The pairs of persons (lower id first) the owner said are different people, as the persons stand now."""
+    out: set[tuple[int, int]] = set()
+    for a, b in conn.execute(
+        "SELECT a_person, b_person FROM verdicts WHERE kind = 'different' AND revoked_at IS NULL"
+        " AND a_person IS NOT NULL"
+    ):
+        fa, fb = final.get(a, a), final.get(b, b)
+        if fa != fb:
+            out.add((min(fa, fb), max(fa, fb)))
     return out
+
+
+def _pairs(
+    conn: sqlite3.Connection,
+    files: _Files,
+    units: list[Unit],
+    settings: Settings,
+    emit: Emitter,
+    cancel: CancelWatch,
+    run_id: int,
+    use_gpu: bool,
+    report: MatchReport,
+) -> list[tuple[Any, ...]]:
+    people = settings.people
+    emit.phase("pairs", "統合候補を探す", None)
+    found = person_pairs(
+        units,
+        _different(conn, files.final),
+        people.knn_k,
+        people.partners_per_person,
+        people.review_threshold,
+        use_gpu,
+    )
+    cancel.check()
+    report.pairs = {
+        "pairs": len(found),
+        "propose": sum(1 for p in found if p.score >= people.propose_threshold),
+    }
+    return [(p.a, p.b, p.score, p.n_matched, p.n_reps, p.a_face, p.b_face, run_id) for p in found]
