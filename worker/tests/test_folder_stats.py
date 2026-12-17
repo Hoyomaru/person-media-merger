@@ -121,8 +121,8 @@ def build_tree(env: Env) -> None:
     for year in ("2022", "2023"):
         for i in range(3):
             env.file(f"女優\\K\\{year}\\k{year}_{i}.jpg", "K")
-    for i, people in enumerate((("F",), ("G",), ("F", "G"), ("F",), ("G",))):
-        env.file(f"共演\\x{i}.jpg", *people)  # F and G in 3 of 5 files each
+    for i, people in enumerate((("F",), ("G",), ("F", "G"), ("F",), ("G",)) * 2):
+        env.file(f"共演\\x{i}.jpg", *people)  # F and G in 6 of 10 files each
     for i in range(6):
         env.file(f"寄せ集め\\m{i}.jpg", f"M{i}")
     env.file("名前だけ\\n0.jpg")
@@ -148,11 +148,11 @@ EXPECTED = {
     "男優\\国内\\C": ("person", 0),
     "男優\\国内\\D": ("person", 0),
     "男優\\E": ("person", 0),
-    "共演": ("sort", 1),  # two people: group or sort is the owner's to say
-    "二人組": ("person", 1),  # one person's by the share, but a second one is in every file: checked
-    "寄せ集め": ("sort", 1),  # scattered: maybe kept together by source (#26)
-    "名前だけ": ("person", 1),  # no faces: the name stands for the person
-    "空": ("person", 1),
+    "共演": ("sort", 1),  # two people in 10 files: group or sort is the owner's to say
+    "二人組": ("person", 0),  # two people, but in 4 files only: too few to tell, the name stands for the person
+    "寄せ集め": ("person", 0),  # scattered: the name stands for the person, as in the old pmm
+    "名前だけ": ("person", 0),  # no faces: the name stands for the person
+    "空": ("person", 0),
     "決めた": ("group", 0),  # the owner's row
     "決めた\\中": ("content", 0),  # below a group: not estimated, though one person is in it
     "Jさん": ("person", 1),  # the owner's row, as the owner left it
@@ -250,6 +250,25 @@ def test_another_persons_subfolder_in_a_person_folder(env):
     assert roles["S\\2023"] == ("person", 0) and roles["S\\with U"] == ("person", 0)
 
 
+def test_a_person_whose_faces_split_stays_a_person(env):
+    # one person's folder whose faces fall into three groups (photos edited in two ways look like other faces), and
+    # two photos of others: the largest group is far from cluster_majority, but no second group holds multi_share
+    for i in range(4):
+        env.file(f"H\\h{i}.jpg", "H")
+    for i in range(3):
+        env.file(f"H\\soft{i}.jpg", "H soft")
+        env.file(f"H\\bright{i}.jpg", "H bright")
+    for i in range(2):
+        env.file(f"H\\other{i}.jpg", f"X{i}")
+    for i in range(4):
+        env.file(f"I\\i{i}.jpg", "I")  # a second person, so the root is a category
+    env.analyse()
+    env.run()
+    h = env.row("H")
+    assert h["n_faced_tree"] == 12 and h["top_share"] == pytest.approx(1 / 3) and h["second_share"] == 0.25
+    assert env.roles()["H"] == ("person", 0)  # the estimate before took it for a sort folder to check
+
+
 def test_cancel_writes_nothing(env):
     build_tree(env)
     cancel = CancelWatch()
@@ -300,8 +319,8 @@ def test_folder_stats_command(protocol, tmp_path, data_dir):
     code, lines, err = run_worker(protocol, "folder-stats", "--data-dir", data_dir)
     assert code == 0, err
     (result,) = [x for x in lines if x["t"] == "result"]
-    # not analysed: no faces, so each folder is a person to check, and the root a category above two of them
-    assert result["folders"] == 3 and result["needs_check"] == 2
+    # not analysed: no faces, so each folder is a person by its name, and the root a category above two of them
+    assert result["folders"] == 3 and result["needs_check"] == 0
     assert result["by_role"]["person"] == 2 and result["by_role"]["category"] == 1
     assert [x["id"] for x in lines if x["t"] == "phase"] == ["faces", "folder_stats"]
     conn = sqlite3.connect(data_dir / db.DB_NAME)
