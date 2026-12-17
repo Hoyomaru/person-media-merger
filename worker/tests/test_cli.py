@@ -102,6 +102,30 @@ def test_ends_cleanly_while_stdin_stays_open(protocol, data_dir):
     assert parse_lines(out, protocol)[-1]["status"] == "done"
 
 
+def test_folder_stats_ends_while_stdin_stays_open(protocol, tmp_path):
+    # folder-stats loads scipy after the cancel watch started; a blocking read on the stdin pipe used to hang that load
+    demo = tmp_path / "demo"
+    demo.mkdir()
+    assert run_worker(protocol, "demo", "--to", demo)[0] == 0
+    p = subprocess.Popen(
+        worker_cmd("folder-stats", "--data-dir", demo / "data"),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        code = p.wait(timeout=60)
+        assert p.stdout is not None and p.stderr is not None
+        out, err = p.stdout.read(), p.stderr.read().decode("utf-8")
+    finally:
+        if p.stdin is not None:
+            p.stdin.close()
+        if p.poll() is None:
+            p.kill()
+    assert code == 0, err
+    assert parse_lines(out, protocol)[-1]["status"] == "done"
+
+
 def test_wrong_arguments_are_exit_4(protocol, data_dir):
     code, lines, _ = run_worker(protocol, "ping", "--data-dir", data_dir, "--steps", "many")
     assert code == 4

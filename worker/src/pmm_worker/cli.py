@@ -115,6 +115,15 @@ def _file_ids(text: str | None, flag: str = "--file-ids") -> list[int] | None:
 def _analyze(ctx: Context) -> dict[str, Any]:
     settings = config.load(ctx.config)
     file_ids = _file_ids(ctx.args.file_ids)
+    sql = f"SELECT EXISTS (SELECT 1 FROM files WHERE {db.PENDING_MEDIA}"
+    params: list[Any] = []
+    if file_ids is not None:
+        sql += " AND id IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(file_ids))
+    if not ctx.conn.execute(sql + ")", params).fetchone()[0]:
+        # nothing to analyze: done without the models (a demo or a data_dir set up without them)
+        ctx.emit.phase("analyze", "解析", 0)
+        return {"done": 0, "errors": 0, "retried": 0, "timings": {}}
     models_dir = settings.models.path(ctx.data_dir)
     probe.check_model_files(models_dir, settings.models.use_fp16)
     # heavy (onnxruntime, PyAV, OpenCV): only for this command
