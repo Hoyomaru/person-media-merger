@@ -2,6 +2,9 @@
 //!
 //!   pmm --data-dir DIR [--dry-moves] [--worker EXE] [--window-store FILE]
 //!       the app: the main window (「記録」・「処理」) and the watch window, on DIR's pmm.toml and database
+//!   pmm --data-dir DIR --run-all [--worker EXE]
+//!       no window: 「全部まとめて」 (scan → analysis → roles → persons → candidates), logged to
+//!       DIR\logs\run-all.log; exit code 0 done, 1 a step stopped, 6 another worker held DIR, 2 could not start
 //!
 //! Hidden options for checking the widgets by hand and with the tools in app/tools/ (M1 plan A3 and A7):
 //!
@@ -37,7 +40,9 @@ fn main() {
     };
     let results = value("--results").unwrap_or_else(fake_data::default_results_dir);
 
-    if let Some(data_dir) = value("--data-dir") {
+    if let Some(data_dir) = value("--data-dir").filter(|_| has("--run-all")) {
+        std::process::exit(app::run_all(&data_dir, value("--worker")));
+    } else if let Some(data_dir) = value("--data-dir") {
         app::run(app::Options {
             data_dir,
             dry_moves: has("--dry-moves"),

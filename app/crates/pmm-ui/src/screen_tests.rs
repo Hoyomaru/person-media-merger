@@ -144,6 +144,48 @@ fn opening_backs_up_the_database_and_says_so_when_it_cannot() {
 }
 
 #[test]
+fn run_all_without_a_window_runs_every_step_and_logs_them() {
+    let (t, parts) = test_support::make("run-all");
+    drop(parts);
+    let worker = test_support::fake_worker(&t);
+    let got = crate::headless::run_all(&t.data(), &worker).unwrap();
+    assert_eq!(got, crate::headless::RunAll::Done);
+    assert_eq!(got.exit_code(), 0);
+    assert_eq!(
+        test_support::fake_ran(&t),
+        ["scan", "analyze", "folder-stats", "match-people"]
+    );
+    let data = t.data().display().to_string();
+    assert!(
+        test_support::fake_args(&t)
+            .iter()
+            .all(|a| a.ends_with(&format!("--data-dir {data}")))
+    );
+    let log = std::fs::read_to_string(crate::headless::log_path(&t.data())).unwrap();
+    assert!(log.contains("全部まとめて: 始めます"), "{log}");
+    assert!(log.contains("人物の同期: 人物を 0 人作り"), "{log}");
+    assert!(log.contains("全部まとめて: 終わりました"), "{log}");
+}
+
+#[test]
+fn run_all_without_a_window_stops_at_a_step_that_fails() {
+    let (t, parts) = test_support::make("run-all-fail");
+    drop(parts);
+    let worker = test_support::fake_worker(&t);
+    std::fs::write(t.0.join("fail-analyze"), b"").unwrap();
+    let got = crate::headless::run_all(&t.data(), &worker).unwrap();
+    let label = JobKind::Analyze.label();
+    assert_eq!(
+        got,
+        crate::headless::RunAll::Stopped(format!("{label}で止まりました（失敗しました）"))
+    );
+    assert_eq!(got.exit_code(), 1);
+    assert_eq!(test_support::fake_ran(&t), ["scan", "analyze"]);
+    // no such data_dir: it cannot start
+    assert!(crate::headless::run_all(&t.0.join("none"), &worker).is_err());
+}
+
+#[test]
 fn nothing_moves_while_a_scan_runs_or_waits() {
     let mut app = TestApp::new();
     let (t, mut parts) = test_support::make("scan-blocks");
