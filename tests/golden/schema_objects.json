@@ -850,6 +850,36 @@
     "pk": 0
    }
   ],
+  "person_reps": [
+   {
+    "name": "person_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "rank",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 2
+   },
+   {
+    "name": "face_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "run_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   }
+  ],
   "persons": [
    {
     "name": "id",
@@ -1259,6 +1289,16 @@
    "columns": [
     "a_person",
     "b_person"
+   ]
+  },
+  "sqlite_autoindex_person_reps_1": {
+   "table": "person_reps",
+   "unique": true,
+   "origin": "pk",
+   "partial": false,
+   "columns": [
+    "person_id",
+    "rank"
    ]
   },
   "sqlite_autoindex_verdicts_1": {

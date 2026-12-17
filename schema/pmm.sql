@@ -2,7 +2,8 @@
 -- pmm-db (Rust) runs it with include_str! and owns every later version change; pmm-worker (Python) runs it only
 -- to make a new database (migrate, demo) and otherwise stops if meta.schema_version differs (exit code 5).
 -- Change it only together with schema_version and an upgrade step in pmm-db, and update
--- tests/golden/schema_objects.json (both the Rust and the Python test compare against it).
+-- tests/golden/schema_objects.json (both the Rust and the Python test compare against it). Each version as it was
+-- is kept in app/crates/pmm-db/tests/fixtures/schema_v{N}.sql, for the upgrade tests.
 --
 -- Every connection sets: PRAGMA journal_mode=WAL; foreign_keys=ON; busy_timeout=5000
 
@@ -10,7 +11,7 @@ CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
--- keys: schema_version='1', migrated_from_v25 (JSON: the old DB's path, size, mtime and row counts per table),
+-- keys: schema_version='2' (2: person_reps), migrated_from_v25 (JSON: the old DB's path, size, mtime and row counts per table),
 --       real_moves_confirmed (seconds since 1970: the owner pressed 「実際に動かす」 on the migrated DB),
 --       data_version (a number: +1 on every change that makes the candidates stale; design doc 6.4),
 --       video_fp_settings (JSON: the [analysis] settings the video fingerprints were taken with; written by scan)
@@ -163,6 +164,14 @@ CREATE TABLE member_outliers (        -- outlier candidates: files in a person's
 );
 CREATE INDEX idx_outliers_person ON member_outliers(person_id);
 
+CREATE TABLE person_reps (            -- each person's representative faces (match-people rebuilds them whole)
+    person_id INTEGER NOT NULL,
+    rank      INTEGER NOT NULL,       -- 1 is the face that stands for the person best (the list's face without a cover)
+    face_id   INTEGER NOT NULL,       -- no REFERENCES, like the other candidates: re-analysis changes faces.id
+    run_id    INTEGER NOT NULL REFERENCES worker_runs(id),
+    PRIMARY KEY (person_id, rank)
+);
+
 -- ===== frame grabs =====
 CREATE TABLE framegrab_matches (
     id INTEGER PRIMARY KEY,
@@ -220,4 +229,4 @@ CREATE TABLE worker_runs (
     summary_json TEXT NULL
 );
 
-INSERT INTO meta (key, value) VALUES ('schema_version', '1'), ('data_version', '0');
+INSERT INTO meta (key, value) VALUES ('schema_version', '2'), ('data_version', '0');

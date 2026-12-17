@@ -21,7 +21,7 @@ pub mod verdicts;
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/pmm.sql");
 
 /// `meta.schema_version` of a database made from [`SCHEMA_SQL`].
-pub const SCHEMA_VERSION: &str = "1";
+pub const SCHEMA_VERSION: &str = "2";
 
 /// The database's file name in data_dir.
 pub const DB_NAME: &str = "pmm.sqlite";
@@ -34,9 +34,21 @@ pub struct Upgrade {
 }
 
 /// The steps from each older version. To change the schema: change schema/pmm.sql and [`SCHEMA_VERSION`],
-/// add the step here, and update tests/golden/schema_objects.json (its tests compare a new and an upgraded
-/// database against it).
-pub const UPGRADES: &[Upgrade] = &[];
+/// add the step here, keep the old schema as tests/fixtures/schema_v{old}.sql, and update
+/// tests/golden/schema_objects.json (its tests compare a new and an upgraded database against it).
+pub const UPGRADES: &[Upgrade] = &[
+    // 2: each person's representative faces (M3 plan 3.1)
+    Upgrade {
+        from: 1,
+        sql: "CREATE TABLE person_reps (
+                  person_id INTEGER NOT NULL,
+                  rank      INTEGER NOT NULL,
+                  face_id   INTEGER NOT NULL,
+                  run_id    INTEGER NOT NULL REFERENCES worker_runs(id),
+                  PRIMARY KEY (person_id, rank)
+              );",
+    },
+];
 
 /// Why the database could not be used. `Display` is the message shown on screen (Japanese).
 #[derive(Debug)]

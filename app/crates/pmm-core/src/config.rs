@@ -63,6 +63,9 @@ pub struct MoveSettings {
     pub retreat_junk_dirname: String,
     /// files that do not keep an emptied folder from being cleaned up (any case)
     pub junk_names: Vec<String>,
+    /// the folder right under the unsorted root that files taken out of a person go to when it is not known
+    /// whose they are (M3 plan section 3); they are sorted again from there
+    pub takeout_dir: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117,6 +120,16 @@ pub struct PeopleSettings {
     pub cluster_majority: f64,
     /// fewer faced files than this: the faces say too little about the folder
     pub min_faced_files: i64,
+    /// each person's representative faces (`person_reps`), compared with other people's
+    pub reps_per_person: i64,
+    /// neighbours looked at for each representative face when gathering merge candidates
+    pub knn_k: i64,
+    /// at most this many merge candidates per person
+    pub partners_per_person: i64,
+    /// this alike or more: a merge candidate 「普通」
+    pub propose_threshold: f64,
+    /// this alike or more: 「要注意」; below, not shown (at most `propose_threshold`)
+    pub review_threshold: f64,
 }
 
 /// How alike a file to sort is to a person (the old pmm's `[lookup]`; `pmm-domain::lookup::judge`).
@@ -258,6 +271,18 @@ impl Settings {
     pub fn check(&self) -> Result<(), ConfigError> {
         check_roots(&self.roots)?;
         check_move(&self.move_, &self.roots)?;
+        // a scan never walks into those: the files taken out would drop out of sight
+        let takeout = name_key(&self.move_.takeout_dir);
+        if self
+            .excluded_dirnames()
+            .iter()
+            .any(|n| name_key(n) == takeout)
+        {
+            return Err(invalid(format!(
+                "設定の move.takeout_dir は、走査しないフォルダ（scan.exclude_dirnames と退避のフォルダ）と別の名前にしてください: {:?}",
+                self.move_.takeout_dir
+            )));
+        }
         let a = &self.analysis;
         // NaN is refused as well (TOML allows `nan`)
         if a.frame_interval_s.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
@@ -320,6 +345,8 @@ impl Settings {
             ("people.cluster_sim", p.cluster_sim, -1.0, 1.0),
             ("people.multi_share", p.multi_share, 0.0, 1.0),
             ("people.cluster_majority", p.cluster_majority, 0.0, 1.0),
+            ("people.propose_threshold", p.propose_threshold, -1.0, 1.0),
+            ("people.review_threshold", p.review_threshold, -1.0, 1.0),
         ] {
             if !(low <= v && v <= high) {
                 let span = if high.is_finite() {
@@ -332,10 +359,23 @@ impl Settings {
                 )));
             }
         }
-        if p.min_faced_files < 1 {
+        for (key, v) in [
+            ("min_faced_files", p.min_faced_files),
+            ("reps_per_person", p.reps_per_person),
+            ("knn_k", p.knn_k),
+            ("partners_per_person", p.partners_per_person),
+        ] {
+            if v < 1 {
+                return Err(invalid(format!(
+                    "設定の people.{key} は 1 以上にしてください: {v}"
+                )));
+            }
+        }
+        // below review nothing is shown, between the two it is shown with care
+        if p.review_threshold > p.propose_threshold {
             return Err(invalid(format!(
-                "設定の people.min_faced_files は 1 以上にしてください: {}",
-                p.min_faced_files
+                "設定の people.review_threshold は propose_threshold 以下にしてください: review={}、propose={}",
+                p.review_threshold, p.propose_threshold
             )));
         }
         let l = &self.lookup;
@@ -452,6 +492,12 @@ fn check_move(m: &MoveSettings, roots: &[Root]) -> Result<(), ConfigError> {
             )));
         }
     }
+    if !is_folder_name(&m.takeout_dir) {
+        return Err(invalid(format!(
+            "設定の move.takeout_dir はフォルダの名前だけを書いてください（空・. ・..・末尾の空白や点と \\ / : * ? \" < > | は使えません）: {:?}",
+            m.takeout_dir
+        )));
+    }
     if name_key(&m.retreat_framegrab_dirname) == name_key(&m.retreat_junk_dirname) {
         return Err(invalid(format!(
             "設定の move.retreat_framegrab_dirname と move.retreat_junk_dirname は別の名前にしてください: {:?}",
@@ -508,7 +554,7 @@ fn drive_key(path: &str) -> String {
 
 /// The old pmm's sections and keys that pmm.toml keeps, as (old section, old key, new section, new key).
 /// Everything else of config.toml is dropped (design doc 3) and listed at the top of the draft.
-const CARRIED: [(&str, &str, &str, &str); 26] = [
+const CARRIED: [(&str, &str, &str, &str); 31] = [
     ("move", "retreat_dir", "move", "retreat_dir"),
     (
         "move",
@@ -552,6 +598,17 @@ const CARRIED: [(&str, &str, &str, &str); 26] = [
     ("people", "multi_share", "people", "multi_share"),
     ("folder", "cluster_majority", "people", "cluster_majority"),
     ("folder", "min_faced_files", "people", "min_faced_files"),
+    // the old pmm compared folders, the new one compares persons
+    ("people", "reps_per_folder", "people", "reps_per_person"),
+    ("people", "knn_k", "people", "knn_k"),
+    (
+        "people",
+        "partners_per_folder",
+        "people",
+        "partners_per_person",
+    ),
+    ("people", "propose_threshold", "people", "propose_threshold"),
+    ("people", "review_threshold", "people", "review_threshold"),
     ("lookup", "high", "lookup", "high"),
     ("lookup", "mid", "lookup", "mid"),
     ("lookup", "folder_share", "lookup", "folder_share"),
@@ -630,6 +687,13 @@ mod tests {
         assert_eq!(s.analysis.video_fp_chunk_bytes, 262144);
         assert_eq!(s.move_.retreat_junk_dirname, "_ごみファイル退避");
         assert_eq!(s.lookup.mid, 0.6);
+        assert_eq!(s.move_.takeout_dir, "外した");
+        let p = s.people;
+        assert_eq!(
+            (p.reps_per_person, p.knn_k, p.partners_per_person),
+            (8, 50, 10)
+        );
+        assert_eq!((p.propose_threshold, p.review_threshold), (0.50, 0.35));
         // every section of the type is in the defaults, and nothing else is
         let mut sections: Vec<_> = d.keys().cloned().collect();
         sections.sort();
@@ -710,6 +774,16 @@ mod tests {
             "[people]\nmulti_share = 1.1",
             "[people]\ncluster_majority = -0.1",
             "[people]\nmin_faced_files = 0",
+            "[people]\nreps_per_person = 0",
+            "[people]\nknn_k = 0",
+            "[people]\npartners_per_person = 0",
+            "[people]\npropose_threshold = 1.5",
+            "[people]\nreview_threshold = nan",
+            "[people]\npropose_threshold = 0.3\nreview_threshold = 0.4",
+            "[move]\ntakeout_dir = ''",
+            "[move]\ntakeout_dir = 'a\\\\b'",
+            "[move]\ntakeout_dir = '_ごみファイル退避'",
+            "[move]\ntakeout_dir = '#RECYCLE'",
             "[move]\nretreat_junk_dirname = \"a\\\\b\"",
             "[move]\nretreat_junk_dirname = \"_フレーム切り抜き退避\"",
             "[move]\njunk_names = [\"..\"]",
@@ -725,6 +799,8 @@ mod tests {
         }
         assert!(load("[move]\nretreat_dir = 'x:\\media\\_退避'").is_ok());
         assert!(load("[analysis]\nmodels_dir = 'D:\\models'").is_ok());
+        assert!(load("[move]\ntakeout_dir = '見直し'").is_ok());
+        assert!(load("[people]\npropose_threshold = 0.4\nreview_threshold = 0.4").is_ok());
     }
 
     #[test]
@@ -768,6 +844,7 @@ mod tests {
              [analysis]\nio_threads = 4\n\
              [lookup]\nfolder_share = 0.5\n\
              [people]\nmin_face_px = 64\ncluster_sim = 0.5\ntarget_dir = 'X:\\t'\n\
+             reps_per_folder = 6\npartners_per_folder = 4\nreview_threshold = 0.3\n\
              [folder]\ncluster_majority = 0.8\n\
              [web]\nport = 1\n"
         );
@@ -784,6 +861,12 @@ mod tests {
         assert_eq!(s.people.cluster_sim, 0.5);
         assert_eq!(s.people.cluster_majority, 0.8);
         assert_eq!(s.people.min_faced_files, 3); // a default
+        assert_eq!(
+            (s.people.reps_per_person, s.people.partners_per_person),
+            (6, 4)
+        );
+        assert_eq!(s.people.review_threshold, 0.3);
+        assert_eq!(s.people.knn_k, 50); // a default
         for gone in [
             "move.retreat_dup_dirname",
             "move.db_backups_keep",

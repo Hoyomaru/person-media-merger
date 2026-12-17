@@ -16,12 +16,12 @@ def test_python_makes_the_golden_tables_and_indexes(tmp_path):
     conn = db.create_db(tmp_path / "pmm.sqlite")
     got = db.schema_objects(conn)
     assert got == json.loads(GOLDEN.read_text(encoding="utf-8"))
-    assert len(got["tables"]) == 15  # design doc 2.2
+    assert len(got["tables"]) == 16  # design doc 2.2, and person_reps (version 2)
 
 
 def test_new_db_has_the_version_and_passes_checks(tmp_path):
     conn = db.create_db(tmp_path / "pmm.sqlite")
-    assert db.read_schema_version(conn) == db.SCHEMA_VERSION == "1"
+    assert db.read_schema_version(conn) == db.SCHEMA_VERSION == "2"
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

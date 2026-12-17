@@ -87,20 +87,69 @@ fn schema_objects(conn: &Connection) -> Value {
     json!({ "tables": tables, "indexes": indexes })
 }
 
+fn golden() -> Value {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/golden/schema_objects.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
 #[test]
 fn rust_makes_the_golden_tables_and_indexes() {
-    let golden =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/golden/schema_objects.json");
-    let want: Value = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
     let got = schema_objects(&new_db());
-    assert_eq!(got, want);
-    assert_eq!(got["tables"].as_object().unwrap().len(), 15); // design doc 2.2
+    assert_eq!(got, golden());
+    // design doc 2.2's 15, and person_reps (version 2)
+    assert_eq!(got["tables"].as_object().unwrap().len(), 16);
+}
+
+#[test]
+fn a_version_1_database_opens_as_the_golden_one_and_keeps_its_rows() {
+    let dir = std::env::temp_dir().join(format!("pmm-db-upgrade-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(pmm_db::DB_NAME);
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("fixtures/schema_v1.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO persons (id, name, created_at) VALUES (7, '山田', '2026-12-01T00:00:00');
+             UPDATE meta SET value = '5' WHERE key = 'data_version';",
+        )
+        .unwrap();
+    }
+    {
+        let conn = pmm_db::open(&path).unwrap();
+        assert_eq!(
+            pmm_db::schema_version(&conn).unwrap().as_deref(),
+            Some(pmm_db::SCHEMA_VERSION)
+        );
+        assert_eq!(schema_objects(&conn), golden());
+        let name: String = conn
+            .query_row("SELECT name FROM persons WHERE id = 7", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(name, "山田");
+        assert_eq!(pmm_db::data_version(&conn).unwrap(), 5);
+        let ok: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+    }
+    // the database as it was before the upgrade is kept
+    let backups: Vec<_> = std::fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        backups.len() == 1 && backups[0].starts_with("pmm-v1-"),
+        "{backups:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn new_db_has_the_version_and_passes_checks() {
     let conn = new_db();
-    assert_eq!(pmm_db::SCHEMA_VERSION, "1");
+    assert_eq!(pmm_db::SCHEMA_VERSION, "2");
     assert_eq!(
         pmm_db::schema_version(&conn).unwrap().as_deref(),
         Some(pmm_db::SCHEMA_VERSION)

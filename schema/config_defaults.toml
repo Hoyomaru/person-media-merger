@@ -7,6 +7,7 @@ retreat_dir = ""                                # empty: each root's own retreat
 retreat_framegrab_dirname = "_フレーム切り抜き退避"
 retreat_junk_dirname = "_ごみファイル退避"
 junk_names = ["Thumbs.db", "desktop.ini", ".DS_Store"]
+takeout_dir = "外した"                          # files taken out of a person whose person is unknown: this folder under Pre
 
 [analysis]
 frame_interval_s = 5.0
@@ -35,6 +36,12 @@ cluster_sim = 0.45      # faces this alike or more (cosine, average linkage) are
 multi_share = 0.3       # a group holding this share of a folder's faced files counts as one of its people
 cluster_majority = 0.7  # a folder whose largest group holds this share is one person's
 min_faced_files = 3     # fewer faced files than this: the faces say too little about the folder
+# merge and outlier candidates (match-people; the old pmm's [people], per folder there, per person here)
+reps_per_person = 8         # each person's representative faces, compared with other people's
+knn_k = 50                  # neighbours looked at for each representative face when gathering pairs
+partners_per_person = 10    # at most this many merge candidates per person
+propose_threshold = 0.50    # this alike or more: a merge candidate 「普通」
+review_threshold = 0.35     # this alike or more: 「要注意」; below, not shown
 
 [lookup]
 high = 0.7          # this alike or more: 「高」

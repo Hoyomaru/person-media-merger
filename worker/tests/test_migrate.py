@@ -188,7 +188,7 @@ def test_migrate_carries_over_the_analysis_and_nothing_else(old, new_data, out):
         for table in ("persons", "folders", "verdicts", "move_log"):
             assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
         meta = dict(conn.execute("SELECT key, value FROM meta"))
-        assert meta["schema_version"] == "1"
+        assert meta["schema_version"] == db.SCHEMA_VERSION
         assert meta[scan.FP_SETTINGS_KEY] == scan.fp_settings_json(settings("人物"))
         source = json.loads(meta[migrate.MIGRATED_KEY])
         assert source["counts"] == counts and source["framegrab_skipped"] == 1
