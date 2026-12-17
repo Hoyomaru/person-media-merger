@@ -1,7 +1,8 @@
-"""match-people --what pre (design doc 4.3): made-up files under tmp_path, with made-up face vectors written straight
+"""match-people (design doc 4.3), the candidates of the files to sort and the persons' representative faces: made-up files under tmp_path, with made-up face vectors written straight
 into the DB and the face feature store (no pictures, no models), and the folder roles set by hand."""
 
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ from pmm_worker.cancel import CancelWatch
 from pmm_worker.dims import FACE_DIM
 from pmm_worker.errors import Cancelled
 from pmm_worker.knn import cpu_top_k, top_k
+from pmm_worker.people.faces import FaceSet
 from pmm_worker.people.match import file_top_people
 
 PERSON_ROOT, PRE = "人物", "Pre"
@@ -274,8 +276,113 @@ def test_pairs_and_outliers_are_not_made_yet(env):
     assert len(warns) == 2 and "pairs" in warns[0]["message"] and "outliers" in warns[1]["message"]
     assert report.summary()["pairs"] is None and report.summary()["pre"]["files"] == 10
     only = env.run(what={"pairs"})
-    assert only.pre is None
+    assert only.pre is None and only.reps is not None
     assert env.conn.execute("SELECT COUNT(*) FROM match_candidates").fetchone()[0] > 0  # left as they were
+
+
+def reps_of(env: Env, person: int) -> list[tuple[int, str]]:
+    """(rank, the file's rel_path) of a person's representative faces."""
+    return [
+        (rank, rel)
+        for rank, rel in env.conn.execute(
+            "SELECT r.rank, f.rel_path FROM person_reps r JOIN faces fc ON fc.id = r.face_id"
+            " JOIN files f ON f.id = fc.file_id WHERE r.person_id=? ORDER BY r.rank",
+            (person,),
+        )
+    ]
+
+
+def build_reps(env: Env) -> dict[str, int]:
+    """P: 6 files of P's face, 2 of another face (Q) and 1 with both. R: 3 files, and M (merged into R) 2 more.
+    E: no faces."""
+    for i in range(6):
+        env.file(PERSON_ROOT, f"P\\p{i}.jpg", "P")
+    env.file(PERSON_ROOT, "P\\q0.jpg", "Q")
+    env.file(PERSON_ROOT, "P\\q1.jpg", "Q")
+    env.file(PERSON_ROOT, "P\\pq.jpg", "Q", "P")
+    for i in range(3):
+        env.file(PERSON_ROOT, f"R\\r{i}.jpg", "R")
+    env.file(PERSON_ROOT, "M\\m0.jpg", "R")
+    env.file(PERSON_ROOT, "M\\m1.jpg", "R")
+    env.file(PERSON_ROOT, "E\\e.jpg")
+    env.file(PRE, "p.jpg", "P")
+    env.analyse()
+    env.role("", "category")
+    ids = {name: env.person(name, name) for name in ("P", "R", "M", "E")}
+    env.conn.execute("UPDATE persons SET merged_into=? WHERE id=?", (ids["R"], ids["M"]))
+    return ids
+
+
+def test_reps_come_from_the_persons_largest_group(env):
+    ids = build_reps(env)
+    # the best-quality face of P's comes first
+    best = env.conn.execute(
+        "SELECT fc.id FROM faces fc JOIN files f ON f.id = fc.file_id WHERE f.rel_path='P\\p3.jpg'"
+    ).fetchone()[0]
+    env.conn.execute("UPDATE faces SET det_score=0.99 WHERE id=?", (best,))
+    report = env.run(what={"pairs"})
+    p = reps_of(env, ids["P"])
+    assert [r for r, _ in p] == list(range(1, 8))  # one per file of P's group: 6 + pq
+    assert p[0][1] == "P\\p3.jpg"
+    assert {rel for _, rel in p} == {f"P\\p{i}.jpg" for i in range(6)} | {"P\\pq.jpg"}
+    # the face of pq.jpg picked is P's, not Q's
+    pq_face = env.conn.execute(
+        "SELECT r.face_id FROM person_reps r JOIN faces fc ON fc.id = r.face_id JOIN files f ON f.id = fc.file_id"
+        " WHERE f.rel_path='P\\pq.jpg'"
+    ).fetchone()[0]
+    first_pq = env.conn.execute(
+        "SELECT MIN(fc.id) FROM faces fc JOIN files f ON f.id = fc.file_id WHERE f.rel_path='P\\pq.jpg'"
+    ).fetchone()[0]
+    assert pq_face == first_pq + 1  # pq.jpg's faces were written Q then P
+    # a merged person's files are the person it was merged into; a person without faces gets nothing
+    assert {rel for _, rel in reps_of(env, ids["R"])} == {"R\\r0.jpg", "R\\r1.jpg", "R\\r2.jpg", "M\\m0.jpg", "M\\m1.jpg"}
+    assert reps_of(env, ids["M"]) == [] and reps_of(env, ids["E"]) == []
+    assert report.reps == {"persons": 2, "faces": 12} and report.pre is None
+    assert {r[0] for r in env.conn.execute("SELECT run_id FROM person_reps")} == {env.run_id}
+    assert env.conn.execute("SELECT COUNT(*) FROM match_candidates").fetchone()[0] == 0  # pre not asked for
+
+
+def test_reps_per_person_caps_them_and_a_run_rebuilds_them_whole(env):
+    ids = build_reps(env)
+    env.run(what={"outliers"})
+    env.conn.execute("INSERT INTO person_reps VALUES (999, 1, 1, ?)", (env.run_id,))
+    env.settings = replace(env.settings, people=replace(env.settings.people, reps_per_person=3))
+    env.run(what={"pairs", "outliers"})
+    assert [r for r, _ in reps_of(env, ids["P"])] == [1, 2, 3]
+    assert [r for r, _ in reps_of(env, ids["R"])] == [1, 2, 3]
+    assert env.conn.execute("SELECT COUNT(*) FROM person_reps WHERE person_id=999").fetchone()[0] == 0
+    # pre alone leaves them as they are
+    before = env.conn.execute("SELECT * FROM person_reps ORDER BY person_id, rank").fetchall()
+    report = env.run(what={"pre"})
+    assert report.reps is None
+    assert env.conn.execute("SELECT * FROM person_reps ORDER BY person_id, rank").fetchall() == before
+
+
+def test_cancel_writes_no_reps(env):
+    build_reps(env)
+    env.run(what={"pairs"})
+    before = env.conn.execute("SELECT * FROM person_reps ORDER BY person_id, rank").fetchall()
+    cancel = CancelWatch()
+    cancel.cancel()
+    with pytest.raises(Cancelled):
+        env.run(what={"pre", "pairs"}, cancel=cancel)
+    assert env.conn.execute("SELECT * FROM person_reps ORDER BY person_id, rank").fetchall() == before
+
+
+def test_person_reps_picks_from_the_largest_group():
+    a, b = unit((0, 1)), unit((1, 1))
+    vecs = np.stack([b, a, unit((0, 1), (2, 0.1)), unit((0, 1), (3, 0.1)), b]).astype(np.float32)
+    faces = FaceSet(
+        np.arange(10, 15, dtype=np.int64),
+        np.array([1, 2, 3, 4, 5], np.int64),
+        np.array([0.99, 0.5, 0.6, 0.7, 0.4], np.float32),
+        vecs,
+    )
+    # the a-like rows (1, 2, 3) outnumber the b-like ones (0, 4) though row 0 is the best face of all; within them the
+    # best first (3), then the one least like it (2)
+    assert match_people.person_reps(faces, 0.5, 8) == [3, 2, 1]
+    assert match_people.person_reps(faces, 0.5, 1) == [3]
+    assert match_people.person_reps(faces.take([]), 0.5, 8) == []
 
 
 def test_nothing_to_compare(env):
