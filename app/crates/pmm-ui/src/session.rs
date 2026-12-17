@@ -674,6 +674,37 @@ impl Session {
         (n.at.elapsed() < UNDO_SHOWN).then_some(n.batch).flatten()
     }
 
+    /// `Ctrl+Z` on 振り分け and the small window: the move just made while 「元に戻す」 shows under it, else the
+    /// newest operation still in effect, as on 「記録」 (the owner checks the move in Explorer first, which takes
+    /// longer than the offer stays).
+    pub fn undo_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(batch) = self.undo_offer() {
+            self.undo(batch, cx);
+            return;
+        }
+        if !self.moves_for_real() {
+            self.set_note(
+                "ファイルを動かさない設定なので、戻すこともしません".into(),
+                None,
+                true,
+            );
+            cx.notify();
+            return;
+        }
+        let newest = pmm_db::reads::newest_in_effect(&self.ro.lock().unwrap());
+        match newest {
+            Ok(Some(batch)) => self.undo(batch, cx),
+            Ok(None) => {
+                self.set_note("戻すものがありません".into(), None, false);
+                cx.notify();
+            }
+            Err(e) => {
+                self.set_note(format!("記録を読めません: {e}"), None, true);
+                cx.notify();
+            }
+        }
+    }
+
     fn set_note(&mut self, text: String, batch: Option<i64>, error: bool) {
         self.note = Some(Note {
             text,

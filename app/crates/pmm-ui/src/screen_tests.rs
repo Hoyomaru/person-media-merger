@@ -89,6 +89,40 @@ fn the_watch_window_moves_to_a_candidate_and_takes_it_back() {
 }
 
 #[test]
+fn ctrl_z_takes_the_move_back_after_the_offer_is_gone() {
+    // the owner checks the move in Explorer first, which takes longer than 「元に戻す」 stays
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "undo-late");
+    let mut win = watch(&mut app, &s, &t);
+    let shoot = t.nas().join("Pre").join("撮影");
+    let dest = t.nas().join("人物別").join("山田");
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(dest.join("a.jpg").is_file());
+    app.update(|cx| s.update(cx, |s, _| s.note = None));
+    assert_eq!(app.read(|cx| s.read(cx).undo_offer()), None);
+
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert!(shoot.join("a.jpg").is_file() && shoot.join("b.jpg").is_file());
+    assert!(!dest.join("a.jpg").exists());
+    app.read(|cx| {
+        let n = s.read(cx).note.as_ref().unwrap();
+        assert!(n.text.starts_with("操作 1 を戻しました"), "{}", n.text);
+    });
+
+    // nothing left in effect: says so, moves nothing
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    app.read(|cx| {
+        assert_eq!(
+            s.read(cx).note.as_ref().unwrap().text,
+            "戻すものがありません"
+        )
+    });
+}
+
+#[test]
 fn nothing_moves_while_a_scan_runs_or_waits() {
     let mut app = TestApp::new();
     let (t, mut parts) = test_support::make("scan-blocks");

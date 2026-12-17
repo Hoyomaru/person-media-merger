@@ -108,6 +108,15 @@ pub fn batches(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<Batch>> 
     .collect()
 }
 
+/// The newest operation with a step still in effect (done, or an undo that failed): what `Ctrl+Z` takes back.
+pub fn newest_in_effect(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT MAX(batch) FROM move_log WHERE state IN ('done', 'undo_failed')",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// One step of an operation (a `move_log` row).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {

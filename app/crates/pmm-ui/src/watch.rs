@@ -5,7 +5,7 @@
 //!
 //! Keys while it has the focus: `1` `2` `3` move to that candidate, `N` opens the next folder with a candidate
 //! in Explorer, `M` (「メインで開く」) shows the same folder on the main window's 振り分け screen, `Ctrl+Z` takes
-//! back the move just made. A move says what it did in one line, with 「元に戻す」 for a few seconds.
+//! back the move just made (later, the newest operation still in effect, as on 「記録」). A move says what it did in one line, with 「元に戻す」 for a few seconds.
 
 use std::time::Duration;
 
@@ -193,10 +193,7 @@ impl WatchWindow {
     }
 
     pub fn undo_last(&mut self, cx: &mut Context<Self>) {
-        let offer = self.session.read(cx).undo_offer();
-        if let Some(batch) = offer {
-            self.session.update(cx, |s, cx| s.undo(batch, cx));
-        }
+        self.session.update(cx, |s, cx| s.undo_last(cx));
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
