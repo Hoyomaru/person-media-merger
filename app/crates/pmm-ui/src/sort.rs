@@ -339,13 +339,15 @@ impl SortScreen {
     }
 
     fn show_files(&mut self, index: &SortIndex, cx: &mut Context<Self>) {
-        let rest = self.rest;
+        // 「残り」 hides the files that have a candidate, except in a folder without a decisive one (決め手なし):
+        // the folder is listed there, so its files are all shown, to be moved one by one
+        let hide_candidates = self.rest && self.view.has_candidate;
         self.shown = self
             .view
             .files
             .iter()
             .copied()
-            .filter(|f| !rest || !index.file_has_candidate(*f))
+            .filter(|f| !hide_candidates || !index.file_has_candidate(*f))
             .collect();
         let badges = self
             .shown
