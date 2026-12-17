@@ -27,7 +27,7 @@ from PIL import Image, ImageOps
 from pmm_worker.analysis.pipeline import is_transient
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.config import Settings
-from pmm_worker.media.frames import iter_keyframes
+from pmm_worker.media.frames import SEEK_TOLERANCE_S, decode_window, iter_keyframes
 from pmm_worker.protocol import Emitter
 
 pillow_heif.register_heif_opener()
@@ -36,6 +36,7 @@ DEFAULT_SIZE = 160
 MAX_SIZE = 1024
 JPEG_QUALITY = 90
 PTS_TOLERANCE_S = 0.05  # the very frame the analysis took, never a neighbour
+_NUDGE_S = 1e-6  # far above a float's error on pts, far below a tick of any usual time base
 
 
 def crop_path(data_dir: Path, face_id: int, size: int) -> Path:
@@ -83,9 +84,17 @@ def _image(path: str) -> np.ndarray:
 
 
 def _video_frame(path: str, pts: float) -> np.ndarray:
-    for got, rgb in iter_keyframes(path, [pts]):
+    """The frame the analysis took at `pts` (a keyframe, as iter_keyframes gave it).
+
+    First the cheap way: seek to that keyframe. The seek is nudged past `pts` because `pts` is a float of
+    ticks * time base, and turning it back into ticks truncates; about a third of the time (time base 1/90000,
+    1/30000, 1/600) that lands one tick early, and the seek then finds the keyframe before. Containers that seek
+    imprecisely (MPEG-TS) still land on an earlier keyframe; then decode on from it to the frame at `pts`."""
+    for got, rgb in iter_keyframes(path, [pts + _NUDGE_S]):
         if abs(got - pts) < PTS_TOLERANCE_S:
             return rgb
+    for _, rgb in decode_window(path, pts - SEEK_TOLERANCE_S, pts + SEEK_TOLERANCE_S):
+        return rgb
     raise _Failed("解析したときのコマが動画から取り出せませんでした")
 
 
