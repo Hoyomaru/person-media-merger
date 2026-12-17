@@ -1,0 +1,49 @@
+﻿# Runs the app's 「全部まとめて」 unattended: pmm.exe --data-dir DIR --run-all (scan → analysis → roles → persons →
+# candidates; nothing is moved). The nightly task made by scripts\register_nightly_app.ps1 calls this.
+#   powershell -ExecutionPolicy Bypass -File scripts\nightly_app.ps1 -DataDir D:\Tools\pmm-data
+# - What it did is in DIR\logs\run-all.log (the workers' own log in DIR\logs\worker.log).
+# - It does not start while the app is open (the owner may be moving files; a scan meanwhile could cross a move).
+# - If a step stops, a message is shown to the logged-on user (msg.exe) with the log's place.
+# - The result of the last run is kept in DIR\logs\nightly.json.
+param([Parameter(Mandatory = $true)][string]$DataDir)
+$ErrorActionPreference = 'Stop'
+$project = Split-Path -Parent $PSScriptRoot
+$pmm = Join-Path $project 'app\target\release\pmm.exe'
+$logs = Join-Path $DataDir 'logs'
+$statePath = Join-Path $logs 'nightly.json'
+$logPath = Join-Path $logs 'run-all.log'
+
+function Save-State([string]$status, [int]$code, [string]$note) {
+  New-Item -ItemType Directory -Force -Path $logs | Out-Null
+  $o = [ordered]@{ at = (Get-Date).ToString('s'); status = $status; exit_code = $code; note = $note }
+  [IO.File]::WriteAllText($statePath, ($o | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+}
+function Show-Message([string]$text) {
+  try { & msg.exe $env:USERNAME /TIME:86400 $text } catch { }
+}
+
+$open = @(Get-CimInstance Win32_Process -Filter "Name = 'pmm.exe'" |
+  Where-Object { $_.CommandLine -notmatch '--run-all' })
+if ($open.Count) {
+  Save-State 'skipped' 0 "pmm が開いていたため、始めませんでした（pid $($open.ProcessId -join ', ')）"
+  exit 0
+}
+
+if (-not (Test-Path -LiteralPath $pmm)) {
+  Save-State 'failed' 2 "pmm.exe が見つかりません: $pmm"
+  Show-Message "pmm の夜間の取り込みを始められませんでした。pmm.exe が見つかりません: $pmm"
+  exit 2
+}
+
+$p = Start-Process -FilePath $pmm -ArgumentList @('--data-dir', "`"$DataDir`"", '--run-all') `
+  -WorkingDirectory $project -WindowStyle Hidden -Wait -PassThru
+$code = $p.ExitCode
+if ($code -eq 0) {
+  Save-State 'ok' 0 "記録: $logPath"
+} elseif ($code -eq 6) {
+  Save-State 'skipped' 6 "別のワーカーが動いていたため、途中で止めました。記録: $logPath"
+} else {
+  Save-State 'failed' $code "記録: $logPath"
+  Show-Message "pmm の夜間の取り込みが止まりました（終了コード $code）。`n記録: $logPath`n「処理」画面の「全部まとめて」で、もう一度流せます。"
+}
+exit $code

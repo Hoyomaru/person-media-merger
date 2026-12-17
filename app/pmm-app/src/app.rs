@@ -35,6 +35,18 @@ fn worker_above(start: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// `pmm --data-dir DIR --run-all`: 「全部まとめて」 without a window (the nightly task), then exit with its code.
+pub fn run_all(data_dir: &Path, worker: Option<PathBuf>) -> i32 {
+    let Some(worker) = find_worker(worker) else {
+        eprintln!("pmm-worker が見つかりません（--worker で場所を指定してください）");
+        return 2;
+    };
+    match pmm_ui::headless::run_all(data_dir, &worker) {
+        Ok(r) => r.exit_code(),
+        Err(_) => 2,
+    }
+}
+
 fn find_worker(given: Option<PathBuf>) -> Option<WorkerCommand> {
     let program = given.or_else(|| {
         let exe = std::env::current_exe().ok();
