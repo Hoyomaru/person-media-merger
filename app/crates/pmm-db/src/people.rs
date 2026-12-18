@@ -120,6 +120,62 @@ pub fn outliers(conn: &Connection) -> rusqlite::Result<HashMap<i64, Outlier>> {
     .collect()
 }
 
+/// A `person_pairs` row: two persons who look like the same one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pair {
+    /// as they stood when match-people ran
+    pub a: i64,
+    pub b: i64,
+    pub score: f64,
+    /// of the `n_reps` representatives of the one with fewer, how many look like one of the other's
+    pub n_matched: i64,
+    pub n_reps: i64,
+    /// the most alike pair of faces
+    pub a_face: Option<i64>,
+    pub b_face: Option<i64>,
+}
+
+/// The pairs, the most alike first.
+pub fn pairs(conn: &Connection) -> rusqlite::Result<Vec<Pair>> {
+    conn.prepare_cached(
+        "SELECT a_person, b_person, score, COALESCE(n_matched, 0), COALESCE(n_reps, 0), a_face_id, b_face_id
+         FROM person_pairs ORDER BY score DESC, a_person, b_person",
+    )?
+    .query_map([], |r| {
+        Ok(Pair {
+            a: r.get(0)?,
+            b: r.get(1)?,
+            score: r.get(2)?,
+            n_matched: r.get(3)?,
+            n_reps: r.get(4)?,
+            a_face: r.get(5)?,
+            b_face: r.get(6)?,
+        })
+    })?
+    .collect()
+}
+
+/// Each person's representative faces still there, the best first.
+pub fn reps(conn: &Connection) -> rusqlite::Result<HashMap<i64, Vec<i64>>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT r.person_id, r.face_id FROM person_reps r JOIN faces a ON a.id = r.face_id
+         ORDER BY r.person_id, r.rank",
+    )?;
+    let mut out: HashMap<i64, Vec<i64>> = HashMap::new();
+    for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (person, face) = row?;
+        out.entry(person).or_default().push(face);
+    }
+    Ok(out)
+}
+
+/// The names of the persons merged away.
+pub fn merged_names(conn: &Connection) -> rusqlite::Result<HashMap<i64, String>> {
+    conn.prepare_cached("SELECT id, name FROM persons WHERE merged_into IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

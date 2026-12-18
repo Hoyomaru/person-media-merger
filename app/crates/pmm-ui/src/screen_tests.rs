@@ -1136,8 +1136,10 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.simulate_keystrokes("ctrl-8");
     win.read(|m, _| assert_eq!(m.screen, Screen::Record));
     // a screen not made yet does nothing
-    win.simulate_keystrokes("ctrl-4");
+    win.simulate_keystrokes("ctrl-6");
     win.read(|m, _| assert_eq!(m.screen, Screen::Record));
+    win.simulate_keystrokes("ctrl-4");
+    win.read(|m, _| assert_eq!(m.screen, Screen::Pairs));
     win.simulate_keystrokes("ctrl-1");
     win.read(|m, _| assert_eq!(m.screen, Screen::Sort));
     win.simulate_keystrokes("ctrl-9");
@@ -1651,6 +1653,179 @@ fn x_takes_outliers_out_to_the_one_they_look_more_like_first() {
     press(&mut app, &mut win, "home space space enter");
     let opened = win.read(|m, cx| m.outliers.read(cx).opened.clone());
     assert!(opened.is_some_and(|p| p.starts_with(base.join("山田"))));
+}
+
+/// [`people_to_change`] with Eve (歌手, e.jpg) on the 統合候補 screen: 山田 and Sato (0.6), and Sato and Eve (0.4).
+fn pairs(app: &mut TestApp, name: &str) -> (Temp, Entity<Session>, TestAppWindow<MainWindow>) {
+    let (t, s, mut win) = people_to_change(app, name);
+    let eve = t.nas().join("人物別").join("歌手").join("Eve");
+    std::fs::create_dir_all(&eve).unwrap();
+    std::fs::write(eve.join("a.jpg"), "e").unwrap();
+    rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO persons (id, name, created_at) VALUES (3, 'Eve', 't');
+             INSERT INTO folders (root, rel_dir, role, person_id, is_primary) VALUES ('人物別', '歌手\\Eve', 'person', 3, 1);
+             INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES
+                 (15, '人物別', '歌手\\Eve\\a.jpg', 'image', 'done');
+             INSERT INTO person_pairs VALUES (1, 2, 0.6, 3, 4, NULL, NULL, 1), (2, 3, 0.4, 1, 4, NULL, NULL, 1);",
+        )
+        .unwrap();
+    app.update(|cx| s.update(cx, |s, cx| s.reload(cx)));
+    app.run_until_parked();
+    press(app, &mut win, "ctrl-4");
+    (t, s, win)
+}
+
+/// The pairs listed, and the place of the one shown.
+fn two(win: &TestAppWindow<MainWindow>) -> (Vec<String>, Option<usize>) {
+    win.read(|m, cx| {
+        let p = m.pairs.read(cx);
+        let names = p.listed().into_iter().map(|(a, b)| format!("{a}-{b}"));
+        (names.collect(), p.at())
+    })
+}
+
+#[test]
+fn n_and_s_decide_about_pairs_and_ctrl_z_takes_them_back_in_turn() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = pairs(&mut app, "pairs-n");
+    let both = ["山田-Sato", "Sato-Eve"].map(String::from).to_vec();
+    assert_eq!(two(&win), (both.clone(), Some(0)), "more files first");
+    press(&mut app, &mut win, "right right");
+    assert_eq!(two(&win).1, Some(1));
+    press(&mut app, &mut win, "left enter");
+    let opened = win.read(|m, cx| m.pairs.read(cx).opened.clone());
+    let base = t.nas().join("人物別");
+    assert_eq!(opened, [base.join("山田"), base.join("女優").join("Sato")]);
+
+    // S: the next one is shown; V shows it again, and S there takes it back
+    press(&mut app, &mut win, "s");
+    assert_eq!(two(&win), (vec!["Sato-Eve".into()], Some(0)));
+    press(&mut app, &mut win, "v home s v");
+    assert_eq!(two(&win).0, both, "where it was");
+
+    // N: written as match-people reads it, so it is no pair again
+    let different = |app: &TestApp| {
+        let ro = app.read(|cx| s.read(cx).ro());
+        let got = pmm_db::verdicts::different(&ro.lock().unwrap()).unwrap();
+        got.into_iter().collect::<Vec<_>>()
+    };
+    press(&mut app, &mut win, "home n");
+    assert_eq!(different(&app), [(1, 2)]);
+    assert_eq!(
+        note(&app, &s),
+        "「山田」と「Sato」を別人にしました（Ctrl+Z で戻せます）"
+    );
+    assert_eq!(two(&win), (vec!["Sato-Eve".into()], Some(0)));
+    press(&mut app, &mut win, "s");
+    assert_eq!(two(&win), (vec![], None));
+    press(&mut app, &mut win, "y n s enter");
+
+    press(&mut app, &mut win, "ctrl-z");
+    assert_eq!((two(&win).0.len(), different(&app).len()), (1, 1));
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(different(&app).is_empty());
+    press(&mut app, &mut win, "ctrl-z");
+    assert_eq!(note(&app, &s), "戻すものがありません");
+    assert_eq!(two(&win).0, both);
+}
+
+#[test]
+fn y_merges_two_persons_and_ctrl_z_makes_them_two_again() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = pairs(&mut app, "pairs-y");
+    let base = t.nas().join("人物別");
+    let asking = |win: &TestAppWindow<MainWindow>| {
+        win.read(|m, cx| {
+            let b = m.pairs.read(cx).asking()?.read(cx);
+            let (keep, away) = b.chosen();
+            Some((keep.name.clone(), away.name.clone()))
+        })
+    };
+    // the one with more files stays; Esc does nothing, and the screen has the keys again
+    press(&mut app, &mut win, "y");
+    assert_eq!(asking(&win), Some(("山田".into(), "Sato".into())));
+    press(&mut app, &mut win, "right n escape right");
+    assert_eq!((asking(&win), two(&win)), (None, (two(&win).0, Some(1))));
+
+    // the other one stays: the files go there with their subfolders, and the pair with Eve is 山田's too
+    press(&mut app, &mut win, "left y down");
+    assert_eq!(asking(&win), Some(("Sato".into(), "山田".into())));
+    press(&mut app, &mut win, "enter");
+    let sato = base.join("女優").join("Sato");
+    assert!(sato.join("a.jpg.xmp").is_file() && sato.join("旅行").join("c.jpg").is_file());
+    assert!(!base.join("山田").exists());
+    assert_eq!(note(&app, &s), "「山田」を「Sato」に統合し、3 件移しました");
+    assert_eq!(two(&win), (vec!["Sato-Eve".into()], Some(0)));
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(base.join("山田\\旅行\\c.jpg").is_file() && !sato.join("a.jpg").exists());
+    assert!(note(&app, &s).contains("元どおり別々に"));
+    press(&mut app, &mut win, "ctrl-2 ctrl-4");
+    assert_eq!(two(&win).0, ["山田-Sato", "Sato-Eve"]);
+
+    // --dry-moves: nothing is moved or written
+    app.update(|cx| s.update(cx, |s, _| s.dry_moves = true));
+    press(&mut app, &mut win, "y enter");
+    assert!(note(&app, &s).contains("予定です（動かしていません）"));
+    assert_eq!(two(&win).0.len(), 2);
+    assert!(sato.join("d.jpg").is_file());
+}
+
+#[test]
+fn a_merge_that_could_not_move_waits_at_the_head() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = pairs(&mut app, "pairs-wait");
+    let base = t.nas().join("人物別");
+    let sato = base.join("女優").join("Sato");
+    // 山田's folder is not there for now (as when the two are on different datasets, nothing can go to it)
+    std::fs::rename(base.join("山田"), base.join("別の所")).unwrap();
+    std::fs::write(base.join("山田"), "in the way").unwrap();
+    press(&mut app, &mut win, "y enter");
+    let said = note(&app, &s);
+    assert!(said.contains("1 件はまだ移せていません"), "{said}");
+    assert!(sato.join("d.jpg").is_file());
+    let waits = |win: &TestAppWindow<MainWindow>| {
+        win.read(|m, cx| {
+            m.pairs
+                .read(cx)
+                .pair()
+                .is_some_and(|p| p.likeness.is_none())
+        })
+    };
+    let merged = |app: &TestApp| {
+        let ro = app.read(|cx| s.read(cx).ro());
+        let got = pmm_db::verdicts::merged(&ro.lock().unwrap()).unwrap();
+        got.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!((waits(&win), merged(&app)), (true, vec![(2, 1)]));
+    press(&mut app, &mut win, "ctrl-2 ctrl-4 home");
+    assert_eq!(two(&win).0, ["山田-Sato", "山田-Eve"]);
+
+    // Ctrl+Z takes the decision back, though nothing moved
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(merged(&app).is_empty() && !waits(&win));
+    // N on one that waits does the same, and Ctrl+Z then merges them again
+    press(&mut app, &mut win, "ctrl-2 ctrl-4 home y enter n");
+    assert_eq!(
+        (merged(&app), note(&app, &s)),
+        (vec![], "「Sato」と「山田」の統合をやめました".into())
+    );
+    press(&mut app, &mut win, "ctrl-z");
+    assert_eq!(merged(&app), [(2, 1)]);
+
+    // Y again once the folder is back: what waited goes, and one Ctrl+Z undoes it with the decision
+    std::fs::remove_file(base.join("山田")).unwrap();
+    std::fs::rename(base.join("別の所"), base.join("山田")).unwrap();
+    press(&mut app, &mut win, "ctrl-2 ctrl-4 home y");
+    win.read(|m, cx| assert!(m.pairs.read(cx).asking().is_none()));
+    assert!(base.join("山田\\d.jpg").is_file() && !sato.exists());
+    assert_eq!(
+        note(&app, &s),
+        "「Sato」の残りから 1 件を「山田」へ移しました"
+    );
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(sato.join("d.jpg").is_file() && merged(&app).is_empty());
 }
 
 #[test]

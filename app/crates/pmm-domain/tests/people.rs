@@ -308,7 +308,7 @@ fn a_merge_keeps_the_subfolders_and_is_undone_with_its_decision() {
     assert!(!Path::new(&env.p(r"p\g2\Bob")).exists());
     assert_eq!(people::waiting(&env.conn).unwrap(), []);
     assert!(
-        people::unmerge(&mut env.conn, 2)
+        people::unmerge(&mut env.conn, &env.settings, 2)
             .unwrap_err()
             .contains("先に移動を戻して")
     );
@@ -405,6 +405,8 @@ fn what_did_not_move_waits_and_a_second_run_takes_it() {
     std::fs::write(env.p(r"p\g1\Alice\c.jpg"), "other").unwrap();
     let r = pmm_fs::run(&mut env.conn, &env.settings, &plan, people::MERGE).unwrap();
     assert_eq!((r.moved, r.failed.len()), (1, 1));
+    let e = people::unmerge(&mut env.conn, &env.settings, 2).unwrap_err();
+    assert!(e.contains("一部"), "{e}");
     assert_eq!(people::waiting(&env.conn).unwrap(), [(2, 1)]);
     std::fs::remove_file(env.p(r"p\g1\Alice\c.jpg")).unwrap();
 
@@ -435,8 +437,8 @@ fn a_decision_alone_is_taken_back_and_bad_merges_are_refused() {
             "{keep} {away}"
         );
     }
-    people::unmerge(&mut env.conn, 2).unwrap();
-    assert!(people::unmerge(&mut env.conn, 2).is_err());
+    people::unmerge(&mut env.conn, &env.settings, 2).unwrap();
+    assert!(people::unmerge(&mut env.conn, &env.settings, 2).is_err());
     assert_eq!(env.rows(), rows);
     for (keep, away) in [(1, 3), (3, 1)] {
         let e = people::plan_merge(&env.conn, &env.settings, keep, away).unwrap_err();

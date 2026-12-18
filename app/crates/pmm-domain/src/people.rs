@@ -165,7 +165,7 @@ fn homes(
         .collect()
 }
 
-/// How many photos and videos the person has.
+/// How many photos and videos the person has in their folders (and in those of who was merged into them).
 fn count_files(conn: &Connection, settings: &Settings, person: i64) -> Result<usize, String> {
     let ids = with_merged(conn, person).map_err(db_error)?;
     let mut files = HashSet::new();
@@ -218,9 +218,9 @@ pub fn merge(
     tx.commit().map_err(db_error)
 }
 
-/// Take back the decision that `away` is someone else. Refused while what was theirs is with the other person:
-/// the move is undone first ([`undo_merge`] does both).
-pub fn unmerge(conn: &mut Connection, away: i64) -> Result<(), String> {
+/// Take back the decision that `away` is someone else. Refused while what was theirs, or a part of it, is with the
+/// other person: the move is undone first ([`undo_merge`] does both).
+pub fn unmerge(conn: &mut Connection, settings: &Settings, away: i64) -> Result<(), String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
@@ -233,6 +233,14 @@ pub fn unmerge(conn: &mut Connection, away: i64) -> Result<(), String> {
         .map_err(db_error)?;
     if !has_folder {
         return Err("中身が統合先に移っています。先に移動を戻してください".to_owned());
+    }
+    if moved_by_merges(&tx, settings, None)
+        .map_err(db_error)?
+        .contains(&away)
+    {
+        return Err(
+            "中身の一部が統合先に移っています。先に「記録」でその移動を戻してください".to_owned(),
+        );
     }
     let n = tx
         .execute(
@@ -362,6 +370,60 @@ pub fn plan_merge(
     Ok(plan_contents(&srcs, &to.path, &c))
 }
 
+/// What [`merge_and_move`] did.
+#[derive(Debug)]
+pub struct Merged {
+    /// how many photos and videos went to the other person
+    pub moved: usize,
+    /// how many did not
+    pub left: usize,
+    /// the merged-away person still has a folder ([`waiting`])
+    pub waits: bool,
+    /// why something did not go
+    pub why: Option<String>,
+    pub batch: Option<i64>,
+    /// undoing `batch` takes the decision back too; else it is taken back by itself ([`unmerge`])
+    pub with_batch: bool,
+}
+
+/// [`merge`] (unless it is `decided` already), then the move of [`plan_merge`]. Err: nothing was done. A move that
+/// cannot be made is not an error: the decision stays, and the rest waits.
+pub fn merge_and_move(
+    conn: &mut Connection,
+    settings: &Settings,
+    keep: i64,
+    away: i64,
+    decided: bool,
+) -> Result<Merged, String> {
+    let before = count_files(conn, settings, away)?;
+    if !decided {
+        merge(conn, settings, keep, away)?;
+    }
+    let mut batch = None;
+    let why = match plan_merge(conn, settings, keep, away) {
+        Err(e) => Some(e),
+        Ok(plan) => match pmm_fs::run(conn, settings, &plan, MERGE) {
+            Err(e) => Some(e.to_string()),
+            Ok(r) => {
+                batch = r.batch;
+                let failed = r.failed.first().map(|f| f.error.clone());
+                failed.or_else(|| plan.refused.first().map(|r| r.why.clone()))
+            }
+        },
+    };
+    let left = count_files(conn, settings, away).unwrap_or(0);
+    let with_batch =
+        batch.is_some_and(|b| merged_by(conn, settings, b).is_ok_and(|p| p.contains(&away)));
+    Ok(Merged {
+        moved: before.saturating_sub(left),
+        left,
+        waits: waiting(conn).is_ok_and(|w| w.iter().any(|(p, _)| *p == away)),
+        why,
+        batch,
+        with_batch,
+    })
+}
+
 /// The merged-away persons whose folders the steps in effect of `batch` emptied, when it is the move of a merge.
 fn merged_by(conn: &Connection, settings: &Settings, batch: i64) -> rusqlite::Result<Vec<i64>> {
     // a merged folder that was empty from the start leaves only its cleanup
@@ -407,6 +469,26 @@ fn merged_by(conn: &Connection, settings: &Settings, batch: i64) -> rusqlite::Re
     Ok(out.into_iter().collect())
 }
 
+/// The merged-away persons who are with the other by a move in effect, `batch` left out.
+fn moved_by_merges(
+    conn: &Connection,
+    settings: &Settings,
+    batch: Option<i64>,
+) -> rusqlite::Result<HashSet<i64>> {
+    let batches: Vec<i64> = conn
+        .prepare(
+            "SELECT DISTINCT batch FROM move_log WHERE reason = ?1 AND state IN ('done', 'undo_failed') \
+             AND batch IS NOT ?2",
+        )?
+        .query_map(params![MERGE, batch], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = HashSet::new();
+    for b in batches {
+        out.extend(merged_by(conn, settings, b)?);
+    }
+    Ok(out)
+}
+
 /// Undo the operation `batch` as `pmm_fs::undo` does; when it was the move of a merge and all of it went back, the
 /// decision is taken back too, so the two persons are as they were. Returns the persons who are their own again.
 /// Any other operation is simply undone.
@@ -422,17 +504,7 @@ pub fn undo_merge(
         return Ok((report, Vec::new()));
     }
     // another move of the same merge (one run again for what had to wait) is still in effect
-    let mut other = HashSet::new();
-    let batches: Vec<i64> = conn
-        .prepare(
-            "SELECT DISTINCT batch FROM move_log WHERE reason = ?1 AND state IN ('done', 'undo_failed') \
-             AND batch <> ?2",
-        )?
-        .query_map(params![MERGE, batch], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    for b in batches {
-        other.extend(merged_by(conn, settings, b)?);
-    }
+    let other = moved_by_merges(conn, settings, Some(batch))?;
     let back: Vec<i64> = away.into_iter().filter(|p| !other.contains(p)).collect();
     if !back.is_empty() {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
