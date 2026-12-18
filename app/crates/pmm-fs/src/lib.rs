@@ -35,8 +35,12 @@ mod run;
 mod undo;
 pub mod win;
 
+pub use folder::has_name;
 pub use log::{GONE, set_place};
-pub use plan::{Item, Plan, Refused, Sidecar, Step, plan_moves, sidecar_name};
+pub use plan::{
+    Contents, FileRow, Item, Plan, Refused, Sidecar, Step, plan_contents, plan_dir, plan_moves,
+    sidecar_name,
+};
 pub use recover::{Unsure, recover_planned};
 pub use run::{begin, run};
 pub use undo::{UndoError, UndoReport, blockers, undo};

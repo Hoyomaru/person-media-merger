@@ -22,14 +22,18 @@ pub fn begin(
         return Ok(None);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let batch: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(batch), 0) + 1 FROM move_log",
-        [],
-        |r| r.get(0),
-    )?;
+    let batch = next_batch(&tx)?;
     let ids = write_planned(&tx, batch, 1, &plan.steps, reason)?;
     tx.commit()?;
     Ok(Some((batch, ids)))
+}
+
+fn next_batch(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(batch), 0) + 1 FROM move_log",
+        [],
+        |r| r.get(0),
+    )
 }
 
 /// More `planned` rows of `batch` from `first_seq` on (the caller holds the transaction).
@@ -57,8 +61,10 @@ pub fn run(
     reason: &str,
 ) -> rusqlite::Result<Report> {
     let mut report = Report::default();
-    let Some((batch, ids)) = begin(conn, plan, reason)? else {
-        return Ok(report);
+    let (batch, ids) = match begin(conn, plan, reason)? {
+        Some(begun) => begun,
+        None if plan.clean.is_empty() => return Ok(report),
+        None => (next_batch(conn)?, Vec::new()),
     };
     report.batch = Some(batch);
     let results = execute(conn, settings, &ids, &plan.steps)?;
@@ -79,9 +85,13 @@ pub fn run(
             Err(e) => report.failed.push(failure(step, e)),
         }
     }
+    emptied.extend(plan.clean.iter().cloned());
     let next_seq = plan.steps.len() as i64 + 1;
     cleanup::after_moves(conn, settings, batch, next_seq, emptied, &mut report)?;
-    if results.iter().any(Result::is_ok) {
+    if plan.steps.is_empty() && next_batch(conn)? == batch {
+        report.batch = None; // the cleanup found nothing to do: nothing is recorded
+    }
+    if results.iter().any(Result::is_ok) || report.removed_dirs > 0 {
         bump_data_version(conn)?;
     }
     Ok(report)

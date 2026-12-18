@@ -592,7 +592,7 @@ impl Env {
                 dst: self.p(dst),
                 parent: None,
             }],
-            refused: Vec::new(),
+            ..Plan::default()
         }
     }
 

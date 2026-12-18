@@ -1,0 +1,536 @@
+//! The owner's operations on persons (design doc 2.4): renaming, changing the category, merging two into one, and
+//! taking files out. Each gives a [`Plan`] for `pmm_fs::run` (shown as it is under `--dry-moves`), or says why it
+//! cannot (the text for the screen).
+//!
+//! A merge is two operations. [`merge`] records the decision (`persons.merged_into`), and [`plan_merge`] moves
+//! what is in the merged-away person's folders. The folders keep their person, who leads to the other through
+//! `merged_into`: whatever could not be moved stays a folder of the merged person ([`waiting`]), and taking the
+//! decision back ([`unmerge`]) makes the two as they were.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+use pmm_core::config::{RootKind, Settings};
+use pmm_core::naming::{check_name, name_key};
+use pmm_core::paths::{join, path_key};
+use pmm_fs::{
+    Action, Contents, Item, Plan, Sidecar, UndoError, UndoReport, has_name, plan_contents,
+    plan_dir, plan_moves,
+};
+
+use crate::persons::person_name;
+
+/// `move_log.reason` of each operation (design doc 2.3).
+pub const RENAME: &str = "rename";
+pub const CATEGORY: &str = "category";
+pub const MERGE: &str = "merge";
+pub const TAKE_OUT: &str = "split";
+
+fn db_error(e: rusqlite::Error) -> String {
+    format!("DB を読み書きできません: {e}")
+}
+
+/// A present folder of a person.
+#[derive(Debug, Clone)]
+struct Home {
+    root: String,
+    rel: String,
+    path: String,
+}
+
+fn home(settings: &Settings, root: String, rel: String) -> Result<Home, String> {
+    let base = settings
+        .root(&root)
+        .ok_or_else(|| format!("{root} は設定にありません"))?;
+    let path = join(&base.path, &rel);
+    Ok(Home { root, rel, path })
+}
+
+/// The person's name and the folder their files go to; not for a merged-away one.
+fn primary(conn: &Connection, settings: &Settings, person: i64) -> Result<(String, Home), String> {
+    let row = conn
+        .query_row(
+            "SELECT p.name, p.merged_into, d.root, d.rel_dir FROM persons p \
+             LEFT JOIN folders d ON d.person_id = p.id AND d.is_primary = 1 AND d.present = 1 WHERE p.id = ?1",
+            [person],
+            |r| {
+                let at = r.get::<_, Option<String>>(2)?.zip(r.get(3)?);
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, at))
+            },
+        )
+        .optional()
+        .map_err(db_error)?;
+    let (name, merged, at) = row.ok_or("その人物は記録にありません")?;
+    if merged.is_some() {
+        return Err(format!("{name} は別の人物に統合されています"));
+    }
+    let Some((root, rel)) = at else {
+        return Err(format!("{name} には主フォルダがありません"));
+    };
+    Ok((name, home(settings, root, rel)?))
+}
+
+/// The absolute path of the category folder (`root`, `rel`).
+fn category(
+    conn: &Connection,
+    settings: &Settings,
+    root: &str,
+    rel: &str,
+) -> Result<String, String> {
+    let found = pmm_db::folders::categories(conn).map_err(db_error)?;
+    if !found.iter().any(|(r, d)| r == root && d == rel) {
+        return Err("行き先は分類のフォルダではありません".to_owned());
+    }
+    Ok(home(settings, root.to_owned(), rel.to_owned())?.path)
+}
+
+/// A plan for one whole folder: refused as a whole, it is an error.
+fn whole(plan: Plan) -> Result<Plan, String> {
+    match plan.refused.first() {
+        Some(r) => Err(r.why.clone()),
+        None => Ok(plan),
+    }
+}
+
+/// Rename the person to `name`: their primary folder is renamed, and their name follows it (pmm-fs).
+pub fn plan_rename(
+    conn: &Connection,
+    settings: &Settings,
+    person: i64,
+    name: &str,
+) -> Result<Plan, String> {
+    check_name(name).map_err(|e| e.to_string())?;
+    let (_, at) = primary(conn, settings, person)?;
+    let Some((parent, old)) = at.path.rsplit_once('\\') else {
+        return Err("ルートのフォルダの名前は変えられません".to_owned());
+    };
+    if old == name {
+        return Err("今と同じ名前です".to_owned());
+    }
+    let to = format!("{parent}\\{name}");
+    whole(plan_dir(settings, Action::RenameDir, &at.path, &to))
+}
+
+/// Move the person's primary folder into the category folder (`root`, `rel`).
+pub fn plan_category(
+    conn: &Connection,
+    settings: &Settings,
+    person: i64,
+    root: &str,
+    rel: &str,
+) -> Result<Plan, String> {
+    let (_, at) = primary(conn, settings, person)?;
+    let to = join(
+        &category(conn, settings, root, rel)?,
+        &person_name(&at.root, &at.rel),
+    );
+    if path_key(&to) == path_key(&at.path) {
+        return Err("今と同じ分類です".to_owned());
+    }
+    whole(plan_dir(settings, Action::MoveDir, &at.path, &to))
+}
+
+// ----- merging -----
+
+/// `person` and everyone merged into them.
+fn with_merged(conn: &Connection, person: i64) -> rusqlite::Result<HashSet<i64>> {
+    conn.prepare(
+        "WITH RECURSIVE g(id) AS (SELECT ?1 UNION SELECT p.id FROM persons p JOIN g ON p.merged_into = g.id) \
+         SELECT id FROM g",
+    )?
+    .query_map([person], |r| r.get(0))?
+    .collect()
+}
+
+/// The present folders of `persons`, by root and path.
+fn homes(
+    conn: &Connection,
+    settings: &Settings,
+    persons: &HashSet<i64>,
+) -> Result<Vec<Home>, String> {
+    let rows: Vec<(i64, String, String)> = conn
+        .prepare(
+            "SELECT person_id, root, rel_dir FROM folders \
+             WHERE present = 1 AND role = 'person' AND person_id IS NOT NULL ORDER BY root, rel_dir",
+        )
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+        })
+        .map_err(db_error)?;
+    rows.into_iter()
+        .filter(|(p, ..)| persons.contains(p))
+        .map(|(_, root, rel)| home(settings, root, rel))
+        .collect()
+}
+
+/// How many photos and videos the person has.
+fn count_files(conn: &Connection, settings: &Settings, person: i64) -> Result<usize, String> {
+    let ids = with_merged(conn, person).map_err(db_error)?;
+    let mut files = HashSet::new();
+    for h in homes(conn, settings, &ids)? {
+        let rows = files_below(conn, &h).map_err(db_error)?;
+        files.extend(rows.into_iter().filter(|f| f.media).map(|f| f.id));
+    }
+    Ok(files.len())
+}
+
+/// Which of two persons a merge keeps unless the owner says otherwise: the one with more files (then the older).
+/// Returns (kept, merged away).
+pub fn keep_first(
+    conn: &Connection,
+    settings: &Settings,
+    a: i64,
+    b: i64,
+) -> Result<(i64, i64), String> {
+    let (na, nb) = (
+        count_files(conn, settings, a)?,
+        count_files(conn, settings, b)?,
+    );
+    Ok(if (nb, a) > (na, b) { (b, a) } else { (a, b) })
+}
+
+/// Record that `away` is the same person as `keep` (whose name and category stay). Moves nothing.
+pub fn merge(
+    conn: &mut Connection,
+    settings: &Settings,
+    keep: i64,
+    away: i64,
+) -> Result<(), String> {
+    if keep == away {
+        return Err("同じ人物どうしは統合できません".to_owned());
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    primary(&tx, settings, keep)?;
+    let n = tx
+        .execute(
+            "UPDATE persons SET merged_into = ?2 WHERE id = ?1 AND merged_into IS NULL",
+            [away, keep],
+        )
+        .map_err(db_error)?;
+    if n == 0 {
+        return Err("統合する人物は記録にないか、もう統合されています".to_owned());
+    }
+    pmm_db::bump_data_version(&tx).map_err(db_error)?;
+    tx.commit().map_err(db_error)
+}
+
+/// Take back the decision that `away` is someone else. Refused while what was theirs is with the other person:
+/// the move is undone first ([`undo_merge`] does both).
+pub fn unmerge(conn: &mut Connection, away: i64) -> Result<(), String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    let has_folder: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM folders WHERE person_id = ?1 AND present = 1)",
+            [away],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    if !has_folder {
+        return Err("中身が統合先に移っています。先に移動を戻してください".to_owned());
+    }
+    let n = tx
+        .execute(
+            "UPDATE persons SET merged_into = NULL WHERE id = ?1 AND merged_into IS NOT NULL",
+            [away],
+        )
+        .map_err(db_error)?;
+    if n == 0 {
+        return Err("その人物は統合されていません".to_owned());
+    }
+    pmm_db::bump_data_version(&tx).map_err(db_error)?;
+    tx.commit().map_err(db_error)
+}
+
+/// The merged-away persons who still have a folder (「統合済み・移動待ち」), as (merged away, merged into).
+pub fn waiting(conn: &Connection) -> rusqlite::Result<Vec<(i64, i64)>> {
+    conn.prepare(
+        "SELECT p.id, p.merged_into FROM persons p WHERE p.merged_into IS NOT NULL AND EXISTS \
+         (SELECT 1 FROM folders d WHERE d.person_id = p.id AND d.present = 1) ORDER BY p.id",
+    )?
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+    .collect()
+}
+
+struct FileRow {
+    id: i64,
+    rel: String,
+    parent: Option<i64>,
+    /// a photo or a video
+    media: bool,
+}
+
+/// The present files anywhere below the folder.
+fn files_below(conn: &Connection, h: &Home) -> rusqlite::Result<Vec<FileRow>> {
+    // "a\" up to "a]" (the character after "\") is everything that starts with "a\", by the UNIQUE index
+    let (from, to) = if h.rel.is_empty() {
+        (String::new(), "\u{10ffff}".to_owned())
+    } else {
+        (format!("{}\\", h.rel), format!("{}]", h.rel))
+    };
+    conn.prepare_cached(
+        "SELECT id, rel_path, parent_id, kind IN ('image', 'video') FROM files \
+         WHERE root = ?1 AND rel_path > ?2 AND rel_path < ?3 AND present = 1",
+    )?
+    .query_map(params![h.root, from, to], |r| {
+        Ok(FileRow {
+            id: r.get(0)?,
+            rel: r.get(1)?,
+            parent: r.get(2)?,
+            media: r.get(3)?,
+        })
+    })?
+    .collect()
+}
+
+/// Move what is in the folders of `away` (and of those merged into them earlier) into `keep`'s primary folder,
+/// keeping the subfolders. Run after [`merge`], and again for what had to wait. Parts that cannot go are in
+/// `refused`, and the rest goes.
+pub fn plan_merge(
+    conn: &Connection,
+    settings: &Settings,
+    keep: i64,
+    away: i64,
+) -> Result<Plan, String> {
+    let (_, to) = primary(conn, settings, keep)?;
+    let ids = with_merged(conn, away).map_err(db_error)?;
+    if ids.contains(&keep) {
+        return Err("同じ人物どうしは統合できません".to_owned());
+    }
+    let from = homes(conn, settings, &ids)?;
+    if from.is_empty() {
+        return Err("統合する人物にはフォルダがありません".to_owned());
+    }
+    let to_key = path_key(&to.path);
+    let mut c = Contents {
+        junk: settings
+            .move_
+            .junk_names
+            .iter()
+            .map(|n| name_key(n))
+            .collect(),
+        ..Contents::default()
+    };
+    for h in &from {
+        let key = path_key(&h.path);
+        if key.starts_with(&to_key) || to_key.starts_with(&key) {
+            return Err(format!(
+                "片方のフォルダがもう片方の中にあるので、移せません: {}",
+                h.path
+            ));
+        }
+        for f in files_below(conn, h).map_err(db_error)? {
+            let base = h.path[..h.path.len() - h.rel.len()].trim_end_matches('\\');
+            c.files
+                .insert(path_key(&join(base, &f.rel)), (f.id, f.parent));
+        }
+    }
+    // folders with a role of their own, wherever they are (the plan looks only at those on its way)
+    let roles: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT root, rel_dir FROM folders \
+             WHERE present = 1 AND role IN ('category', 'person', 'group', 'sort') AND rel_dir <> ''",
+        )
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .map_err(db_error)?;
+    let near: Vec<String> = from
+        .iter()
+        .map(|h| path_key(&h.path))
+        .chain([to_key])
+        .collect();
+    for (root, rel) in roles {
+        let Some(root) = settings.root(&root) else {
+            continue;
+        };
+        let key = path_key(&join(&root.path, &rel));
+        if near.iter().any(|n| key != *n && key.starts_with(n)) {
+            c.held.insert(key);
+        }
+    }
+    let srcs: Vec<String> = from.iter().map(|h| h.path.clone()).collect();
+    for s in &srcs {
+        c.held.remove(&path_key(s));
+    }
+    Ok(plan_contents(&srcs, &to.path, &c))
+}
+
+/// The merged-away persons whose folders the steps in effect of `batch` emptied, when it is the move of a merge.
+fn merged_by(conn: &Connection, settings: &Settings, batch: i64) -> rusqlite::Result<Vec<i64>> {
+    // a merged folder that was empty from the start leaves only its cleanup
+    let is_merge: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM move_log WHERE batch = ?1 AND reason = ?2) OR NOT EXISTS \
+         (SELECT 1 FROM move_log WHERE batch = ?1 AND reason <> 'cleanup')",
+        params![batch, MERGE],
+        |r| r.get(0),
+    )?;
+    if !is_merge {
+        return Ok(Vec::new());
+    }
+    let srcs: Vec<String> = conn
+        .prepare(
+            "SELECT src FROM move_log WHERE batch = ?1 AND action <> 'mkdir' \
+             AND state IN ('done', 'undo_failed')",
+        )?
+        .query_map([batch], |r| Ok(path_key(&r.get::<_, String>(0)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let folders: Vec<(i64, i64, String, String)> = conn
+        .prepare(
+            "SELECT p.id, p.merged_into, d.root, d.rel_dir FROM folders d JOIN persons p ON p.id = d.person_id \
+             WHERE p.merged_into IS NOT NULL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut found: HashMap<i64, i64> = HashMap::new();
+    for (id, into, root, rel) in folders {
+        let Some(root) = settings.root(&root) else {
+            continue;
+        };
+        let key = path_key(&join(&root.path, &rel));
+        if srcs.iter().any(|s| s.starts_with(&key)) {
+            found.insert(id, into);
+        }
+    }
+    // someone merged earlier into the one merged here stays with them
+    let out: BTreeSet<i64> = found
+        .iter()
+        .filter(|(_, into)| !found.contains_key(into))
+        .map(|(id, _)| *id)
+        .collect();
+    Ok(out.into_iter().collect())
+}
+
+/// Undo the operation `batch` as `pmm_fs::undo` does; when it was the move of a merge and all of it went back, the
+/// decision is taken back too, so the two persons are as they were. Returns the persons who are their own again.
+/// Any other operation is simply undone.
+pub fn undo_merge(
+    conn: &mut Connection,
+    settings: &Settings,
+    batch: i64,
+) -> Result<(UndoReport, Vec<i64>), UndoError> {
+    let away = merged_by(conn, settings, batch)?;
+    let report = pmm_fs::undo(conn, settings, batch)?;
+    // a folder the move made may stay (something came into it since); what moved must all be back
+    if report.failed.iter().any(|f| f.action != Action::Mkdir) {
+        return Ok((report, Vec::new()));
+    }
+    // another move of the same merge (one run again for what had to wait) is still in effect
+    let mut other = HashSet::new();
+    let batches: Vec<i64> = conn
+        .prepare(
+            "SELECT DISTINCT batch FROM move_log WHERE reason = ?1 AND state IN ('done', 'undo_failed') \
+             AND batch <> ?2",
+        )?
+        .query_map(params![MERGE, batch], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for b in batches {
+        other.extend(merged_by(conn, settings, b)?);
+    }
+    let back: Vec<i64> = away.into_iter().filter(|p| !other.contains(p)).collect();
+    if !back.is_empty() {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for p in &back {
+            tx.execute("UPDATE persons SET merged_into = NULL WHERE id = ?1", [p])?;
+        }
+        pmm_db::bump_data_version(&tx)?;
+        tx.commit()?;
+    }
+    Ok((report, back))
+}
+
+// ----- taking files out -----
+
+/// Where files taken out of a person's folder go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TakeOut {
+    /// into this person's primary folder
+    Person(i64),
+    /// into a new folder `name` in the category folder (`root`, `parent`); the caller makes it a person's
+    New {
+        root: String,
+        parent: String,
+        name: String,
+    },
+    /// into `[move] takeout_dir` of the first `unsorted` root, to be sorted again: whose they are is not known
+    Unsorted,
+}
+
+/// Move `files` (photos and videos, with their sidecars) out to `to`. Files no longer there are left out.
+pub fn plan_take_out(
+    conn: &Connection,
+    settings: &Settings,
+    files: &[i64],
+    to: &TakeOut,
+) -> Result<Plan, String> {
+    let dest = match to {
+        TakeOut::Person(p) => primary(conn, settings, *p)?.1.path,
+        TakeOut::New { root, parent, name } => {
+            check_name(name).map_err(|e| e.to_string())?;
+            let dir = category(conn, settings, root, parent)?;
+            // a new person gets a new folder; one already there is someone's
+            if has_name(&dir, name)? {
+                return Err(format!(
+                    "{dir}\\{name} はもうあります。別の名前にしてください"
+                ));
+            }
+            join(&dir, name)
+        }
+        TakeOut::Unsorted => {
+            let root = settings
+                .roots
+                .iter()
+                .find(|r| r.kind == RootKind::Unsorted)
+                .ok_or("振り分ける前のルートが設定にありません")?;
+            join(&root.path, &settings.move_.takeout_dir)
+        }
+    };
+    let abs = |root: &str, rel: &str| settings.root(root).map(|r| join(&r.path, rel));
+    let mut seen = HashSet::new();
+    let files: Vec<i64> = files.iter().copied().filter(|f| seen.insert(*f)).collect();
+    let side = pmm_db::sorting::sidecars(conn, &files).map_err(db_error)?;
+    let mut items = Vec::new();
+    for f in files {
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT root, rel_path FROM files \
+                 WHERE id = ?1 AND present = 1 AND kind IN ('image', 'video')",
+                [f],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let Some(src) = row.and_then(|(root, rel)| abs(&root, &rel)) else {
+            continue;
+        };
+        if path_key(&src).starts_with(&path_key(&dest)) {
+            return Err("選んだファイルは、もうその行き先にあります".to_owned());
+        }
+        items.push(Item {
+            action: Action::Move,
+            file_id: Some(f),
+            src,
+            dst_dir: dest.clone(),
+            sidecars: side
+                .iter()
+                .filter(|(parent, ..)| *parent == f)
+                .filter_map(|(_, id, root, rel)| {
+                    Some(Sidecar {
+                        file_id: Some(*id),
+                        src: abs(root, rel)?,
+                    })
+                })
+                .collect(),
+        });
+    }
+    if items.is_empty() {
+        return Err("移すファイルがありません".to_owned());
+    }
+    Ok(plan_moves(&items))
+}
