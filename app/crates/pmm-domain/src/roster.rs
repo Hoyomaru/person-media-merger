@@ -169,7 +169,10 @@ impl Roster {
                     stands(o.person) == p.id && !says.contains_key(&(file, p.id))
                 };
                 let (files, sections) = arrange(mine, &owners, home, |file| {
-                    outliers.remove(&file).filter(|o| is_outlier(o, file))
+                    let mut o = outliers.remove(&file).filter(|o| is_outlier(o, file))?;
+                    o.other = o.other.map(|(q, score)| (stands(q), score));
+                    // merged with the one it looked more like: it is theirs
+                    Some(o).filter(|o| o.other.is_none_or(|(q, _)| q != p.id))
                 });
                 let at = home.or_else(|| has_folder.get(&p.id).copied());
                 let category = at.map_or(String::new(), |i| {
@@ -335,6 +338,27 @@ mod tests {
             .collect();
         assert_eq!((odd, y.n_outliers, bob.n_outliers), (vec![1, 7], 2, 0));
         assert!(!y.files[2].analysed);
+    }
+
+    #[test]
+    fn the_one_a_file_looks_more_like_is_who_they_were_merged_into() {
+        let c = db();
+        // 1 looked more like 3, since merged into its own person; 10 looks more like 3 too
+        c.execute_batch(
+            "UPDATE member_outliers SET best_other_person = 3 WHERE file_id = 1;
+             UPDATE member_outliers SET person_id = 2, best_other_person = 3, best_other_score = 0.7,
+                 reason = 'other_person' WHERE file_id = 10;",
+        )
+        .unwrap();
+        let r = load(&c);
+        let odd = |e: &Entry| {
+            let files = e.files.iter();
+            files
+                .filter_map(|f| Some((f.id, f.outlier.as_ref()?.other)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(odd(&r.people[0]), [(10, Some((1, 0.7)))]);
+        assert_eq!(odd(&r.people[1]), [(2, Some((2, 0.6))), (7, None)]);
     }
 
     #[test]

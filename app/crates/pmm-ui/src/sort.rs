@@ -14,13 +14,12 @@
 //! the others, `Space` or `Esc` back).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ObjectFit, SharedString,
-    StyledImage, Subscription, Window, div, img, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Window,
+    div, prelude::*, px,
 };
 
 use pmm_domain::lookup::Cand;
@@ -37,8 +36,6 @@ type Key = (String, String);
 
 const FACE_SHOWN: f32 = 64.;
 const TICK: Duration = Duration::from_millis(100);
-/// Files shown large from the file itself (others, videos among them, from their thumbnail).
-const IMAGE_EXTS: [&str; 6] = ["jpg", "jpeg", "png", "gif", "webp", "bmp"];
 
 /// What the picker over the screen is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -713,77 +710,22 @@ impl SortScreen {
             .into_any_element()
     }
 
-    fn large_box(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn large_box(&self, cx: &App) -> gpui::AnyElement {
         let grid = self.grid.read(cx);
         let at = grid.cursor().min(self.shown.len().saturating_sub(1));
         let file = self.shown.get(at).copied();
         let s = self.session.read(cx);
-        let path = file.and_then(|f| s.index.path_of(f));
-        let thumb = file.map(|f| pmm_media::face::thumb_path(&s.data_dir, f));
-        let is_image = path.as_deref().is_some_and(|p| {
-            let ext = p.rsplit('.').next().unwrap_or("").to_lowercase();
-            IMAGE_EXTS.contains(&ext.as_str())
-        });
-        let source: Option<PathBuf> = if is_image {
-            path.as_ref().map(PathBuf::from)
-        } else {
-            thumb.clone()
-        };
         let caption = format!(
             "{} / {}　{}",
             at + 1,
             self.shown.len(),
             file.and_then(|f| s.index.rel_path(f)).unwrap_or("")
         );
-        div()
-            .id("large")
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .bg(theme::bg())
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .p_2()
-                    .flex()
-                    .justify_center()
-                    .when_some(source, |d, src| {
-                        d.child(
-                            img(src)
-                                .size_full()
-                                // else a portrait one is laid out by its own shape, higher than the box
-                                .max_h_full()
-                                .object_fit(ObjectFit::Contain)
-                                .with_fallback(move || match &thumb {
-                                    Some(t) => img(t.clone())
-                                        .size_full()
-                                        .max_h_full()
-                                        .object_fit(ObjectFit::Contain)
-                                        .into_any_element(),
-                                    None => div().into_any_element(),
-                                }),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .p_1()
-                    .text_sm()
-                    .child(caption)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .child("← → 前・次 · Space / Esc 戻る"),
-                    ),
-            )
-            .into_any_element()
+        crate::large::large_box(
+            file.and_then(|f| s.index.path_of(f)),
+            file.map(|f| pmm_media::face::thumb_path(&s.data_dir, f)),
+            caption,
+        )
     }
 }
 

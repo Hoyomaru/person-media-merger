@@ -251,6 +251,19 @@ impl Job {
     }
 }
 
+/// A decision on the 混入候補 screen that moved no file, for `Ctrl+Z`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Decided {
+    /// `K`: the files are the person's (`who` is what the note calls them)
+    Member {
+        files: Vec<i64>,
+        person: i64,
+        who: String,
+    },
+    /// `S`
+    Passed(Vec<i64>),
+}
+
 /// What a window asks of another through the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
@@ -279,6 +292,11 @@ pub struct Session {
     /// a move or an undo is running
     pub busy: bool,
     pub unsure: Vec<Unsure>,
+    /// the outliers passed over (`S` on 混入候補), until the app is closed. Not the `skip` of 振り分け: a file taken
+    /// out later must come up there
+    pub passed: Arc<HashSet<i64>>,
+    /// the decisions `Ctrl+Z` can take back, each with the newest operation in effect when it was made
+    decided: Vec<(Option<i64>, Decided)>,
     queue: Queue,
     kinds: HashMap<JobId, JobKind>,
     /// the queue's jobs as last taken in: running, waiting (in order), then ended (newest first)
@@ -353,6 +371,8 @@ impl Session {
             }),
             busy: false,
             unsure: parts.unsure,
+            passed: Arc::default(),
+            decided: Vec::new(),
             queue: Queue::default(),
             kinds: HashMap::new(),
             jobs: Vec::new(),
@@ -689,10 +709,21 @@ impl Session {
 
     /// `Ctrl+Z` on 振り分け and the small window: the move just made while 「元に戻す」 shows under it, else the
     /// newest operation still in effect, as on 「記録」 (the owner checks the move in Explorer first, which takes
-    /// longer than the offer stays).
+    /// longer than the offer stays). A decision made on 混入候補 after that operation is taken back first.
     pub fn undo_last(&mut self, cx: &mut Context<Self>) {
         if let Some(batch) = self.undo_offer() {
             self.undo(batch, cx);
+            return;
+        }
+        if self.busy {
+            return; // what is being done now would be the newest
+        }
+        let newest = pmm_db::reads::newest_in_effect(&self.ro.lock().unwrap());
+        if let Ok(newest) = &newest
+            && self.decided.last().is_some_and(|(at, _)| newest <= at)
+            && let Some((_, d)) = self.decided.pop()
+        {
+            self.take_back(d, cx);
             return;
         }
         if !self.moves_for_real() {
@@ -704,7 +735,6 @@ impl Session {
             cx.notify();
             return;
         }
-        let newest = pmm_db::reads::newest_in_effect(&self.ro.lock().unwrap());
         match newest {
             Ok(Some(batch)) => self.undo(batch, cx),
             Ok(None) => {
@@ -1103,6 +1133,117 @@ impl Session {
             });
         })
         .detach();
+    }
+}
+
+impl Session {
+    /// Remembers `d` for `Ctrl+Z`; says so and returns false when the record cannot be read.
+    fn remember(&mut self, d: Decided, cx: &mut Context<Self>) -> bool {
+        let newest = pmm_db::reads::newest_in_effect(&self.ro.lock().unwrap());
+        match newest {
+            Ok(at) => self.decided.push((at, d)),
+            Err(e) => {
+                self.say(format!("記録を読めません: {e}"), true, cx);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `K` on 混入候補: `files` are `person`'s, so they are no outliers of theirs again (`verdicts`).
+    pub fn set_member(
+        &mut self,
+        files: Vec<i64>,
+        person: i64,
+        who: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            self.say("ほかの操作の途中です".into(), true, cx);
+            return;
+        }
+        let d = Decided::Member {
+            files: files.clone(),
+            person,
+            who: who.clone(),
+        };
+        if self.remember(d, cx) {
+            self.write_member(files, person, who, true, cx);
+        }
+    }
+
+    fn write_member(
+        &mut self,
+        files: Vec<i64>,
+        person: i64,
+        who: String,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // what comes next (Ctrl+Z among it) waits for the writing
+        self.busy = true;
+        cx.notify();
+        let db = self.db.clone();
+        let work = cx.background_executor().spawn(async move {
+            let says = on.then_some(pmm_db::verdicts::Says::Member);
+            pmm_db::verdicts::set_member(&mut db.lock().unwrap(), &files, person, says)
+        });
+        cx.spawn(async move |this, cx| {
+            let got = work.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                let (text, error) = match got {
+                    Ok(n) if on => (
+                        format!("{n} 件を「{who} で合っている」にしました（Ctrl+Z で戻せます）"),
+                        false,
+                    ),
+                    Ok(n) => (
+                        format!("{n} 件の「{who} で合っている」を取り消しました"),
+                        false,
+                    ),
+                    Err(e) => {
+                        if on {
+                            s.decided.pop();
+                        }
+                        (format!("判断を書けません: {e}"), true)
+                    }
+                };
+                s.set_note(text, None, error);
+                s.reload(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `S` on 混入候補: passes `files` over until the app is closed (`on`), or takes that back.
+    pub fn set_passed(&mut self, files: Vec<i64>, on: bool, cx: &mut Context<Self>) {
+        let n = files.len();
+        if on {
+            if self.remember(Decided::Passed(files.clone()), cx) {
+                Arc::make_mut(&mut self.passed).extend(files);
+                let text = format!("{n} 件を見送りました（アプリを閉じるまで。Ctrl+Z で戻せます）");
+                self.say(text, false, cx);
+            }
+            return;
+        }
+        Arc::make_mut(&mut self.passed).retain(|f| !files.contains(f));
+        for (_, d) in &mut self.decided {
+            if let Decided::Passed(p) = d {
+                p.retain(|f| !files.contains(f));
+            }
+        }
+        self.decided
+            .retain(|(_, d)| !matches!(d, Decided::Passed(p) if p.is_empty()));
+        self.say(format!("{n} 件の見送りを戻しました"), false, cx);
+    }
+
+    fn take_back(&mut self, d: Decided, cx: &mut Context<Self>) {
+        match d {
+            Decided::Member { files, person, who } => {
+                self.write_member(files, person, who, false, cx)
+            }
+            Decided::Passed(files) => self.set_passed(files, false, cx),
+        }
     }
 }
 

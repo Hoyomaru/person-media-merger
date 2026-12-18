@@ -3,8 +3,8 @@
 //! the right, cut into their subfolders. A file that may be someone else's (an outlier of match-people the owner has
 //! not decided about) has a frame.
 //!
-//! Everyone is read at once, on the background executor, and only while the screen is the one shown: it has the files
-//! of every person, so going from one to the next reads no database. Faces are read for the rows in view.
+//! Everyone is read at once ([`Everyone`]) with the files of every person, so going from one to the next reads no
+//! database. Faces are read for the rows in view.
 //!
 //! Keys: `↑` `↓` `PageUp` `PageDown` `Home` `End` choose a person, `/` goes to the box that narrows the list by name
 //! (`↑` `↓` work there too; `Enter` goes back to the list, `Esc` empties the box as well). `F2` renames the person (and
@@ -21,25 +21,19 @@ use gpui::{
     Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
-use pmm_core::config::{RootKind, Settings};
-use pmm_core::paths::join;
-use pmm_db::people::Outlier;
-use pmm_domain::people::TakeOut;
 use pmm_domain::persons::person_name;
 use pmm_domain::roster::{Entry, Held, Roster};
 
+use crate::everyone::{Everyone, FACES_KEPT, called, open_in_explorer, person_row, why};
 use crate::faces::FaceCache;
-use crate::picker::{Choice, NO_PLACES, Picker, PickerEvent, places};
+use crate::picker::{Choice, Picker, PickerEvent, places};
 use crate::session::{PersonOp, Session};
+use crate::take_out::{self, Next, OutStep};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 use crate::thumb_grid::{Badge, GridEvent, Section, ThumbGrid};
 
-const FACE_SHOWN: f32 = 48.;
-const ROW_HEIGHT: f32 = 56.;
 const PAGE: isize = 10;
-/// The most faces kept in memory (about 100 KB each).
-pub const FACES_KEPT: usize = 600;
 
 /// What the picker over the screen is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,11 +43,7 @@ enum Step {
     /// `G`: the category folder theirs goes into
     Category { person: i64 },
     /// `X`: where the files go
-    Out { files: Vec<i64> },
-    /// `X`, to a new person: their name
-    OutName { files: Vec<i64> },
-    /// and the category folder theirs is made in
-    OutPlace { files: Vec<i64>, name: String },
+    Out { files: Vec<i64>, step: OutStep },
 }
 
 /// The picker open over the screen.
@@ -65,7 +55,10 @@ struct Asking {
 
 pub struct PeopleScreen {
     session: Entity<Session>,
+    everyone: Entity<Everyone>,
     roster: Arc<Roster>,
+    /// [`Everyone::version`] of `roster`
+    version: u64,
     /// the people the list shows, as indexes into the roster
     listed: Vec<usize>,
     /// the chosen person's id
@@ -77,12 +70,6 @@ pub struct PeopleScreen {
     pub faces: Entity<FaceCache>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
-    /// the screen is the one shown; only then it reads
-    shown: bool,
-    /// the session's generation the roster was asked for at (`None`: never)
-    read_at: Option<u64>,
-    loading: bool,
-    error: Option<String>,
     picker: Option<Asking>,
     /// what `Enter` asked Explorer to show last
     pub opened: Option<PathBuf>,
@@ -90,7 +77,12 @@ pub struct PeopleScreen {
 }
 
 impl PeopleScreen {
-    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: Entity<Session>,
+        everyone: Entity<Everyone>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let data_dir = session.read(cx).data_dir.clone();
         let grid = cx.new(|cx| {
             let mut g = ThumbGrid::new(
@@ -101,17 +93,24 @@ impl PeopleScreen {
             g.set_number_keys(false);
             g
         });
-        let faces = cx.new(|cx| FaceCache::new(session.clone(), cx));
+        let faces = everyone.read(cx).faces.clone();
         let filter = cx.new(|cx| TextInput::new("", cx));
         let mut pictures = session.read(cx).pictures;
         let subs = vec![
             cx.observe(&session, move |this: &mut Self, s, cx| {
-                this.read_if_behind(cx);
                 let p = s.read(cx).pictures;
                 if p != pictures {
                     // thumbnails were made: look again for those not found
                     pictures = p;
                     this.grid.update(cx, |g, cx| g.retry_missing(cx));
+                }
+                cx.notify();
+            }),
+            cx.observe(&everyone, |this: &mut Self, e, cx| {
+                let (version, roster) = (e.read(cx).version, e.read(cx).roster.clone());
+                if version != this.version {
+                    this.version = version;
+                    this.apply(roster, cx);
                 }
                 cx.notify();
             }),
@@ -133,7 +132,9 @@ impl PeopleScreen {
         ];
         PeopleScreen {
             session,
+            everyone,
             roster: Arc::default(),
+            version: 0,
             listed: Vec::new(),
             selected: None,
             filter,
@@ -142,20 +143,10 @@ impl PeopleScreen {
             faces,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
-            shown: false,
-            read_at: None,
-            loading: false,
-            error: None,
             picker: None,
             opened: None,
             _subs: subs,
         }
-    }
-
-    /// The main window shows the screen, or another one instead.
-    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
-        self.shown = shown;
-        self.read_if_behind(cx);
     }
 
     /// The people listed, in order.
@@ -169,47 +160,11 @@ impl PeopleScreen {
         self.listed().find(|p| p.id == id)
     }
 
-    /// Reads everyone again, on the background executor, if the database may have changed since.
-    fn read_if_behind(&mut self, cx: &mut Context<Self>) {
-        let s = self.session.read(cx);
-        let now = s.generation;
-        if !self.shown || self.read_at == Some(now) {
-            return;
-        }
-        self.read_at = Some(now);
-        self.loading = true;
-        let (ro, settings) = (s.ro(), s.settings.clone());
-        let work = cx.background_executor().spawn(async move {
-            let rows = pmm_domain::roster::read(&ro.lock().unwrap(), &settings);
-            // the connection is free again: the rest needs no database
-            rows.map(Roster::new)
-        });
-        cx.spawn(async move |this, cx| {
-            let got = work.await;
-            let _ = this.update(cx, |p, cx| {
-                if p.read_at != Some(now) {
-                    return; // a later reading is on its way
-                }
-                p.loading = false;
-                match got {
-                    Ok(r) => {
-                        p.error = None;
-                        p.apply(r, cx);
-                    }
-                    Err(e) => p.error = Some(format!("人物を読めません: {e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     /// Shows `roster`, keeping the chosen person (listed even when a new name of theirs no longer holds the box's
     /// text), or, when they are gone, the one now in their place. The grid stays where it was.
-    fn apply(&mut self, roster: Roster, cx: &mut Context<Self>) {
+    fn apply(&mut self, roster: Arc<Roster>, cx: &mut Context<Self>) {
         let (before, row) = (self.person().cloned(), self.row());
-        self.roster = Arc::new(roster);
+        self.roster = roster;
         self.listed = self.roster.matching(&self.query);
         let at = before
             .as_ref()
@@ -425,21 +380,10 @@ impl PeopleScreen {
             );
             return;
         }
-        let mut all = Vec::new();
-        if let Some(to) = unsorted_label(&self.session.read(cx).settings) {
-            all.push((format!("{to}（誰か分からない）"), Choice::Unsorted));
-        }
-        all.push(("新しい人物…".to_owned(), Choice::NewPerson));
-        // two may have the same name, so the category is shown too
-        let others = self.roster.people.iter();
-        let others = others.filter(|p| p.id != person && p.primary.is_some());
-        all.extend(others.map(|p| {
-            let label = format!("{}　（{}）", p.name, p.category);
-            (label, Choice::Person(p.id))
-        }));
-        let title = format!("選んだ {} 件を外へ出す先", files.len());
-        let picker = cx.new(|cx| Picker::list(title, all, cx));
-        self.ask(Step::Out { files }, picker, window, cx);
+        let settings = self.session.read(cx).settings.clone();
+        let picker = take_out::first(files.len(), person, &[], &self.roster, &settings, cx);
+        let step = OutStep::To;
+        self.ask(Step::Out { files, step }, picker, window, cx);
     }
 
     fn ask(
@@ -474,51 +418,30 @@ impl PeopleScreen {
         match (step, ev.clone()) {
             (Step::Name { person, now }, PickerEvent::Named(name)) => {
                 if name != now {
-                    self.run(PersonOp::Rename { person, name }, self.called(person), cx);
+                    self.run(
+                        PersonOp::Rename { person, name },
+                        called(&self.roster, person),
+                        cx,
+                    );
                 }
             }
             (Step::Category { person }, PickerEvent::Chose(Choice::Place(root, rel))) => {
                 let op = PersonOp::Category { person, root, rel };
-                self.run(op, self.called(person), cx);
+                self.run(op, called(&self.roster, person), cx);
             }
-            (Step::Out { files }, PickerEvent::Chose(Choice::Person(person))) => {
-                let to = TakeOut::Person(person);
-                self.run(PersonOp::TakeOut { files, to }, self.called(person), cx);
-            }
-            (Step::Out { files }, PickerEvent::Chose(Choice::Unsorted)) => {
-                let who = unsorted_label(&self.session.read(cx).settings).unwrap_or_default();
-                let to = TakeOut::Unsorted;
-                self.run(PersonOp::TakeOut { files, to }, who, cx);
-            }
-            (Step::Out { files }, PickerEvent::Chose(Choice::NewPerson)) => {
-                let title = format!("{} 件を移す新しい人物の名前", files.len());
-                let below = "このあと、フォルダを作る分類フォルダを選びます";
-                let picker = cx.new(|cx| Picker::name(title, "", below, cx));
-                self.ask(Step::OutName { files }, picker, window, cx);
-            }
-            (Step::OutName { files }, PickerEvent::Named(name)) => {
-                let places = places(self.session.read(cx));
-                if places.is_empty() {
-                    self.say(NO_PLACES, cx);
-                    return;
+            (Step::Out { files, step }, ev) => {
+                let roster = self.roster.clone();
+                match take_out::next(step, ev, files.len(), &roster, &self.session, cx) {
+                    Next::Ask(step, picker) => {
+                        self.ask(Step::Out { files, step }, picker, window, cx)
+                    }
+                    Next::Run(to, who) => self.run(PersonOp::TakeOut { files, to }, who, cx),
+                    Next::Say(text) => self.say(text, cx),
+                    Next::Nothing => {}
                 }
-                let title = format!("「{name}」のフォルダを作る分類フォルダ");
-                let picker = cx.new(|cx| Picker::list(title, places, cx));
-                self.ask(Step::OutPlace { files, name }, picker, window, cx);
-            }
-            (Step::OutPlace { files, name }, PickerEvent::Chose(Choice::Place(root, parent))) => {
-                let who = format!("新しい人物「{name}」");
-                let to = TakeOut::New { root, parent, name };
-                self.run(PersonOp::TakeOut { files, to }, who, cx);
             }
             _ => {}
         }
-    }
-
-    /// What the notes call a person.
-    fn called(&self, person: i64) -> String {
-        let p = self.roster.people.iter().find(|p| p.id == person);
-        p.map_or_else(|| format!("人物 {person}"), |p| p.name.clone())
     }
 
     fn run(&mut self, op: PersonOp, who: String, cx: &mut Context<Self>) {
@@ -539,24 +462,15 @@ impl PeopleScreen {
             .then(|| p.files.get(g.cursor()))
             .flatten();
         let at = match file {
-            Some(f) => Some((&f.root, &f.rel_path)),
-            None => p.primary.as_ref().map(|(root, rel)| (root, rel)),
+            Some(f) => Some((f.root.clone(), f.rel_path.clone())),
+            None => p.primary.clone(),
         };
-        let path = at.and_then(|(root, rel)| {
-            let root = self.session.read(cx).settings.root(root)?;
-            Some(PathBuf::from(join(&root.path, rel)))
-        });
-        let Some(path) = path else {
+        let Some((root, rel)) = at else {
             self.say(format!("{} には主フォルダがありません", p.name), cx);
             return;
         };
-        if file.is_none() {
-            cx.open_with_system(&path);
-        } else if !cfg!(test) {
-            // (GPUI's test platform has no reveal_path)
-            cx.reveal_path(&path);
-        }
-        self.opened = Some(path);
+        let is_file = file.is_some();
+        self.opened = open_in_explorer(&self.session, &root, &rel, is_file, cx);
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -613,61 +527,24 @@ impl PeopleScreen {
         rows.into_iter()
             .map(|(row, p)| {
                 let face = p.face.and_then(|id| self.faces.read(cx).get(id));
-                div()
-                    .id(("person", row))
-                    .w_full()
-                    .h(px(ROW_HEIGHT))
-                    .px_2()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .map(|d| {
-                        if self.selected == Some(p.id) {
-                            d.bg(theme::selected())
-                        } else {
-                            d.hover(|h| h.bg(theme::line()))
-                        }
-                    })
+                let right = div()
+                    .child(
+                        div()
+                            .text_color(theme::dim())
+                            .child(format!("{} 件", p.files.len())),
+                    )
+                    .when(p.n_outliers > 0, |d| {
+                        d.child(
+                            div()
+                                .text_color(theme::warn())
+                                .child(format!("混入? {}", p.n_outliers)),
+                        )
+                    });
+                person_row(row, p, face, self.selected == Some(p.id), right)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.focus, cx);
                         this.select(row, cx);
                     }))
-                    .child(crate::faces::face_box(face, FACE_SHOWN))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().truncate().child(p.name.clone()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(theme::dim())
-                                    .child(p.category.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .items_end()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .text_color(theme::dim())
-                                    .child(format!("{} 件", p.files.len())),
-                            )
-                            .when(p.n_outliers > 0, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(theme::warn())
-                                        .child(format!("混入? {}", p.n_outliers)),
-                                )
-                            }),
-                    )
                     .into_any_element()
             })
             .collect()
@@ -682,34 +559,9 @@ impl PeopleScreen {
         let f = self.person()?.files.get(g.cursor())?;
         Some((
             format!("{}\\{}", f.root, f.rel_path),
-            f.outlier.as_ref().map(|o| self.why(o)),
+            f.outlier.as_ref().map(|o| why(&self.roster, o)),
         ))
     }
-
-    fn why(&self, o: &Outlier) -> String {
-        let own = o
-            .own_score
-            .map_or("この人とは比べられません".to_owned(), |s| {
-                format!("この人とは {s:.2}")
-            });
-        match o.other {
-            Some((id, score)) => {
-                let name = self.roster.people.iter().find(|p| p.id == id);
-                let name = name.map_or("別の人物", |p| p.name.as_str());
-                format!("混入候補: {name} のほうが似ています（{score:.2}・{own}）")
-            }
-            None => format!("混入候補: この人らしくありません（{own}）"),
-        }
-    }
-}
-
-/// The folder for files whose person is not known, as the owner sees it.
-fn unsorted_label(settings: &Settings) -> Option<String> {
-    let root = settings
-        .roots
-        .iter()
-        .find(|r| r.kind == RootKind::Unsorted)?;
-    Some(join(&root.name, &settings.move_.takeout_dir))
 }
 
 fn badge(f: &Held) -> Option<Badge> {
@@ -748,9 +600,13 @@ impl Render for PeopleScreen {
         } else {
             format!("{} / {} 人", self.listed.len(), everyone.len())
         };
-        let nobody = if self.loading && everyone.is_empty() {
+        let (loading, error) = {
+            let e = self.everyone.read(cx);
+            (e.loading, e.error.clone())
+        };
+        let nobody = if loading && everyone.is_empty() {
             Some("読んでいます…")
-        } else if self.error.is_some() {
+        } else if error.is_some() {
             None
         } else if everyone.is_empty() {
             Some("人物がまだいません。「処理」で「全部まとめて」を実行してください")
@@ -918,7 +774,7 @@ impl Render for PeopleScreen {
                     })
                     .when_some(stale, |d, t| d.child(warn(t))),
             )
-            .when_some(self.error.clone(), |d, e| {
+            .when_some(error, |d, e| {
                 d.child(div().p_2().text_sm().text_color(theme::bad()).child(e))
             })
             .child(
