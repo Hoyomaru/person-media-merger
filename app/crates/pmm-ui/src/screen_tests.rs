@@ -1397,6 +1397,56 @@ fn f2_and_g_change_a_persons_name_and_category_and_ctrl_z_takes_them_back() {
 }
 
 #[test]
+fn m_merges_the_person_with_one_found_by_name_and_goes_to_them() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = pairs(&mut app, "people-merge");
+    let base = t.nas().join("人物別");
+    {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute_batch(
+            "INSERT INTO worker_runs (command, args_json, started_at, status, data_version)
+                 SELECT 'match-people', '{}', 't', 'done', value FROM meta WHERE key = 'data_version'",
+        )
+        .unwrap();
+    }
+    let stale = |app: &TestApp| app.read(|cx| s.read(cx).stale_candidates());
+    let merging = |win: &TestAppWindow<MainWindow>| {
+        win.read(|m, cx| {
+            let (keep, away) = m.people.read(cx).merging()?.read(cx).chosen();
+            Some((keep.name.clone(), away.name.clone()))
+        })
+    };
+    // the list is narrowed to Eve, so 山田 is not in it. Those alike come first, then the others
+    press(&mut app, &mut win, "ctrl-2 /");
+    win.simulate_input("eve");
+    press(&mut app, &mut win, "enter m");
+    assert_eq!(
+        people_picker(&win).unwrap(),
+        ["Sato　（女優）　似ている度合い 0.40", "山田　（人物別）"]
+    );
+    win.simulate_input("山");
+    press(&mut app, &mut win, "enter");
+    assert_eq!(merging(&win), Some(("山田".into(), "Eve".into())));
+    press(&mut app, &mut win, "escape");
+    assert_eq!(merging(&win), None);
+    assert_eq!(listed(&win).1.as_deref(), Some("Eve"));
+
+    // merged: the one who stays is chosen, with the files of both, and the candidates are old
+    press(&mut app, &mut win, "m down enter enter");
+    assert!(base.join("山田\\a (2).jpg").is_file() && !base.join("歌手\\Eve").exists());
+    assert_eq!(note(&app, &s), "「Eve」を「山田」に統合し、1 件移しました");
+    assert_eq!(listed(&win), (vec!["山田".into()], Some("山田".into())));
+    let n_files = win.read(|m, cx| m.people.read(cx).grid.read(cx).items().len());
+    assert_eq!(n_files, 4);
+    assert!(stale(&app).is_some());
+
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(base.join("歌手\\Eve\\a.jpg").is_file());
+    press(&mut app, &mut win, "/ escape");
+    assert_eq!(listed(&win).0, ["Eve", "Sato", "山田"]);
+}
+
+#[test]
 fn x_takes_the_chosen_files_out_and_ctrl_z_brings_them_back() {
     let mut app = TestApp::new();
     let (t, s, mut win) = people_to_change(&mut app, "people-out");

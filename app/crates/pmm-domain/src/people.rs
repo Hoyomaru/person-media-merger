@@ -176,21 +176,6 @@ fn count_files(conn: &Connection, settings: &Settings, person: i64) -> Result<us
     Ok(files.len())
 }
 
-/// Which of two persons a merge keeps unless the owner says otherwise: the one with more files (then the older).
-/// Returns (kept, merged away).
-pub fn keep_first(
-    conn: &Connection,
-    settings: &Settings,
-    a: i64,
-    b: i64,
-) -> Result<(i64, i64), String> {
-    let (na, nb) = (
-        count_files(conn, settings, a)?,
-        count_files(conn, settings, b)?,
-    );
-    Ok(if (nb, a) > (na, b) { (b, a) } else { (a, b) })
-}
-
 /// Record that `away` is the same person as `keep` (whose name and category stay). Moves nothing.
 pub fn merge(
     conn: &mut Connection,
