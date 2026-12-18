@@ -1146,6 +1146,8 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.read(|m, _| assert_eq!(m.screen, Screen::Roles));
     win.simulate_keystrokes("ctrl-2");
     win.read(|m, _| assert_eq!(m.screen, Screen::People));
+    win.simulate_keystrokes("ctrl-5");
+    win.read(|m, _| assert_eq!(m.screen, Screen::Outliers));
 }
 
 /// The main window on its 人物 screen (`ctrl-2`), on a database that got `sql` first.
@@ -1494,6 +1496,163 @@ fn dry_moves_only_plan_on_the_people_screen_and_enter_opens_explorer() {
     );
 }
 
+/// [`people_to_change`] on the 混入候補 screen: three files of 山田's (c.jpg and a.jpg look more like Sato, b.jpg like
+/// nobody) and one of Sato's.
+fn outliers(app: &mut TestApp, name: &str) -> (Temp, Entity<Session>, TestAppWindow<MainWindow>) {
+    let (t, s, mut win) = people_to_change(app, name);
+    rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO member_outliers VALUES
+                 (10, 1, 0.21, 2, 0.64, 'other_person', 1), (11, 1, 0.1, NULL, NULL, 'minority', 1),
+                 (12, 1, 0.3, 2, 0.7, 'other_person', 1), (13, 2, 0.2, 1, 0.5, 'other_person', 1);",
+        )
+        .unwrap();
+    app.update(|cx| s.update(cx, |s, cx| s.reload(cx)));
+    app.run_until_parked();
+    press(app, &mut win, "ctrl-5");
+    (t, s, win)
+}
+
+/// The persons listed with how many files, the files shown, and the chosen ones.
+fn odd(win: &TestAppWindow<MainWindow>) -> (Vec<(String, usize)>, Vec<u32>, Vec<i64>) {
+    win.read(|m, cx| {
+        let o = m.outliers.read(cx);
+        (o.listed(), o.grid.read(cx).items(), o.chosen(cx))
+    })
+}
+
+fn members(app: &TestApp, s: &Entity<Session>) -> Vec<(i64, i64)> {
+    let ro = app.read(|cx| s.read(cx).ro());
+    let got = pmm_db::verdicts::members(&ro.lock().unwrap()).unwrap();
+    let mut got: Vec<_> = got.into_keys().collect();
+    got.sort();
+    got
+}
+
+#[test]
+fn k_and_s_decide_about_outliers_and_ctrl_z_takes_them_back_in_turn() {
+    let mut app = TestApp::new();
+    let (_t, s, mut win) = outliers(&mut app, "odd-keep");
+    let name = |n: &str, c| (n.to_owned(), c);
+    assert_eq!(
+        odd(&win),
+        (
+            vec![name("山田", 3), name("Sato", 1)],
+            vec![12, 10, 11],
+            vec![]
+        )
+    );
+    let rows = win.read(|m, cx| m.outliers.read(cx).grid.read(cx).shown_rows());
+    let titles: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.0.as_ref().map(|t| t.to_string()))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Sato のほうが似ている",
+            "この人らしくない（似ている人は分からない）"
+        ]
+    );
+    press(&mut app, &mut win, "k");
+    assert!(note(&app, &s).starts_with("ファイルを選んでください"));
+
+    // K: not shown again, and → chooses the one now in its place
+    press(&mut app, &mut win, "right right");
+    assert_eq!(odd(&win).2, [10]);
+    press(&mut app, &mut win, "k");
+    assert_eq!(members(&app, &s), [(10, 1)]);
+    assert_eq!(
+        note(&app, &s),
+        "1 件を「山田 で合っている」にしました（Ctrl+Z で戻せます）"
+    );
+    assert_eq!(odd(&win).1, [12, 11]);
+    press(&mut app, &mut win, "right");
+    assert_eq!(odd(&win).2, [11]);
+
+    // S: gone from the list, but not written; V shows it, and S there takes it back
+    press(&mut app, &mut win, "s");
+    assert_eq!(odd(&win).1, [12]);
+    press(&mut app, &mut win, "v");
+    assert_eq!(odd(&win).1, [12, 11]);
+    press(&mut app, &mut win, "right right s v");
+    assert_eq!(odd(&win).1, [12, 11]);
+    assert_eq!(note(&app, &s), "1 件の見送りを戻しました");
+
+    // the person goes with their last file, and the next one is chosen
+    press(&mut app, &mut win, "a s");
+    assert_eq!(odd(&win), (vec![name("Sato", 1)], vec![13], vec![]));
+    // Ctrl+Z: S first, then K, and then there is nothing
+    press(&mut app, &mut win, "ctrl-z");
+    assert_eq!(odd(&win).0, [name("Sato", 1), name("山田", 2)]);
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(members(&app, &s).is_empty());
+    assert_eq!(
+        note(&app, &s),
+        "1 件の「山田 で合っている」を取り消しました"
+    );
+    press(&mut app, &mut win, "ctrl-z");
+    assert_eq!(note(&app, &s), "戻すものがありません");
+    // opened again: those with the most come first again
+    press(&mut app, &mut win, "ctrl-2 ctrl-5");
+    assert_eq!(odd(&win).0, [name("山田", 3), name("Sato", 1)]);
+}
+
+#[test]
+fn x_takes_outliers_out_to_the_one_they_look_more_like_first() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = outliers(&mut app, "odd-out");
+    let base = t.nas().join("人物別");
+    let picker = |win: &TestAppWindow<MainWindow>| {
+        win.read(|m, cx| m.outliers.read(cx).picker().map(|p| labels(p, cx)))
+    };
+    press(&mut app, &mut win, "a x");
+    assert_eq!(
+        picker(&win).unwrap(),
+        [
+            "Sato　（女優）　もっと似ている人物",
+            "Pre\\外した（誰か分からない）",
+            "新しい人物…"
+        ]
+    );
+    press(&mut app, &mut win, "escape");
+    assert_eq!(picker(&win), None);
+
+    // large: X and K are about the file shown, whatever was chosen before; the next one comes up
+    press(&mut app, &mut win, "space");
+    assert_eq!(odd(&win).2, [12]);
+    press(&mut app, &mut win, "x enter");
+    assert!(base.join("女優\\Sato\\c.jpg").is_file());
+    assert!(base.join("山田\\a.jpg").is_file());
+    assert_eq!((odd(&win).1, odd(&win).2), (vec![10, 11], vec![10]));
+    press(&mut app, &mut win, "k");
+    assert_eq!((members(&app, &s), odd(&win).2), (vec![(10, 1)], vec![11]));
+
+    // the newest first: K, then the move
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(members(&app, &s).is_empty() && base.join("女優\\Sato\\c.jpg").is_file());
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(base.join("山田\\旅行\\c.jpg").is_file());
+    assert_eq!(odd(&win).1, [12, 10, 11]);
+
+    // a decision older than a move is not taken back before it
+    press(&mut app, &mut win, "k x enter");
+    assert!(!base.join("山田\\旅行\\c.jpg").exists() || !base.join("山田\\a.jpg").exists());
+    let kept = members(&app, &s);
+    assert_eq!(kept.len(), 1);
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(base.join("山田\\旅行\\c.jpg").is_file() && base.join("山田\\a.jpg").is_file());
+    assert_eq!(members(&app, &s), kept);
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(members(&app, &s).is_empty());
+
+    // Enter: the file shown
+    press(&mut app, &mut win, "home space space enter");
+    let opened = win.read(|m, cx| m.outliers.read(cx).opened.clone());
+    assert!(opened.is_some_and(|p| p.starts_with(base.join("山田"))));
+}
+
 #[test]
 fn three_thousand_persons_do_not_hold_the_people_screen_up() {
     let (_t, mut parts) = test_support::make("people-3k");
@@ -1578,7 +1737,7 @@ fn three_thousand_persons_do_not_hold_the_people_screen_up() {
     let paged = start.elapsed();
     assert_eq!(listed(&win).1.as_deref(), Some("山田"));
     let kept = win.read(|m, cx| m.people.read(cx).faces.read(cx).kept());
-    assert!(kept <= crate::people::FACES_KEPT + 50, "{kept} faces");
+    assert!(kept <= crate::everyone::FACES_KEPT + 50, "{kept} faces");
 
     let start = std::time::Instant::now();
     win.simulate_keystrokes("/");

@@ -1,9 +1,12 @@
 //! The GPUI screens and widgets (design doc 6.1). Only this crate and pmm-app depend on GPUI.
 
+pub mod everyone;
 pub mod explorer_feed;
 pub mod faces;
 pub mod headless;
+pub mod large;
 pub mod main_window;
+pub mod outliers;
 pub mod people;
 pub mod picker;
 pub mod process;
@@ -11,6 +14,7 @@ pub mod record;
 pub mod roles;
 pub mod session;
 pub mod sort;
+pub mod take_out;
 pub mod text_input;
 pub mod theme;
 pub mod thumb_grid;
