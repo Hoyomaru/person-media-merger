@@ -6,11 +6,12 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
+use pmm_core::config::Settings;
 use pmm_core::naming::{MAX_NAME_BYTES, NUMBERING_LIMIT, name_key, numbered};
 use pmm_core::paths::{normpath, path_key};
 
-use crate::Action;
-use crate::win::io_message;
+use crate::win::{MoveError, io_message};
+use crate::{Action, folder};
 
 /// One file to move (or retreat) into a folder, with the sidecars that go with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,25 +58,55 @@ pub struct Plan {
     /// in order: each folder's `mkdir` comes before the moves into it, a sidecar right after its media file
     pub steps: Vec<Step>,
     pub refused: Vec<Refused>,
+    /// folders to clean up afterwards when nothing but junk is left in them, besides those the steps take
+    /// something out of (a merged folder that was empty from the start)
+    pub clean: Vec<String>,
 }
 
-/// The names in the destination folders, as `name_key`s: read from the disk once per folder, plus the names
-/// this plan has handed out.
+/// A name in a destination folder.
+struct Entry {
+    /// as the disk spells it
+    name: String,
+    is_dir: bool,
+}
+
+/// The names in the destination folders, by `name_key`: read from the disk once per folder, plus the names this
+/// plan has handed out.
 #[derive(Default)]
 struct Names {
-    taken: HashMap<String, HashSet<String>>,
+    taken: HashMap<String, HashMap<String, Entry>>,
+    /// the folders this plan moves as a whole, as (`path_key` of where each goes, where it still is)
+    moving: Vec<(String, String)>,
 }
 
 impl Names {
+    /// Where `dir` is on the disk now: a folder the plan moves is still at its old place.
+    fn now(&self, dir: &str) -> String {
+        let key = path_key(dir);
+        match self.moving.iter().find(|(to, _)| key.starts_with(to)) {
+            // a key is as many characters as its path, and its closing separator
+            Some((to, from)) => {
+                let rest: String = dir.chars().skip(to.chars().count() - 1).collect();
+                format!("{from}{rest}")
+            }
+            None => dir.to_owned(),
+        }
+    }
+
     /// A folder that is not there yet has no names.
-    fn of(&mut self, dir: &str) -> io::Result<&mut HashSet<String>> {
+    fn of(&mut self, dir: &str) -> io::Result<&mut HashMap<String, Entry>> {
         let key = path_key(dir);
         if !self.taken.contains_key(&key) {
-            let names = match std::fs::read_dir(dir) {
+            let names = match std::fs::read_dir(self.now(dir)) {
                 Ok(entries) => entries
-                    .map(|e| e.map(|e| name_key(&e.file_name().to_string_lossy())))
-                    .collect::<io::Result<HashSet<String>>>()?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => HashSet::new(),
+                    .map(|e| {
+                        let e = e?;
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        let is_dir = e.file_type()?.is_dir();
+                        Ok((name_key(&name), Entry { name, is_dir }))
+                    })
+                    .collect::<io::Result<HashMap<String, Entry>>>()?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => HashMap::new(),
                 Err(e) => return Err(e),
             };
             self.taken.insert(key.clone(), names);
@@ -122,10 +153,110 @@ fn file_name(path: &str) -> &str {
 /// numbered (`x (2).jpg`), and a media file and its sidecars take the first number free for all of them.
 /// Missing folders get `mkdir` steps, from the top down.
 pub fn plan_moves(items: &[Item]) -> Plan {
-    let mut plan = Plan::default();
-    let mut names = Names::default();
-    let mut made: HashSet<String> = HashSet::new();
+    let mut planner = Planner::default();
     for item in items {
+        planner.item(item);
+    }
+    planner.plan
+}
+
+/// Plan moving or renaming (`action`) the whole folder `src` to `dst`. Refused when [`crate::run`] would refuse
+/// it: something of that name is there (a folder is never numbered: it is a person's name), or the database
+/// rows could not follow.
+pub fn plan_dir(settings: &Settings, action: Action, src: &str, dst: &str) -> Plan {
+    let (src, dst) = (normpath(src), normpath(dst));
+    let refused = folder::check(settings, &src, &dst).and_then(|()| {
+        if folder::name_taken(&src, &dst)? {
+            return Err(MoveError::Exists.to_string());
+        }
+        Ok(())
+    });
+    let mut plan = Plan::default();
+    match refused {
+        Ok(()) => plan.steps.push(Step {
+            action,
+            file_id: None,
+            src,
+            dst,
+            parent: None,
+        }),
+        Err(why) => plan.refused.push(Refused { src, why }),
+    }
+    plan
+}
+
+/// A file's id, and the id of the file it belongs to (a sidecar's).
+pub type FileRow = (i64, Option<i64>);
+
+/// What [`plan_contents`] has to know about the folders it empties. Paths are [`path_key`]s.
+#[derive(Debug, Clone, Default)]
+pub struct Contents {
+    /// the files' ids, and the id of the file each sidecar belongs to
+    pub files: HashMap<String, FileRow>,
+    /// folders that are someone else's: never moved out of a source, never merged into at the destination
+    pub held: HashSet<String>,
+    /// the junk files' names, as `name_key`s: they stay, for the cleanup to retreat
+    pub junk: HashSet<String>,
+}
+
+/// Plan moving everything in each of the folders `srcs` into `dst`, keeping the subfolders (design doc 2.4,
+/// merging). A subfolder goes as a whole when its name is free; when a folder of that name is there, its
+/// content goes into that one; files with a taken name are numbered. A source inside another one is emptied on
+/// its own.
+pub fn plan_contents(srcs: &[String], dst: &str, c: &Contents) -> Plan {
+    let mut planner = Planner::default();
+    let srcs: Vec<String> = srcs.iter().map(|s| normpath(s)).collect();
+    let own: HashSet<String> = srcs.iter().map(|s| path_key(s)).collect();
+    for src in &srcs {
+        planner.contents(c, &own, src, &normpath(dst));
+    }
+    planner.plan
+}
+
+#[derive(Default)]
+struct Planner {
+    plan: Plan,
+    names: Names,
+    made: HashSet<String>,
+}
+
+impl Planner {
+    fn refuse(&mut self, src: String, why: String) {
+        self.plan.refused.push(Refused { src, why });
+    }
+
+    /// The `mkdir` steps `dir` needs.
+    fn mkdirs(&mut self, dir: &str) {
+        for dir in self.missing_dirs(dir) {
+            if self.made.insert(path_key(&dir)) {
+                self.plan.steps.push(Step {
+                    action: Action::Mkdir,
+                    file_id: None,
+                    src: dir.clone(),
+                    dst: dir,
+                    parent: None,
+                });
+            }
+        }
+    }
+
+    /// The levels of `dir` that are not on the disk, from the top down.
+    fn missing_dirs(&self, dir: &str) -> Vec<String> {
+        let mut missing = Vec::new();
+        let mut p = Some(Path::new(dir));
+        while let Some(d) = p {
+            let path = d.to_string_lossy().into_owned();
+            if Path::new(&self.names.now(&path)).exists() {
+                break;
+            }
+            missing.push(path);
+            p = d.parent();
+        }
+        missing.reverse();
+        missing
+    }
+
+    fn item(&mut self, item: &Item) {
         let dst_dir = normpath(&item.dst_dir);
         let src = normpath(&item.src);
         let name = file_name(&src).to_owned();
@@ -134,14 +265,11 @@ pub fn plan_moves(items: &[Item]) -> Plan {
             .iter()
             .map(|s| (s.file_id, normpath(&s.src)))
             .collect();
-        let taken = match names.of(&dst_dir) {
+        let taken = match self.names.of(&dst_dir) {
             Ok(t) => t,
             Err(e) => {
-                plan.refused.push(Refused {
-                    src,
-                    why: format!("行き先のフォルダを読めません: {}", io_message(&e)),
-                });
-                continue;
+                let why = format!("行き先のフォルダを読めません: {}", io_message(&e));
+                return self.refuse(src, why);
             }
         };
         let pick = (1..=NUMBERING_LIMIT).find_map(|n| {
@@ -159,31 +287,20 @@ pub fn plan_moves(items: &[Item]) -> Plan {
             let distinct: HashSet<&String> = keys.iter().collect();
             let free = all.iter().all(|n| n.len() <= MAX_NAME_BYTES)
                 && distinct.len() == keys.len()
-                && keys.iter().all(|k| !taken.contains(k));
+                && keys.iter().all(|k| !taken.contains_key(k));
             free.then_some((all, keys))
         });
         let Some((all, keys)) = pick else {
-            plan.refused.push(Refused {
-                src,
-                why: "行き先で空いている名前が見つかりません".to_owned(),
-            });
-            continue;
+            return self.refuse(src, NO_FREE_NAME.to_owned());
         };
-        taken.extend(keys);
-        for dir in missing_dirs(&dst_dir) {
-            if made.insert(path_key(&dir)) {
-                plan.steps.push(Step {
-                    action: Action::Mkdir,
-                    file_id: None,
-                    src: dir.clone(),
-                    dst: dir,
-                    parent: None,
-                });
-            }
-        }
-        let parent = plan.steps.len();
+        taken.extend(keys.into_iter().zip(all.iter().map(|n| Entry {
+            name: n.clone(),
+            is_dir: false,
+        })));
+        self.mkdirs(&dst_dir);
+        let parent = self.plan.steps.len();
         let mut all = all.into_iter();
-        plan.steps.push(Step {
+        self.plan.steps.push(Step {
             action: item.action,
             file_id: item.file_id,
             src,
@@ -191,7 +308,7 @@ pub fn plan_moves(items: &[Item]) -> Plan {
             parent: None,
         });
         for ((file_id, s), n) in side.into_iter().zip(all) {
-            plan.steps.push(Step {
+            self.plan.steps.push(Step {
                 action: item.action,
                 file_id,
                 src: s,
@@ -200,23 +317,138 @@ pub fn plan_moves(items: &[Item]) -> Plan {
             });
         }
     }
-    plan
+
+    /// Everything in `src` into `dst`. `own`: the folders being emptied, each on its own.
+    fn contents(&mut self, c: &Contents, own: &HashSet<String>, src: &str, dst: &str) {
+        let entries = std::fs::read_dir(src).and_then(|entries| {
+            entries
+                .map(|e| {
+                    let e = e?;
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    Ok((name, e.file_type()?.is_dir()))
+                })
+                .collect::<io::Result<Vec<(String, bool)>>>()
+        });
+        let mut entries = match entries {
+            Ok(e) => e,
+            Err(e) => {
+                let why = format!("フォルダを読めません: {}", io_message(&e));
+                return self.refuse(src.to_owned(), why);
+            }
+        };
+        entries.sort();
+        let (dirs, files): (Vec<_>, Vec<_>) = entries.into_iter().partition(|(_, d)| *d);
+
+        // a sidecar goes with its file when that is here too
+        let files: Vec<(String, Option<FileRow>)> = files
+            .into_iter()
+            .filter(|(name, _)| !c.junk.contains(&name_key(name)))
+            .map(|(name, _)| {
+                let path = format!("{src}\\{name}");
+                let row = c.files.get(&path_key(&path)).copied();
+                (path, row)
+            })
+            .collect();
+        let here: HashSet<i64> = files
+            .iter()
+            .filter_map(|(_, r)| r.map(|(id, _)| id))
+            .collect();
+        let parent = |row: &Option<FileRow>| {
+            row.and_then(|(id, p)| p.filter(|p| *p != id && here.contains(p)))
+        };
+        for (path, row) in files.iter().filter(|(_, r)| parent(r).is_none()) {
+            let id = row.map(|(id, _)| id);
+            let item = Item {
+                action: Action::Move,
+                file_id: id,
+                src: path.clone(),
+                dst_dir: dst.to_owned(),
+                sidecars: files
+                    .iter()
+                    .filter(|(_, r)| id.is_some() && parent(r) == id)
+                    .map(|(p, r)| Sidecar {
+                        file_id: r.map(|(id, _)| id),
+                        src: p.clone(),
+                    })
+                    .collect(),
+            };
+            self.item(&item);
+        }
+        for (name, _) in dirs {
+            self.subfolder(c, own, &format!("{src}\\{name}"), &name, dst);
+        }
+        self.plan.clean.push(src.to_owned());
+    }
+
+    /// The folder `path` (called `name`) into `dst`: as a whole, or its content into the folder of that name.
+    fn subfolder(
+        &mut self,
+        c: &Contents,
+        own: &HashSet<String>,
+        path: &str,
+        name: &str,
+        dst: &str,
+    ) {
+        let key = path_key(path);
+        if own.contains(&key) {
+            return;
+        }
+        if c.held.contains(&key) {
+            let why = "人物・グループなど、別の役割のフォルダなので、残しました";
+            return self.refuse(path.to_owned(), why.to_owned());
+        }
+        let taken = match self.names.of(dst) {
+            Ok(t) => t,
+            Err(e) => {
+                let why = format!("行き先のフォルダを読めません: {}", io_message(&e));
+                return self.refuse(path.to_owned(), why);
+            }
+        };
+        // the folder of that name to merge into, unless it is someone else's
+        let there = taken
+            .get(&name_key(name))
+            .map(|e| (e.name.clone(), e.is_dir));
+        if let Some((there, true)) = &there {
+            let into = format!("{dst}\\{there}");
+            if !c.held.contains(&path_key(&into)) {
+                return self.contents(c, own, path, &into);
+            }
+        }
+        let free = (1..=NUMBERING_LIMIT)
+            .map(|n| {
+                if n == 1 {
+                    name.to_owned()
+                } else {
+                    numbered(name, n)
+                }
+            })
+            .find(|n| n.len() <= MAX_NAME_BYTES && !taken.contains_key(&name_key(n)));
+        let Some(free) = free else {
+            return self.refuse(path.to_owned(), NO_FREE_NAME.to_owned());
+        };
+        let entry = Entry {
+            name: free.clone(),
+            is_dir: true,
+        };
+        taken.insert(name_key(&free), entry);
+        let to = format!("{dst}\\{free}");
+        // a folder that stays is inside: what is around it goes one by one
+        if c.held.iter().chain(own).any(|h| h.starts_with(&key)) {
+            return self.contents(c, own, path, &to);
+        }
+        self.mkdirs(dst);
+        self.names.moving.push((path_key(&to), path.to_owned()));
+        self.plan.steps.push(Step {
+            action: Action::MoveDir,
+            file_id: None,
+            src: path.to_owned(),
+            dst: to,
+            parent: None,
+        });
+    }
 }
 
-/// The levels of `dir` that are not on the disk, from the top down.
-fn missing_dirs(dir: &str) -> Vec<String> {
-    let mut missing = Vec::new();
-    let mut p = Some(Path::new(dir));
-    while let Some(d) = p {
-        if d.exists() {
-            break;
-        }
-        missing.push(d.to_string_lossy().into_owned());
-        p = d.parent();
-    }
-    missing.reverse();
-    missing
-}
+const NO_FREE_NAME: &str = "行き先で空いている名前が見つかりません";
 
 #[cfg(test)]
 mod tests {

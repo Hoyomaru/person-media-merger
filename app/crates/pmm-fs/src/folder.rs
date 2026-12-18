@@ -75,6 +75,11 @@ pub(crate) fn name_taken(from: &str, to: &str) -> Result<bool, String> {
     Ok(false)
 }
 
+/// Whether the folder `dir` has something called `name`, by `name_key`. A missing folder has nothing.
+pub fn has_name(dir: &str, name: &str) -> Result<bool, String> {
+    name_taken("", &format!("{}\\{name}", normpath(dir)))
+}
+
 /// The rows of `table` strictly below the folder `rel`, as (id, path).
 fn below(
     conn: &Connection,
