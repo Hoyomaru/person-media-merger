@@ -1,15 +1,19 @@
 //! The 人物 screen (design doc 6.3; M3 plan 3.8): every person with a folder on the left (the face that stands for
 //! them, name, category, how many files, how many of those may be someone else's), and the chosen person's files on
 //! the right, cut into their subfolders. A file that may be someone else's (an outlier of match-people the owner has
-//! not decided about) has a frame. It only shows; the operations come with the next part of 3.8.
+//! not decided about) has a frame.
 //!
 //! Everyone is read at once, on the background executor, and only while the screen is the one shown: it has the files
 //! of every person, so going from one to the next reads no database. Faces are read for the rows in view.
 //!
 //! Keys: `↑` `↓` `PageUp` `PageDown` `Home` `End` choose a person, `/` goes to the box that narrows the list by name
-//! (`↑` `↓` work there too; `Enter` goes back to the list, `Esc` empties the box as well).
+//! (`↑` `↓` work there too; `Enter` goes back to the list, `Esc` empties the box as well). `F2` renames the person (and
+//! their folder), `G` moves the folder into another category folder, `X` takes the chosen files out (to another person,
+//! a new one, or the folder for files whose person is not known), `Enter` opens the clicked file's folder in Explorer,
+//! or the person's when none is, `Ctrl+Z` takes back as on 振り分け.
 
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
@@ -17,11 +21,16 @@ use gpui::{
     Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
+use pmm_core::config::{RootKind, Settings};
+use pmm_core::paths::join;
 use pmm_db::people::Outlier;
+use pmm_domain::people::TakeOut;
+use pmm_domain::persons::person_name;
 use pmm_domain::roster::{Entry, Held, Roster};
 
 use crate::faces::FaceCache;
-use crate::session::Session;
+use crate::picker::{Choice, NO_PLACES, Picker, PickerEvent, places};
+use crate::session::{PersonOp, Session};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 use crate::thumb_grid::{Badge, GridEvent, Section, ThumbGrid};
@@ -31,6 +40,28 @@ const ROW_HEIGHT: f32 = 56.;
 const PAGE: isize = 10;
 /// The most faces kept in memory (about 100 KB each).
 pub const FACES_KEPT: usize = 600;
+
+/// What the picker over the screen is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Step {
+    /// `F2`: the person's new name (with the one they have)
+    Name { person: i64, now: String },
+    /// `G`: the category folder theirs goes into
+    Category { person: i64 },
+    /// `X`: where the files go
+    Out { files: Vec<i64> },
+    /// `X`, to a new person: their name
+    OutName { files: Vec<i64> },
+    /// and the category folder theirs is made in
+    OutPlace { files: Vec<i64>, name: String },
+}
+
+/// The picker open over the screen.
+struct Asking {
+    step: Step,
+    picker: Entity<Picker>,
+    _sub: Subscription,
+}
 
 pub struct PeopleScreen {
     session: Entity<Session>,
@@ -52,6 +83,9 @@ pub struct PeopleScreen {
     read_at: Option<u64>,
     loading: bool,
     error: Option<String>,
+    picker: Option<Asking>,
+    /// what `Enter` asked Explorer to show last
+    pub opened: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
 
@@ -112,6 +146,8 @@ impl PeopleScreen {
             read_at: None,
             loading: false,
             error: None,
+            picker: None,
+            opened: None,
             _subs: subs,
         }
     }
@@ -169,14 +205,33 @@ impl PeopleScreen {
         cx.notify();
     }
 
-    /// Shows `roster`, keeping the chosen person, and their files as they are in the grid when none changed.
+    /// Shows `roster`, keeping the chosen person (listed even when a new name of theirs no longer holds the box's
+    /// text), or, when they are gone, the one now in their place. The grid stays where it was.
     fn apply(&mut self, roster: Roster, cx: &mut Context<Self>) {
-        let before = self.person().cloned();
+        let (before, row) = (self.person().cloned(), self.row());
         self.roster = Arc::new(roster);
         self.listed = self.roster.matching(&self.query);
+        let at = before
+            .as_ref()
+            .and_then(|b| self.roster.people.iter().position(|p| p.id == b.id));
+        if let Some(at) = at
+            && let Err(gap) = self.listed.binary_search(&at)
+        {
+            self.listed.insert(gap, at);
+        }
+        if self.person().is_none()
+            && let (Some(row), Some(last)) = (row, self.listed.len().checked_sub(1))
+        {
+            let next = self.listed[row.min(last)];
+            self.selected = Some(self.roster.people[next].id);
+        }
         self.keep_one_chosen();
         if self.person() != before.as_ref() {
-            self.show_files(cx);
+            let same = self.person().map(|p| p.id) == before.map(|b| b.id);
+            self.put_files(same, cx);
+        }
+        if self.row() != row {
+            self.scroll_to_chosen();
         }
     }
 
@@ -237,8 +292,13 @@ impl PeopleScreen {
         }
     }
 
-    /// Puts the chosen person's files in the grid.
+    /// Puts the chosen person's files in the grid, from the top.
     fn show_files(&mut self, cx: &mut Context<Self>) {
+        self.put_files(false, cx);
+    }
+
+    /// Puts the chosen person's files in the grid; `again`: those of the person already there, read again.
+    fn put_files(&mut self, again: bool, cx: &mut Context<Self>) {
         let (mut ids, mut badges, mut sections) = (Vec::new(), Vec::new(), Vec::new());
         if let Some(p) = self.person() {
             ids = p.files.iter().map(|f| f.id as u32).collect();
@@ -256,8 +316,13 @@ impl PeopleScreen {
                 })
                 .collect();
         }
-        self.grid
-            .update(cx, |g, cx| g.set_sections(ids, badges, sections, cx));
+        self.grid.update(cx, |g, cx| {
+            if again {
+                g.replace_sections(ids, badges, sections, cx);
+            } else {
+                g.set_sections(ids, badges, sections, cx);
+            }
+        });
     }
 
     /// Asks `thumbs` for the files without a thumbnail, those not analysed (an analysed file's thumbnail comes from
@@ -277,13 +342,238 @@ impl PeopleScreen {
         }
     }
 
+    /// The picker open over the screen.
+    pub fn picker(&self) -> Option<&Entity<Picker>> {
+        self.picker.as_ref().map(|a| &a.picker)
+    }
+
+    fn say(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.session
+            .update(cx, |s, cx| s.say(text.into(), true, cx));
+    }
+
+    /// Whether an operation can start now; says why not.
+    fn ready(&self, cx: &mut Context<Self>) -> bool {
+        let blocked = self.session.read(cx).moves_blocked();
+        match blocked {
+            Some(why) => {
+                self.say(why, cx);
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// `F2`: asks for the person's new name.
+    pub fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ready(cx) {
+            return;
+        }
+        let Some(p) = self.person() else {
+            return;
+        };
+        let Some((root, rel)) = &p.primary else {
+            self.say(format!("{} には主フォルダがありません", p.name), cx);
+            return;
+        };
+        let (person, now) = (p.id, person_name(root, rel));
+        let title = format!("「{}」の新しい名前", p.name);
+        let picker = cx.new(|cx| Picker::name(title, &now, "フォルダの名前も同じに変わります", cx));
+        self.ask(Step::Name { person, now }, picker, window, cx);
+    }
+
+    /// `G`: asks for the category folder the person's folder goes into.
+    pub fn change_category(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ready(cx) {
+            return;
+        }
+        let Some(p) = self.person() else {
+            return;
+        };
+        let Some((root, rel)) = &p.primary else {
+            self.say(format!("{} には主フォルダがありません", p.name), cx);
+            return;
+        };
+        let parent = rel.rsplit_once('\\').map_or("", |(parent, _)| parent);
+        let now = Choice::Place(root.clone(), parent.to_owned());
+        let mut places = places(self.session.read(cx));
+        places.retain(|(_, c)| *c != now);
+        if places.is_empty() {
+            self.say("ほかに分類フォルダがありません", cx);
+            return;
+        }
+        let person = p.id;
+        let title = format!("「{}」のフォルダを移す分類フォルダ", p.name);
+        let picker = cx.new(|cx| Picker::list(title, places, cx));
+        self.ask(Step::Category { person }, picker, window, cx);
+    }
+
+    /// `X`: asks where the chosen files go.
+    pub fn take_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ready(cx) {
+            return;
+        }
+        let Some(person) = self.person().map(|p| p.id) else {
+            return;
+        };
+        let chosen = self.grid.read(cx).selected_items();
+        let files: Vec<i64> = chosen.into_iter().map(i64::from).collect();
+        if files.is_empty() {
+            self.say(
+                "外へ出すファイルを選んでください（クリック。Ctrl+クリックで足す）",
+                cx,
+            );
+            return;
+        }
+        let mut all = Vec::new();
+        if let Some(to) = unsorted_label(&self.session.read(cx).settings) {
+            all.push((format!("{to}（誰か分からない）"), Choice::Unsorted));
+        }
+        all.push(("新しい人物…".to_owned(), Choice::NewPerson));
+        // two may have the same name, so the category is shown too
+        let others = self.roster.people.iter();
+        let others = others.filter(|p| p.id != person && p.primary.is_some());
+        all.extend(others.map(|p| {
+            let label = format!("{}　（{}）", p.name, p.category);
+            (label, Choice::Person(p.id))
+        }));
+        let title = format!("選んだ {} 件を外へ出す先", files.len());
+        let picker = cx.new(|cx| Picker::list(title, all, cx));
+        self.ask(Step::Out { files }, picker, window, cx);
+    }
+
+    fn ask(
+        &mut self,
+        step: Step,
+        picker: Entity<Picker>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&picker.focus_handle(cx), cx);
+        self.picker = Some(Asking {
+            step,
+            _sub: cx.subscribe_in(&picker, window, Self::answered),
+            picker,
+        });
+        cx.notify();
+    }
+
+    /// The picker's answer: the next thing to ask, or the operation.
+    fn answered(
+        &mut self,
+        _: &Entity<Picker>,
+        ev: &PickerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Asking { step, .. }) = self.picker.take() else {
+            return;
+        };
+        window.focus(&self.focus, cx);
+        cx.notify();
+        match (step, ev.clone()) {
+            (Step::Name { person, now }, PickerEvent::Named(name)) => {
+                if name != now {
+                    self.run(PersonOp::Rename { person, name }, self.called(person), cx);
+                }
+            }
+            (Step::Category { person }, PickerEvent::Chose(Choice::Place(root, rel))) => {
+                let op = PersonOp::Category { person, root, rel };
+                self.run(op, self.called(person), cx);
+            }
+            (Step::Out { files }, PickerEvent::Chose(Choice::Person(person))) => {
+                let to = TakeOut::Person(person);
+                self.run(PersonOp::TakeOut { files, to }, self.called(person), cx);
+            }
+            (Step::Out { files }, PickerEvent::Chose(Choice::Unsorted)) => {
+                let who = unsorted_label(&self.session.read(cx).settings).unwrap_or_default();
+                let to = TakeOut::Unsorted;
+                self.run(PersonOp::TakeOut { files, to }, who, cx);
+            }
+            (Step::Out { files }, PickerEvent::Chose(Choice::NewPerson)) => {
+                let title = format!("{} 件を移す新しい人物の名前", files.len());
+                let below = "このあと、フォルダを作る分類フォルダを選びます";
+                let picker = cx.new(|cx| Picker::name(title, "", below, cx));
+                self.ask(Step::OutName { files }, picker, window, cx);
+            }
+            (Step::OutName { files }, PickerEvent::Named(name)) => {
+                let places = places(self.session.read(cx));
+                if places.is_empty() {
+                    self.say(NO_PLACES, cx);
+                    return;
+                }
+                let title = format!("「{name}」のフォルダを作る分類フォルダ");
+                let picker = cx.new(|cx| Picker::list(title, places, cx));
+                self.ask(Step::OutPlace { files, name }, picker, window, cx);
+            }
+            (Step::OutPlace { files, name }, PickerEvent::Chose(Choice::Place(root, parent))) => {
+                let who = format!("新しい人物「{name}」");
+                let to = TakeOut::New { root, parent, name };
+                self.run(PersonOp::TakeOut { files, to }, who, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// What the notes call a person.
+    fn called(&self, person: i64) -> String {
+        let p = self.roster.people.iter().find(|p| p.id == person);
+        p.map_or_else(|| format!("人物 {person}"), |p| p.name.clone())
+    }
+
+    fn run(&mut self, op: PersonOp, who: String, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, cx| s.person_op(op, who, cx));
+    }
+
+    pub fn undo_last(&mut self, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, cx| s.undo_last(cx));
+    }
+
+    /// `Enter`: the clicked file in its folder, in Explorer, or the person's folder when none is chosen.
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = self.person() else {
+            return;
+        };
+        let g = self.grid.read(cx);
+        let file = (!g.selected_items().is_empty())
+            .then(|| p.files.get(g.cursor()))
+            .flatten();
+        let at = match file {
+            Some(f) => Some((&f.root, &f.rel_path)),
+            None => p.primary.as_ref().map(|(root, rel)| (root, rel)),
+        };
+        let path = at.and_then(|(root, rel)| {
+            let root = self.session.read(cx).settings.root(root)?;
+            Some(PathBuf::from(join(&root.path, rel)))
+        });
+        let Some(path) = path else {
+            self.say(format!("{} には主フォルダがありません", p.name), cx);
+            return;
+        };
+        if file.is_none() {
+            cx.open_with_system(&path);
+        } else if !cfg!(test) {
+            // (GPUI's test platform has no reveal_path)
+            cx.reveal_path(&path);
+        }
+        self.opened = Some(path);
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if k.modifiers.control || k.modifiers.alt {
+        // the picker's input takes the typing
+        if k.modifiers.alt || self.picker.is_some() {
             return;
         }
         let typing = self.filter.focus_handle(cx).is_focused(window);
         if typing && self.filter.read(cx).is_composing() {
+            return;
+        }
+        if k.modifiers.control {
+            if k.key == "z" && !typing {
+                self.undo_last(cx);
+                cx.stop_propagation();
+            }
             return;
         }
         match k.key.as_str() {
@@ -296,6 +586,10 @@ impl PeopleScreen {
             "home" => self.step(isize::MIN, cx),
             "end" => self.step(isize::MAX, cx),
             "/" => window.focus(&self.filter.focus_handle(cx), cx),
+            "f2" => self.rename(window, cx),
+            "g" => self.change_category(window, cx),
+            "x" => self.take_out(window, cx),
+            "enter" => self.open(cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -409,6 +703,15 @@ impl PeopleScreen {
     }
 }
 
+/// The folder for files whose person is not known, as the owner sees it.
+fn unsorted_label(settings: &Settings) -> Option<String> {
+    let root = settings
+        .roots
+        .iter()
+        .find(|r| r.kind == RootKind::Unsorted)?;
+    Some(join(&root.name, &settings.move_.takeout_dir))
+}
+
 fn badge(f: &Held) -> Option<Badge> {
     if f.outlier.is_some() {
         Some(Badge {
@@ -428,8 +731,11 @@ fn badge(f: &Held) -> Option<Badge> {
 }
 
 impl Focusable for PeopleScreen {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match &self.picker {
+            Some(a) => a.picker.focus_handle(cx),
+            None => self.focus.clone(),
+        }
     }
 }
 
@@ -469,6 +775,50 @@ impl Render for PeopleScreen {
         let no_files = self.person().is_some_and(|p| p.files.is_empty());
         let file = self.file_line(cx);
         let stale = self.session.read(cx).stale_candidates();
+        let free = self.session.read(cx).moves_blocked().is_none();
+        let someone = self.person().is_some();
+        let chosen = self.grid.read(cx).selected_items().len();
+        let buttons = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .px_2()
+            .pb_1()
+            .child(theme::button(
+                "rename",
+                "名前 (F2)",
+                free && someone,
+                cx.listener(|p, _, window, cx| p.rename(window, cx)),
+            ))
+            .child(theme::button(
+                "category",
+                "分類 (G)",
+                free && someone,
+                cx.listener(|p, _, window, cx| p.change_category(window, cx)),
+            ))
+            .child(theme::button(
+                "take-out",
+                if chosen > 0 {
+                    format!("選んだ {chosen} 件を外へ (X)")
+                } else {
+                    "選んだファイルを外へ (X)".to_owned()
+                },
+                free && chosen > 0,
+                cx.listener(|p, _, window, cx| p.take_out(window, cx)),
+            ))
+            .child(theme::button(
+                "open",
+                "フォルダを開く (Enter)",
+                someone,
+                cx.listener(|p, _, _, cx| p.open(cx)),
+            ))
+            .child(theme::button(
+                "people-undo",
+                "元に戻す (Ctrl+Z)",
+                free,
+                cx.listener(|p, _, _, cx| p.undo_last(cx)),
+            ));
         let warn = |t: String| div().text_xs().text_color(theme::warn()).child(t);
         let list = div()
             .id("people-list")
@@ -521,6 +871,7 @@ impl Render for PeopleScreen {
                         }),
                 )
             })
+            .child(buttons)
             .when(no_files, |d| {
                 d.child(
                     div()
@@ -547,6 +898,7 @@ impl Render for PeopleScreen {
             });
         div()
             .id("people")
+            .relative()
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
             .flex()
@@ -582,7 +934,13 @@ impl Render for PeopleScreen {
                 ("↑↓ PageUp PageDown", "人物"),
                 ("/", "名前で絞る"),
                 ("Esc", "絞るのをやめる"),
+                ("F2", "名前"),
+                ("G", "分類"),
+                ("X", "選んだファイルを外へ"),
+                ("Enter", "エクスプローラーで開く"),
+                ("Ctrl+Z", "元に戻す"),
                 ("Ctrl+ホイール", "サムネの大きさ"),
             ]))
+            .children(self.picker().cloned())
     }
 }

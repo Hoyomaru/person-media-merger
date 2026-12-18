@@ -19,8 +19,9 @@ use gpui::{Context, Task};
 use rusqlite::Connection;
 
 use pmm_core::config::Settings;
+use pmm_domain::people::{self, TakeOut};
 use pmm_domain::sorting::SortIndex;
-use pmm_fs::{Report, Unsure, plan_moves};
+use pmm_fs::{Plan, Report, Unsure, plan_moves};
 use pmm_worker_client::{Hold, JobId, Outcome, Queue, Slot, Spec, State, Status};
 
 /// How often `meta.data_version` is looked at.
@@ -834,42 +835,11 @@ impl Session {
                 }
             };
             let plan = plan_moves(&items);
-            if !real {
-                return Ok(Moved::Planned {
-                    files: plan
-                        .steps
-                        .iter()
-                        .filter(|s| s.action.is_file() && s.parent.is_none())
-                        .count(),
-                    refused: plan.refused.len(),
-                });
-            }
-            let report =
-                pmm_fs::run(&mut conn, &settings, &plan, "sort").map_err(|e| e.to_string())?;
-            // the owner counts photos and videos; their sidecars go along
-            let media: Vec<&str> = plan
-                .steps
-                .iter()
-                .filter(|s| s.action.is_file() && s.parent.is_none())
-                .map(|s| s.src.as_str())
-                .collect();
-            let media_failed = report
-                .failed
-                .iter()
-                .filter(|f| media.contains(&f.src.as_str()))
-                .count();
-            let moved = media.len() - media_failed;
-            let after = match &target {
-                Target::New { root, rel } if moved > 0 => Some(make_person(&mut conn, root, rel)),
-                _ => None,
+            let new = match &target {
+                Target::New { root, rel } => Some((root.as_str(), rel.as_str())),
+                Target::Person(_) => None,
             };
-            Ok::<_, String>(Moved::Done {
-                moved,
-                media_failed,
-                report,
-                refused: plan.refused.iter().map(|r| r.why.clone()).collect(),
-                after,
-            })
+            run_files(&mut conn, &settings, &plan, "sort", real, new)
         });
         cx.spawn(async move |this, cx| {
             let got = work.await;
@@ -888,7 +858,78 @@ impl Session {
         .detach();
     }
 
-    /// Undoes the operation `batch` (design doc 6.5, 7), or says which later ones to undo first.
+    /// One of the owner's operations on a person (design doc 2.4), as [`Session::sort_move`] does a move. `who` is
+    /// what the note calls the person (or, for files taken out, where they go).
+    pub fn person_op(&mut self, op: PersonOp, who: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(hold) = self.hold_files(cx) else {
+            return;
+        };
+        self.busy = true;
+        cx.notify();
+        let db = self.db.clone();
+        let settings = self.settings.clone();
+        let real = self.moves_for_real();
+        let work = cx.background_executor().spawn(async move {
+            let _hold = hold;
+            let mut conn = db.lock().unwrap();
+            let (plan, reason, what) = match &op {
+                PersonOp::TakeOut { files, to } => {
+                    let plan = people::plan_take_out(&conn, &settings, files, to)?;
+                    let made = match to {
+                        TakeOut::New { root, parent, name } => {
+                            Some((root.as_str(), pmm_core::paths::join(parent, name)))
+                        }
+                        _ => None,
+                    };
+                    let new = made.as_ref().map(|(root, rel)| (*root, rel.as_str()));
+                    let got = run_files(&mut conn, &settings, &plan, people::TAKE_OUT, real, new)?;
+                    return Ok(move_note(&who, &got));
+                }
+                PersonOp::Rename { person, name } => (
+                    people::plan_rename(&conn, &settings, *person, name)?,
+                    people::RENAME,
+                    format!("{who} の名前を「{name}」に"),
+                ),
+                PersonOp::Category { person, root, rel } => (
+                    people::plan_category(&conn, &settings, *person, root, rel)?,
+                    people::CATEGORY,
+                    format!("{who} の分類を {} に", pmm_core::paths::join(root, rel)),
+                ),
+            };
+            if !real {
+                return Ok((
+                    format!("{what}変える予定です（動かしていません）"),
+                    None,
+                    false,
+                ));
+            }
+            let r = pmm_fs::run(&mut conn, &settings, &plan, reason).map_err(|e| e.to_string())?;
+            Ok::<_, String>(match r.failed.first() {
+                Some(f) => (
+                    format!("{what}変えられませんでした（{}）", f.error),
+                    None,
+                    true,
+                ),
+                None => (format!("{what}変えました"), r.batch, false),
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let got = work.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                let (text, batch, error) = got.unwrap_or_else(|e| (e, None, true));
+                s.set_note(text, batch, error);
+                s.reload(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Undoes the operation `batch` (design doc 6.5, 7), or says which later ones to undo first. When it was the
+    /// move of a merge, the two are two persons again.
     pub fn undo(&mut self, batch: i64, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -903,19 +944,21 @@ impl Session {
         let work = cx.background_executor().spawn(async move {
             let _hold = hold;
             let mut conn = db.lock().unwrap();
-            pmm_fs::undo(&mut conn, &settings, batch)
+            people::undo_merge(&mut conn, &settings, batch)
         });
         cx.spawn(async move |this, cx| {
             let got = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 match got {
-                    Ok(r) if r.failed.is_empty() => s.set_note(
-                        format!("操作 {batch} を戻しました（{} 件）", r.undone),
-                        None,
-                        false,
-                    ),
-                    Ok(r) => s.set_note(
+                    Ok((r, apart)) if r.failed.is_empty() => {
+                        let mut t = format!("操作 {batch} を戻しました（{} 件）", r.undone);
+                        if !apart.is_empty() {
+                            t.push_str("。統合した人物も元どおり別々にしました");
+                        }
+                        s.set_note(t, None, false);
+                    }
+                    Ok((r, _)) => s.set_note(
                         format!(
                             "操作 {batch} を戻しました（{} 件）。{} 件は戻せませんでした: {}",
                             r.undone,
@@ -1091,6 +1134,67 @@ enum Moved {
         /// what came after the move (a new person's folder made a person), said at the end of the line
         after: Option<Result<(), String>>,
     },
+}
+
+/// What the owner does to a person on the 人物 screen.
+#[derive(Debug, Clone)]
+pub enum PersonOp {
+    Rename {
+        person: i64,
+        name: String,
+    },
+    /// their folder goes into this category folder
+    Category {
+        person: i64,
+        root: String,
+        rel: String,
+    },
+    TakeOut {
+        files: Vec<i64>,
+        to: TakeOut,
+    },
+}
+
+/// Runs a plan that moves files (or, unless `real`, only counts what it would move). `new` is the folder
+/// (root, rel_dir) the move makes for a new person.
+fn run_files(
+    conn: &mut Connection,
+    settings: &Settings,
+    plan: &Plan,
+    reason: &str,
+    real: bool,
+    new: Option<(&str, &str)>,
+) -> Result<Moved, String> {
+    // the owner counts photos and videos; their sidecars go along
+    let media: Vec<&str> = plan
+        .steps
+        .iter()
+        .filter(|s| s.action.is_file() && s.parent.is_none())
+        .map(|s| s.src.as_str())
+        .collect();
+    if !real {
+        return Ok(Moved::Planned {
+            files: media.len(),
+            refused: plan.refused.len(),
+        });
+    }
+    let report = pmm_fs::run(conn, settings, plan, reason).map_err(|e| e.to_string())?;
+    let media_failed = report
+        .failed
+        .iter()
+        .filter(|f| media.contains(&f.src.as_str()))
+        .count();
+    let moved = media.len() - media_failed;
+    let after = new
+        .filter(|_| moved > 0)
+        .map(|(root, rel)| make_person(conn, root, rel));
+    Ok(Moved::Done {
+        moved,
+        media_failed,
+        report,
+        refused: plan.refused.iter().map(|r| r.why.clone()).collect(),
+        after,
+    })
 }
 
 /// Where a move goes.

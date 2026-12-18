@@ -23,13 +23,12 @@ use gpui::{
     StyledImage, Subscription, Window, div, img, prelude::*, px,
 };
 
-use pmm_core::config::RootKind;
 use pmm_domain::lookup::Cand;
 use pmm_domain::sorting::{SortIndex, View, ViewKind};
 
 use crate::faces::FaceCache;
+use crate::picker::{Choice, NO_PLACES, Picker, PickerEvent, places};
 use crate::session::Session;
-use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 use crate::thumb_grid::{Badge, GridEvent, ThumbGrid};
 use crate::tree::{Tree, TreeNode};
@@ -38,20 +37,10 @@ type Key = (String, String);
 
 const FACE_SHOWN: f32 = 64.;
 const TICK: Duration = Duration::from_millis(100);
-/// How many of the picker's choices are listed at once.
-const PICKER_ROWS: usize = 12;
 /// Files shown large from the file itself (others, videos among them, from their thumbnail).
 const IMAGE_EXTS: [&str; 6] = ["jpg", "jpeg", "png", "gif", "webp", "bmp"];
 
-/// What a picker's line chooses.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Choice {
-    Person(i64),
-    /// a category folder (root, rel_dir) to make a new person's folder in
-    Place(String, String),
-}
-
-/// The picker's step.
+/// What the picker over the screen is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// `/`: a person by name
@@ -62,24 +51,13 @@ pub enum Step {
     Place { name: String },
 }
 
-/// A small box over the screen: an input, and the choices whose label holds its text.
-pub struct Picker {
+/// The picker open over the screen.
+pub struct Asking {
     pub step: Step,
-    pub input: Entity<TextInput>,
-    all: Vec<(String, Choice)>,
-    /// indexes into `all` of the choices listed
-    shown: Vec<usize>,
-    selected: usize,
-    /// the files to move, as they were when the picker opened
+    pub picker: Entity<Picker>,
+    /// the files to move, as they were when it opened
     files: Vec<i64>,
-    _subs: Vec<Subscription>,
-}
-
-impl Picker {
-    /// The labels listed, in order.
-    pub fn labels(&self) -> Vec<&str> {
-        self.shown.iter().map(|i| self.all[*i].0.as_str()).collect()
-    }
+    _sub: Subscription,
 }
 
 /// The tree's nodes, the folder whose own files each node shows (`None`: it holds none), and its title.
@@ -175,7 +153,7 @@ pub struct SortScreen {
     generation: u64,
     faces: Entity<FaceCache>,
     offer_shown: bool,
-    picker: Option<Picker>,
+    picker: Option<Asking>,
     /// `Space`: the clicked file is shown large
     large: bool,
     _subs: Vec<Subscription>,
@@ -402,7 +380,7 @@ impl SortScreen {
             .collect()
     }
 
-    pub fn picker(&self) -> Option<&Picker> {
+    pub fn picker(&self) -> Option<&Asking> {
         self.picker.as_ref()
     }
 
@@ -446,7 +424,9 @@ impl SortScreen {
             .into_iter()
             .map(|p| (p.name.clone(), Choice::Person(p.id)))
             .collect();
-        self.open_picker(Step::Find, all, files, window, cx);
+        let title = format!("{} 件を移す人物を名前で探す", files.len());
+        let p = cx.new(|cx| Picker::list(title, all, cx));
+        self.open_picker(Step::Find, p, files, window, cx);
     }
 
     /// `N`: a new person; first its name.
@@ -454,87 +434,28 @@ impl SortScreen {
         let Some(files) = self.movable(cx) else {
             return;
         };
-        self.open_picker(Step::Name, Vec::new(), files, window, cx);
-    }
-
-    /// The category folders of the person roots, labelled with their root.
-    fn places(&self, cx: &App) -> Vec<(String, Choice)> {
-        let s = self.session.read(cx);
-        let person_roots: Vec<&str> = s
-            .settings
-            .roots
-            .iter()
-            .filter(|r| r.kind == RootKind::Person)
-            .map(|r| r.name.as_str())
-            .collect();
-        let got = pmm_db::folders::categories(&s.ro().lock().unwrap()).unwrap_or_default();
-        got.into_iter()
-            .filter(|(root, _)| person_roots.contains(&root.as_str()))
-            .map(|(root, rel)| {
-                let label = if rel.is_empty() {
-                    root.clone()
-                } else {
-                    format!("{root}\\{rel}")
-                };
-                (label, Choice::Place(root, rel))
-            })
-            .collect()
+        let title = format!("{} 件を移す新しい人物の名前", files.len());
+        let below = "このあと、フォルダを作る分類フォルダを選びます";
+        let p = cx.new(|cx| Picker::name(title, "", below, cx));
+        self.open_picker(Step::Name, p, files, window, cx);
     }
 
     fn open_picker(
         &mut self,
         step: Step,
-        all: Vec<(String, Choice)>,
+        picker: Entity<Picker>,
         files: Vec<i64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = cx.new(|cx| match step {
-            Step::Name => TextInput::for_name("", cx),
-            _ => TextInput::new("", cx),
-        });
-        let subs = vec![
-            cx.subscribe_in(
-                &input,
-                window,
-                |this, _, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::Submit(text) => this.submit(text.clone(), window, cx),
-                    InputEvent::Cancel => this.close_picker(window, cx),
-                },
-            ),
-            cx.observe(&input, |this: &mut Self, _, cx| this.refilter(cx)),
-        ];
-        window.focus(&input.focus_handle(cx), cx);
+        window.focus(&picker.focus_handle(cx), cx);
         self.large = false;
-        self.picker = Some(Picker {
+        self.picker = Some(Asking {
             step,
-            input,
-            all,
-            shown: Vec::new(),
-            selected: 0,
             files,
-            _subs: subs,
+            _sub: cx.subscribe_in(&picker, window, Self::answered),
+            picker,
         });
-        self.refilter(cx);
-    }
-
-    /// Lists the choices whose label holds the input's text (case ignored).
-    fn refilter(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = self.picker.as_mut() else {
-            return;
-        };
-        let q = p.input.read(cx).text().trim().to_lowercase();
-        let shown: Vec<usize> = p
-            .all
-            .iter()
-            .enumerate()
-            .filter(|(_, (label, _))| label.to_lowercase().contains(&q))
-            .map(|(i, _)| i)
-            .collect();
-        if shown != p.shown {
-            p.shown = shown;
-            p.selected = 0;
-        }
         cx.notify();
     }
 
@@ -544,65 +465,39 @@ impl SortScreen {
         cx.notify();
     }
 
-    /// `Enter` in the picker.
-    fn submit(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.picker.as_ref() else {
+    /// The picker's answer: the next thing to ask, or the move.
+    fn answered(
+        &mut self,
+        _: &Entity<Picker>,
+        ev: &PickerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Asking { step, files, .. }) = self.picker.take() else {
             return;
         };
-        if p.step == Step::Name {
-            let files = p.files.clone();
-            let places = self.places(cx);
-            if places.is_empty() {
-                self.close_picker(window, cx);
-                self.session.update(cx, |s, cx| {
-                    s.say(
-                        "分類フォルダがありません。「フォルダの役割」画面で C で決めてください"
-                            .into(),
-                        true,
-                        cx,
-                    );
-                });
-                return;
-            }
-            let name = text.trim().to_owned();
-            self.open_picker(Step::Place { name }, places, files, window, cx);
-            return;
-        }
-        let at = p.selected;
-        self.choose(at, window, cx);
-    }
-
-    /// Takes the `at`th choice listed.
-    pub fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.picker.as_ref() else {
-            return;
-        };
-        let Some(&i) = p.shown.get(at) else {
-            return;
-        };
-        let choice = p.all[i].1.clone();
-        let (step, files) = (p.step.clone(), p.files.clone());
         self.close_picker(window, cx);
-        match (step, choice) {
-            (Step::Find, Choice::Person(person)) => {
+        match (step, ev.clone()) {
+            (Step::Name, PickerEvent::Named(name)) => {
+                let places = places(self.session.read(cx));
+                if places.is_empty() {
+                    self.session
+                        .update(cx, |s, cx| s.say(NO_PLACES.into(), true, cx));
+                    return;
+                }
+                let title = format!("「{name}」のフォルダを作る分類フォルダ");
+                let p = cx.new(|cx| Picker::list(title, places, cx));
+                self.open_picker(Step::Place { name }, p, files, window, cx);
+            }
+            (Step::Find, PickerEvent::Chose(Choice::Person(person))) => {
                 self.session
                     .update(cx, |s, cx| s.sort_move(files, person, cx));
             }
-            (Step::Place { name }, Choice::Place(root, rel)) => {
+            (Step::Place { name }, PickerEvent::Chose(Choice::Place(root, rel))) => {
                 self.session
                     .update(cx, |s, cx| s.new_person_move(files, root, rel, name, cx));
             }
             _ => {}
-        }
-    }
-
-    /// `↑` `↓` in the picker.
-    fn picker_step(&mut self, by: isize, cx: &mut Context<Self>) {
-        if let Some(p) = self.picker.as_mut()
-            && !p.shown.is_empty()
-        {
-            p.selected = p.selected.saturating_add_signed(by).min(p.shown.len() - 1);
-            cx.notify();
         }
     }
 
@@ -636,26 +531,17 @@ impl SortScreen {
         cx.notify();
     }
 
-    /// The keys that come before the tree's: the picker's `↑` `↓`, and `Space`, `←` `→` and `Esc` of the large
-    /// view.
+    /// The keys that come before the tree's: `Space`, `←` `→` and `Esc` of the large view.
     fn on_key_first(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if k.modifiers.control || k.modifiers.alt {
+        if k.modifiers.control || k.modifiers.alt || self.picker.is_some() {
             return;
         }
-        if self.picker.is_some() {
-            match k.key.as_str() {
-                "up" => self.picker_step(-1, cx),
-                "down" => self.picker_step(1, cx),
-                _ => return,
-            }
-        } else {
-            match (self.large, k.key.as_str()) {
-                (_, "space") | (true, "escape") => self.toggle_large(cx),
-                (true, "left") => self.large_step(false, cx),
-                (true, "right") => self.large_step(true, cx),
-                _ => return,
-            }
+        match (self.large, k.key.as_str()) {
+            (_, "space") | (true, "escape") => self.toggle_large(cx),
+            (true, "left") => self.large_step(false, cx),
+            (true, "right") => self.large_step(true, cx),
+            _ => return,
         }
         cx.stop_propagation();
     }
@@ -827,81 +713,6 @@ impl SortScreen {
             .into_any_element()
     }
 
-    fn picker_box(&self, p: &Picker, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let title = match &p.step {
-            Step::Find => format!("{} 件を移す人物を名前で探す", p.files.len()),
-            Step::Name => format!("{} 件を移す新しい人物の名前", p.files.len()),
-            Step::Place { name } => format!("「{name}」のフォルダを作る分類フォルダ"),
-        };
-        let error = p.input.read(cx).error().map(str::to_owned);
-        let first = p.selected.saturating_sub(PICKER_ROWS - 1);
-        let rows: Vec<gpui::AnyElement> = p
-            .shown
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(PICKER_ROWS)
-            .map(|(at, i)| {
-                div()
-                    .id(("pick", at))
-                    .px_1()
-                    .text_sm()
-                    .cursor_pointer()
-                    .when(at == p.selected, |d| d.bg(theme::selected()))
-                    .hover(|h| h.bg(theme::selected()))
-                    .on_click(cx.listener(move |w, _, window, cx| w.choose(at, window, cx)))
-                    .child(p.all[*i].0.clone())
-                    .into_any_element()
-            })
-            .collect();
-        let empty = match p.step {
-            Step::Name => Some("このあと、フォルダを作る分類フォルダを選びます"),
-            _ if p.shown.is_empty() => Some("当てはまるものがありません"),
-            _ => None,
-        };
-        let hint = match p.step {
-            Step::Name => "Enter 次へ · Esc やめる",
-            _ => "↑↓ 選ぶ · Enter 決める · Esc やめる",
-        };
-        div()
-            .absolute()
-            .top(px(48.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id("picker")
-                    .w(px(440.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .bg(theme::panel())
-                    .border_1()
-                    .border_color(theme::line())
-                    .rounded_md()
-                    .child(div().text_sm().child(title))
-                    .child(
-                        div()
-                            .px_1()
-                            .border_1()
-                            .border_color(theme::line())
-                            .child(p.input.clone()),
-                    )
-                    .when_some(error, |d, e| {
-                        d.child(div().text_xs().text_color(theme::warn()).child(e))
-                    })
-                    .children(rows)
-                    .when_some(empty, |d, t| {
-                        d.child(div().text_xs().text_color(theme::dim()).child(t))
-                    })
-                    .child(div().text_xs().text_color(theme::dim()).child(hint)),
-            )
-            .into_any_element()
-    }
-
     fn large_box(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let grid = self.grid.read(cx);
         let at = grid.cursor().min(self.shown.len().saturating_sub(1));
@@ -982,7 +793,10 @@ fn empty_view() -> View {
 
 impl Focusable for SortScreen {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.tree.focus_handle(cx)
+        match &self.picker {
+            Some(a) => a.picker.focus_handle(cx),
+            None => self.tree.focus_handle(cx),
+        }
     }
 }
 
@@ -1037,7 +851,7 @@ impl Render for SortScreen {
         let rest = self.rest;
         let faceless = self.with_faceless;
         let chosen = self.grid.read(cx).selected_items().len();
-        let picker = self.picker.as_ref().map(|p| self.picker_box(p, cx));
+        let picker = self.picker.as_ref().map(|a| a.picker.clone());
         let large = self.large.then(|| self.large_box(cx));
         div()
             .id("sort")

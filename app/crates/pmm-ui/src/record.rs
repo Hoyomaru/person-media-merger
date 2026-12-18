@@ -25,7 +25,7 @@ pub fn reason_label(reason: &str) -> &str {
     match reason {
         "sort" => "振り分け",
         "merge" => "統合",
-        "split" => "分離",
+        "split" => "外へ出す",
         "category" => "分類の変更",
         "rename" => "名前の変更",
         "framegrab" => "切り抜き",

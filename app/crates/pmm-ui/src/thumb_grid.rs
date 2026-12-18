@@ -382,6 +382,27 @@ impl ThumbGrid {
         self.sections = sections;
     }
 
+    /// [`ThumbGrid::set_sections`] for the same files read again: the place, the cell size and the chosen files
+    /// that are still there stay.
+    pub fn replace_sections(
+        &mut self,
+        items: Vec<u32>,
+        badges: Vec<Option<Badge>>,
+        sections: Vec<Section>,
+        cx: &mut Context<Self>,
+    ) {
+        let chosen: HashSet<u32> = self.selected_items().into_iter().collect();
+        let (cursor, place) = (self.item(self.cursor), self.area.offset());
+        self.set_sections(items, badges, sections, cx);
+        self.selected = (0..self.count)
+            .filter(|&i| self.item(i).is_some_and(|id| chosen.contains(&id)))
+            .collect();
+        self.cursor = (0..self.count)
+            .find(|&i| self.item(i) == cursor)
+            .unwrap_or(0);
+        self.area.set_offset(place);
+    }
+
     /// The rows drawn in the last frame of a grid with sections, as (title, ids).
     pub fn shown_rows(&self) -> Vec<(Option<SharedString>, Vec<u32>)> {
         self.visible_rows

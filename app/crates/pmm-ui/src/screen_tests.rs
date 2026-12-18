@@ -6,6 +6,7 @@ use pmm_shell::Reading;
 
 use crate::faces::FaceCache;
 use crate::main_window::{MainWindow, Screen};
+use crate::picker::Picker;
 use crate::process::{ProcessScreen, chain_line};
 use crate::record::RecordScreen;
 use crate::roles::RolesScreen;
@@ -981,11 +982,13 @@ fn the_rest_shows_every_file_of_a_folder_without_a_decisive_candidate() {
     });
 }
 
+fn labels(p: &Entity<Picker>, cx: &gpui::App) -> Vec<String> {
+    let labels = p.read(cx).labels();
+    labels.into_iter().map(str::to_owned).collect()
+}
+
 fn picker_labels(win: &TestAppWindow<SortScreen>) -> Option<Vec<String>> {
-    win.read(|w, _| {
-        w.picker()
-            .map(|p| p.labels().into_iter().map(str::to_owned).collect())
-    })
+    win.read(|w, cx| w.picker().map(|a| labels(&a.picker, cx)))
 }
 
 #[test]
@@ -1006,7 +1009,12 @@ fn the_sort_screen_finds_a_person_makes_a_new_one_chooses_all_and_shows_large() 
     win.simulate_keystrokes("/");
     assert_eq!(picker_labels(&win), Some(vec!["山田".to_owned()]));
     win.simulate_keystrokes("j");
-    win.read(|w, cx| assert_eq!(w.picker().unwrap().input.read(cx).text(), "j"));
+    win.read(|w, cx| {
+        assert_eq!(
+            w.picker().unwrap().picker.read(cx).input.read(cx).text(),
+            "j"
+        )
+    });
     assert_eq!(picker_labels(&win), Some(vec![]), "no name holds j");
     assert_eq!(sort_folder(&win).as_deref(), Some("別"));
     win.simulate_keystrokes("escape");
@@ -1037,10 +1045,10 @@ fn the_sort_screen_finds_a_person_makes_a_new_one_chooses_all_and_shows_large() 
     win.read(|w, cx| {
         let p = w.picker().unwrap();
         assert_eq!(p.step, crate::sort::Step::Name);
-        assert!(p.input.read(cx).error().is_some());
+        assert!(p.picker.read(cx).input.read(cx).error().is_some());
     });
     win.update(|w, _, cx| {
-        let input = w.picker().unwrap().input.clone();
+        let input = w.picker().unwrap().picker.read(cx).input.clone();
         input.update(cx, |i, cx| i.set_text("新人", cx));
     });
     win.simulate_keystrokes("enter");
@@ -1262,6 +1270,228 @@ fn the_people_screen_lists_persons_and_cuts_their_files_into_folders() {
     win.simulate_keystrokes("ctrl-2");
     app.run_until_parked();
     assert_eq!((n_files(&win), listed(&win).1), (2, Some("山田".into())));
+}
+
+/// The 人物 screen with 山田 (a.jpg with a sidecar, b.jpg, 旅行\\c.jpg) and Sato (女優, d.jpg), all really there, and
+/// one more category folder (歌手).
+fn people_to_change(
+    app: &mut TestApp,
+    name: &str,
+) -> (Temp, Entity<Session>, TestAppWindow<MainWindow>) {
+    let (t, s, mut win) = people(
+        app,
+        name,
+        "INSERT INTO persons (id, name, created_at) VALUES (2, 'Sato', 't');
+         INSERT INTO folders (root, rel_dir, role, person_id, is_primary) VALUES
+             ('人物別', '', 'category', NULL, 0), ('人物別', '女優', 'category', NULL, 0),
+             ('人物別', '歌手', 'category', NULL, 0), ('人物別', '女優\\Sato', 'person', 2, 1),
+             ('人物別', '山田\\旅行', 'content', NULL, 0);
+         INSERT INTO files (id, root, rel_path, kind, analysis_state, parent_id) VALUES
+             (10, '人物別', '山田\\a.jpg', 'image', 'done', NULL), (11, '人物別', '山田\\b.jpg', 'image', 'done', NULL),
+             (12, '人物別', '山田\\旅行\\c.jpg', 'image', 'done', NULL), (13, '人物別', '女優\\Sato\\d.jpg', 'image', 'done', NULL),
+             (14, '人物別', '山田\\a.jpg.xmp', 'sidecar', 'pending', 10);",
+    );
+    let base = t.nas().join("人物別");
+    for f in [
+        "山田\\a.jpg",
+        "山田\\a.jpg.xmp",
+        "山田\\b.jpg",
+        "山田\\旅行\\c.jpg",
+        "女優\\Sato\\d.jpg",
+        "歌手\\.keep",
+    ] {
+        let f = base.join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "x").unwrap();
+    }
+    win.simulate_keystrokes("down");
+    assert_eq!(listed(&win).1.as_deref(), Some("山田"));
+    (t, s, win)
+}
+
+/// Presses `keys` on the main window and lets the work end.
+fn press(app: &mut TestApp, win: &mut TestAppWindow<MainWindow>, keys: &str) {
+    win.simulate_keystrokes(keys);
+    app.run_until_parked();
+    win.draw();
+}
+
+fn click_files(win: &mut TestAppWindow<MainWindow>, cells: &[usize]) {
+    win.update(|m, _, cx| {
+        let grid = m.people.read(cx).grid.clone();
+        grid.update(cx, |g, cx| {
+            for (n, i) in cells.iter().enumerate() {
+                g.click(*i, n > 0, cx);
+            }
+        });
+    });
+}
+
+fn people_picker(win: &TestAppWindow<MainWindow>) -> Option<Vec<String>> {
+    win.read(|m, cx| m.people.read(cx).picker().map(|p| labels(p, cx)))
+}
+
+fn note(app: &TestApp, s: &Entity<Session>) -> String {
+    app.read(|cx| s.read(cx).note.as_ref().map(|n| n.text.clone()))
+        .unwrap_or_default()
+}
+
+#[test]
+fn f2_and_g_change_a_persons_name_and_category_and_ctrl_z_takes_them_back() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = people_to_change(&mut app, "people-rename");
+    let base = t.nas().join("人物別");
+
+    // the box is narrowed, and the new name does not hold its text: the person stays chosen and listed
+    press(&mut app, &mut win, "/");
+    win.simulate_input("山");
+    press(&mut app, &mut win, "enter");
+    click_files(&mut win, &[1]);
+    press(&mut app, &mut win, "f2");
+    win.read(|m, cx| {
+        let p = m.people.read(cx).picker().unwrap().read(cx);
+        assert_eq!(p.title(), "「山田」の新しい名前");
+        assert_eq!(p.input.read(cx).text(), "山田");
+    });
+    win.simulate_input("川田 花子");
+    press(&mut app, &mut win, "enter");
+    assert!(base.join("川田 花子\\旅行\\c.jpg").is_file() && !base.join("山田").exists());
+    assert_eq!(note(&app, &s), "山田 の名前を「川田 花子」に変えました");
+    assert_eq!(
+        listed(&win),
+        (vec!["川田 花子".into()], Some("川田 花子".into()))
+    );
+    win.read(|m, cx| {
+        let g = m.people.read(cx).grid.read(cx);
+        assert_eq!(g.selected_items(), [11], "the chosen file stays chosen");
+    });
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(base.join("山田\\旅行\\c.jpg").is_file() && !base.join("川田 花子").exists());
+    assert_eq!(listed(&win).1.as_deref(), Some("山田"));
+
+    // the same name, or Esc: nothing happens, and the list has the keys again
+    let before = note(&app, &s);
+    press(&mut app, &mut win, "f2 enter f2 escape");
+    assert_eq!((people_picker(&win), note(&app, &s)), (None, before));
+
+    // G: not where they are already
+    press(&mut app, &mut win, "g");
+    assert_eq!(
+        people_picker(&win).unwrap(),
+        ["人物別\\女優", "人物別\\歌手"]
+    );
+    press(&mut app, &mut win, "down enter");
+    assert!(base.join("歌手\\山田\\a.jpg").is_file() && !base.join("山田").exists());
+    assert_eq!(note(&app, &s), "山田 の分類を 人物別\\歌手 に変えました");
+    win.read(|m, cx| {
+        let p = m.people.read(cx);
+        assert_eq!(p.person().unwrap().category, "歌手");
+    });
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(base.join("山田\\a.jpg").is_file() && !base.join("歌手\\山田").exists());
+    assert_eq!(folder_row(&s, &app, "山田").3, Some(1));
+}
+
+#[test]
+fn x_takes_the_chosen_files_out_and_ctrl_z_brings_them_back() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = people_to_change(&mut app, "people-out");
+    let base = t.nas().join("人物別");
+    let home = base.join("山田");
+    press(&mut app, &mut win, "x");
+    assert_eq!(people_picker(&win), None);
+    assert!(note(&app, &s).starts_with("外へ出すファイルを選んでください"));
+
+    // to the folder for files whose person is not known, with the sidecar
+    click_files(&mut win, &[0, 2]);
+    press(&mut app, &mut win, "x");
+    assert_eq!(
+        people_picker(&win).unwrap(),
+        [
+            "Pre\\外した（誰か分からない）",
+            "新しい人物…",
+            "Sato　（女優）"
+        ]
+    );
+    press(&mut app, &mut win, "enter");
+    let out = t.nas().join("Pre").join("外した");
+    assert!(out.join("a.jpg").is_file() && out.join("a.jpg.xmp").is_file());
+    assert!(out.join("c.jpg").is_file() && home.join("b.jpg").is_file());
+    let said = note(&app, &s);
+    assert!(said.starts_with("Pre\\外した へ 2 件移しました"), "{said}");
+    let files =
+        |win: &TestAppWindow<MainWindow>| win.read(|m, cx| m.people.read(cx).grid.read(cx).items());
+    assert_eq!(listed(&win).1.as_deref(), Some("山田"));
+    assert_eq!(files(&win), [11]);
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(home.join("a.jpg.xmp").is_file() && home.join("旅行\\c.jpg").is_file());
+    assert_eq!(files(&win), [10, 11, 12]);
+
+    // to another person, found by name
+    click_files(&mut win, &[1]);
+    press(&mut app, &mut win, "x");
+    win.simulate_input("sa");
+    press(&mut app, &mut win, "enter");
+    assert!(base.join("女優\\Sato\\b.jpg").is_file());
+    assert_eq!(files(&win), [10, 12]);
+    press(&mut app, &mut win, "ctrl-z");
+
+    // to a new person: a name, then the category folder; they are listed at once
+    click_files(&mut win, &[1]);
+    press(&mut app, &mut win, "x down enter");
+    win.simulate_input("新人");
+    press(&mut app, &mut win, "enter");
+    win.simulate_input("歌");
+    press(&mut app, &mut win, "enter");
+    assert!(base.join("歌手\\新人\\b.jpg").is_file());
+    let (role, source, _, person) = folder_row(&s, &app, "歌手\\新人");
+    assert_eq!((role.as_str(), source.as_str()), ("person", "owner"));
+    assert!(person.is_some());
+    assert_eq!(
+        listed(&win),
+        (
+            ["Sato", "山田", "新人"].map(String::from).to_vec(),
+            Some("山田".into())
+        )
+    );
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(home.join("b.jpg").is_file() && !base.join("歌手\\新人").exists());
+    assert_eq!(listed(&win).0, ["Sato", "山田"]);
+}
+
+#[test]
+fn dry_moves_only_plan_on_the_people_screen_and_enter_opens_explorer() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = people_to_change(&mut app, "people-dry");
+    app.update(|cx| s.update(cx, |s, _| s.dry_moves = true));
+    let home = t.nas().join("人物別").join("山田");
+    press(&mut app, &mut win, "f2");
+    win.simulate_input("別名");
+    press(&mut app, &mut win, "enter");
+    assert_eq!(
+        note(&app, &s),
+        "山田 の名前を「別名」に変える予定です（動かしていません）"
+    );
+    press(&mut app, &mut win, "g enter");
+    assert!(note(&app, &s).contains("変える予定です"));
+    click_files(&mut win, &[0]);
+    press(&mut app, &mut win, "x enter");
+    assert!(note(&app, &s).contains("1 件を移す予定です"));
+    assert!(home.join("a.jpg").is_file() && !t.nas().join("Pre").join("外した").exists());
+    let ro = app.read(|cx| s.read(cx).ro());
+    let logged = pmm_db::reads::batches(&ro.lock().unwrap(), 10).unwrap();
+    assert!(logged.is_empty(), "nothing in move_log");
+
+    // Enter: the clicked file, or the person's folder when none is chosen
+    let opened =
+        |win: &TestAppWindow<MainWindow>| win.read(|m, cx| m.people.read(cx).opened.clone());
+    press(&mut app, &mut win, "enter");
+    assert_eq!(opened(&win), Some(home.join("a.jpg")));
+    press(&mut app, &mut win, "up enter");
+    assert_eq!(
+        opened(&win),
+        Some(t.nas().join("人物別").join("女優").join("Sato"))
+    );
 }
 
 #[test]
