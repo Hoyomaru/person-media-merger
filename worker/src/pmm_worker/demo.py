@@ -12,7 +12,8 @@ no real faces, so `analyze` is not run): sizes, frames, thumbnails, and faces wi
 person's near its own direction. Each made-up person also has a face colour of its own, so a crop shows whose face it
 is. Then the real code makes the rest, as the app's "do everything" would (M2 plan 3): `folder-stats` estimates the
 roles (two rows are the owner's: OWNER_ROLES), the persons are made for the person folders (the app's person sync,
-done here in Python), and `match-people --what pre` makes the candidates (`match_candidates`) of the files to sort.
+done here in Python), and `match-people` makes the candidates of the files to sort (`match_candidates`), the pairs
+that may be one person (`person_pairs`) and the files that do not look like their person (`member_outliers`): M3 3.12.
 """
 
 import hashlib
@@ -50,7 +51,16 @@ PERSONS = (
     ("田中ゆい", "アイドル\\ソロ\\田中ゆい", (60, 180, 60)),
     ("鈴木あや", "俳優\\鈴木あや", (170, 60, 170)),
     ("高橋りな", "俳優\\高橋りな", (40, 170, 220)),
+    # for the merge candidates: one person in two folders under two names, and one who looks a little like 高橋りな
+    ("小林まい", "アイドル\\ソロ\\小林まい", (150, 200, 30)),
+    ("小林舞", "俳優\\小林舞", (150, 200, 30)),
+    ("高橋りお", "俳優\\高橋りお", (90, 110, 150)),
 )
+SAME = (5, 6)  # the same person
+ALIKE = (4, 7, 0.45)  # two persons this alike: over [people] review_threshold (0.35), under propose_threshold (0.5)
+N_SORTED = 5  # the first persons: those the files to sort are of
+STRANGER = len(PERSONS)  # a face of nobody in the person root
+STRANGER_COLOUR = (120, 120, 120)
 CATEGORIES = ("", "アイドル", "アイドル\\グループA", "アイドル\\ソロ", "俳優")
 CONTENT = ("アイドル\\グループA\\山田花子\\2023",)
 # the owner's rows: ソロ holds one person only (an estimate would take it for that person's folder), and the sort
@@ -128,7 +138,14 @@ def _items() -> list[Item]:
         Item(p, f"{GROUP}\\集合_0003.jpg", (2, 0)),
         Item(p, f"{GROUP}\\集合_0004.jpg", (3, 4)),
     ]
-    items += [Item(p, f"{MIXED}\\DSC_{k + 1:04d}.jpg", (k,)) for k in range(len(PERSONS))]
+    items += [
+        # the outliers: 高橋りお in 佐藤美咲's folder, nobody known in 山田花子's, and 鈴木あや made up like 高橋りお.
+        # 高橋りお is in no file to sort, so the candidates of those stay as their `looks` say
+        Item(p, f"{PERSONS[1][1]}\\IMG_2901.jpg", (7,)),
+        Item(p, f"{yamada}\\2023\\IMG_1901.jpg", (STRANGER,), looks=((0, 0.1),)),
+        Item(p, f"{PERSONS[3][1]}\\IMG_4901.jpg", (3,), looks=((7, 0.75), (3, 0.2))),
+    ]
+    items += [Item(p, f"{MIXED}\\DSC_{k + 1:04d}.jpg", (k,)) for k in range(N_SORTED)]
     items += [
         Item(p, f"{SORT}\\IMG_9001.jpg", (3,), looks=((3, 0.8), (4, 0.66))),
         Item(p, f"{SORT}\\IMG_9002.jpg", (4,), looks=((4, 0.78), (3, 0.66))),
@@ -171,7 +188,7 @@ def _scene(key: str, width: int, height: int, faces: tuple[int, ...]) -> tuple[n
     boxes: list[tuple[int, tuple]] = []
     n = len(faces)
     for k, person in enumerate(faces):
-        colour = PERSONS[person][2]
+        colour = STRANGER_COLOUR if person == STRANGER else PERSONS[person][2]
         r = int(min(width / (2.6 * n + 0.4), height / 3.2) * (0.8 + 0.2 * ((seed >> (k + 3)) % 2)))
         cx = int(width * (k + 1) / (n + 1))
         cy = int(height * 0.42)
@@ -263,6 +280,9 @@ class _Vectors:
         self.rng = np.random.default_rng(VECTOR_SEED)
         dirs = self.rng.standard_normal((len(PERSONS), FACE_DIM))
         self.dirs = dirs / np.linalg.norm(dirs, axis=1, keepdims=True)
+        self.dirs[SAME[1]] = self.dirs[SAME[0]]
+        a, b, like = ALIKE
+        self.dirs[b] = self._unit(like * self.dirs[a] + np.sqrt(1 - like**2) * self.dirs[b])
 
     def _unit(self, v: np.ndarray) -> np.ndarray:
         return v / np.linalg.norm(v)
@@ -470,10 +490,11 @@ def _make(
     # from here on the real code, as the app's "do everything" runs it (design doc 5.4)
     folder_stats.folder_stats(conn, settings, data_dir, emit, cancel)
     n_persons = _sync_persons(conn)
-    match_run = db.start_run(conn, "match-people", {"what": "pre", "by": "demo"})
+    what = set(match_people.WHAT)
+    match_run = db.start_run(conn, "match-people", {"what": ",".join(match_people.WHAT), "by": "demo"})
     try:
         matched = match_people.match_people(
-            conn, settings, data_dir, emit, cancel, match_run, {"pre"}, use_gpu=False
+            conn, settings, data_dir, emit, cancel, match_run, what, use_gpu=False
         ).summary()
     except BaseException as e:
         db.finish_run(conn, match_run, "cancelled" if isinstance(e, Cancelled) else "failed", None)
@@ -481,6 +502,8 @@ def _make(
     db.finish_run(conn, match_run, "done", matched)
     (folders,) = conn.execute("SELECT COUNT(*) FROM folders").fetchone()
     (candidates,) = conn.execute("SELECT COUNT(*) FROM match_candidates").fetchone()
+    (pairs,) = conn.execute("SELECT COUNT(*) FROM person_pairs").fetchone()
+    (outliers,) = conn.execute("SELECT COUNT(*) FROM member_outliers").fetchone()
     return {
         "run_id": run_id,
         "data_dir": str(data_dir),
@@ -489,4 +512,6 @@ def _make(
         "folders": folders,
         "persons": n_persons,
         "candidates": candidates,
+        "pairs": pairs,
+        "outliers": outliers,
     }

@@ -1,0 +1,224 @@
+//! The M3 run-through (M3 plan 3.12 and chapter 5) on the demo `pmm-worker demo` makes: the real worker makes the
+//! candidates, the keys decide about them on the main window's screens, everything is undone newest first, and the
+//! folder tree and the database are as they were. Made-up data only, in a temporary folder.
+//!
+//! It needs `worker\.venv` (scripts\setup_env.ps1), as scripts\check.ps1 does. No GPU and no models.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use gpui::{AppContext, TestApp, TestAppWindow};
+use rusqlite::Connection;
+
+use crate::main_window::MainWindow;
+use crate::record::in_effect;
+use crate::screen_tests::{click_files, listed, note, odd, press, two};
+use crate::session::{self, Session};
+use crate::test_support::Temp;
+use crate::text_input::bind_keys;
+
+fn worker(args: &[&str]) {
+    let exe = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..\\..\\..\\worker\\.venv\\Scripts\\pmm-worker.exe");
+    assert!(
+        exe.is_file(),
+        "{} がありません。先に pwsh -File scripts\\setup_env.ps1 を実行してください",
+        exe.display()
+    );
+    let got = Command::new(exe).args(args).output().unwrap();
+    assert!(
+        got.status.success(),
+        "pmm-worker {args:?}\n{}\n{}",
+        String::from_utf8_lossy(&got.stdout),
+        String::from_utf8_lossy(&got.stderr)
+    );
+}
+
+/// Every folder (`None`) and file (its bytes) below `dir`.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    let mut left = vec![dir.to_owned()];
+    while let Some(d) = left.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                left.push(p.clone());
+                out.insert(p, None);
+            } else {
+                let bytes = std::fs::read(&p).unwrap();
+                out.insert(p, Some(bytes));
+            }
+        }
+    }
+    out
+}
+
+fn rows(c: &Connection, sql: &str) -> Vec<String> {
+    let mut st = c.prepare(sql).unwrap();
+    let n = st.column_count();
+    st.query_map([], |r| {
+        let cells: Result<Vec<_>, _> = (0..n)
+            .map(|i| r.get::<_, rusqlite::types::Value>(i))
+            .collect();
+        Ok(format!("{:?}", cells?))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// What the owner sees of the database: all but the records (move_log, worker_runs, what was revoked) and the ids
+/// of the runs.
+fn state(c: &Connection) -> Vec<(&'static str, Vec<String>)> {
+    [
+        "SELECT * FROM files ORDER BY id",
+        "SELECT * FROM persons ORDER BY id",
+        "SELECT id, root, rel_dir, role, role_source, needs_check, person_id, is_primary FROM folders
+             WHERE present = 1 ORDER BY id",
+        "SELECT kind, a_person, b_person, file_id FROM verdicts WHERE revoked_at IS NULL ORDER BY id",
+        "SELECT file_id, rank, person_id, round(score, 5), via FROM match_candidates ORDER BY file_id, rank",
+        "SELECT person_id, rank, face_id FROM person_reps ORDER BY person_id, rank",
+        "SELECT a_person, b_person, round(score, 5) FROM person_pairs ORDER BY a_person, b_person",
+        "SELECT file_id, person_id, best_other_person, reason FROM member_outliers ORDER BY file_id",
+    ]
+    .into_iter()
+    .map(|sql| (sql, rows(c, sql)))
+    .collect()
+}
+
+/// Goes down the persons of 混入候補 until the one whose only outlier is `file`.
+fn go_to_outlier(app: &mut TestApp, win: &mut TestAppWindow<MainWindow>, file: i64) {
+    press(app, win, "home");
+    for _ in 0..odd(win).0.len() {
+        if odd(win).1 == [file as u32] {
+            return;
+        }
+        press(app, win, "down");
+    }
+    panic!("{file} is not among the outliers: {:?}", odd(win));
+}
+
+/// Shows the person named `name` on 人物.
+fn go_to_person(app: &mut TestApp, win: &mut TestAppWindow<MainWindow>, name: &str) {
+    press(app, win, "ctrl-2 / escape /"); // Esc clears what was typed before
+    win.simulate_input(name);
+    press(app, win, "enter");
+    assert_eq!(listed(win).1.as_deref(), Some(name));
+}
+
+#[test]
+fn the_demo_is_decided_by_keys_and_undone_to_what_it_was() {
+    let t = Temp(std::env::temp_dir().join(format!("pmm-ui-test-demo-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&t.0);
+    std::fs::create_dir_all(&t.0).unwrap();
+    worker(&["demo", "--to", &t.0.display().to_string()]);
+    let data = t.data().display().to_string();
+    let candidates = || worker(&["match-people", "--data-dir", &data, "--cpu"]);
+    candidates();
+
+    let db = Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+    let before = (tree(&t.nas()), state(&db));
+    let file = |name: &str| -> i64 {
+        db.query_row(
+            "SELECT id FROM files WHERE rel_path LIKE '%\\' || ?1",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+
+    let mut app = TestApp::new();
+    app.update(bind_keys);
+    let parts = session::open(&t.data(), false, None).unwrap();
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| MainWindow::new(s2, window, cx));
+    win.draw();
+    let base = t.nas().join("人物別");
+
+    // 混入候補: X to the one it looks more like, K on the one that is right
+    press(&mut app, &mut win, "ctrl-5");
+    assert_eq!(odd(&win).0.len(), 3, "{:?}", odd(&win));
+    go_to_outlier(&mut app, &mut win, file("IMG_2901.jpg"));
+    press(&mut app, &mut win, "right x enter");
+    assert!(base.join("俳優\\高橋りお\\IMG_2901.jpg").is_file());
+    go_to_outlier(&mut app, &mut win, file("IMG_4901.jpg"));
+    press(&mut app, &mut win, "right k");
+    assert!(note(&app, &s).contains("鈴木あや で合っている"));
+    assert_eq!(odd(&win).0.len(), 1);
+
+    // 統合候補: Y on the most alike two, N on the others
+    press(&mut app, &mut win, "ctrl-4");
+    assert_eq!(two(&win).0.len(), 2, "{:?}", two(&win));
+    press(&mut app, &mut win, "y enter");
+    assert!(note(&app, &s).contains("に統合し、3 件移しました"));
+    let homes = ["アイドル\\ソロ\\小林まい", "俳優\\小林舞"].map(|h| base.join(h));
+    assert_eq!(homes.iter().filter(|h| h.exists()).count(), 1);
+    press(&mut app, &mut win, "n");
+    assert!(note(&app, &s).contains("を別人にしました"));
+    assert!(two(&win).0.is_empty());
+
+    // 人物: a new name, then another category; and a file out to Pre\外した
+    go_to_person(&mut app, &mut win, "田中ゆい");
+    press(&mut app, &mut win, "f2");
+    win.simulate_input("田中 結衣");
+    press(&mut app, &mut win, "enter g");
+    win.simulate_input("俳優");
+    press(&mut app, &mut win, "enter");
+    assert!(base.join("俳優\\田中 結衣\\IMG_3001.jpg").is_file());
+    assert!(!base.join("アイドル\\ソロ\\田中ゆい").exists());
+    go_to_person(&mut app, &mut win, "山田花子");
+    click_files(&mut win, &[0]);
+    press(&mut app, &mut win, "x enter");
+    assert!(t.nas().join("Pre\\外した\\IMG_1001.jpg").is_file());
+    assert!(
+        t.nas().join("Pre\\外した\\IMG_1001.xmp").is_file(),
+        "with its sidecar"
+    );
+
+    // what was decided does not come again; the one left alone does
+    candidates();
+    let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT count(*) FROM person_pairs"), 0);
+    assert_eq!(
+        rows(&db, "SELECT file_id FROM member_outliers"),
+        [format!("[Integer({})]", file("IMG_1901.jpg"))]
+    );
+    assert_ne!(before.0, tree(&t.nas()));
+
+    // 記録: every operation, the newest first; then the decisions that moved nothing
+    press(&mut app, &mut win, "ctrl-8 home");
+    let reasons: Vec<String> = win.read(|m, cx| {
+        let r = m.record.read(cx);
+        r.batches().iter().map(|b| b.reason.clone()).collect()
+    });
+    assert_eq!(reasons, ["split", "category", "rename", "merge", "split"]);
+    for _ in &reasons {
+        press(&mut app, &mut win, "u down");
+    }
+    win.read(|m, cx| {
+        let left = m.record.read(cx);
+        assert!(
+            !left.batches().iter().any(in_effect),
+            "{:?}",
+            left.batches()
+        );
+    });
+    press(&mut app, &mut win, "ctrl-4 ctrl-z");
+    assert_eq!(two(&win).0.len(), 0, "the candidates are old still");
+    press(&mut app, &mut win, "ctrl-z");
+    assert_eq!(
+        count("SELECT count(*) FROM verdicts WHERE revoked_at IS NULL"),
+        0
+    );
+    candidates();
+
+    let after = (tree(&t.nas()), state(&db));
+    let names = |t: &BTreeMap<PathBuf, Option<Vec<u8>>>| t.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(names(&after.0), names(&before.0));
+    assert!(after.0 == before.0, "the files' contents");
+    for (b, a) in before.1.iter().zip(&after.1) {
+        assert_eq!(a, b);
+    }
+}

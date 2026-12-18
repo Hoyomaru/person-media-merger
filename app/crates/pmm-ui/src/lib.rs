@@ -25,6 +25,8 @@ pub mod watch;
 pub mod window;
 
 #[cfg(test)]
+mod demo_tests;
+#[cfg(test)]
 mod screen_tests;
 #[cfg(test)]
 mod test_support;

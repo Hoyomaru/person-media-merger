@@ -1172,7 +1172,7 @@ fn people(
 }
 
 /// The names listed, and the chosen one.
-fn listed(win: &TestAppWindow<MainWindow>) -> (Vec<String>, Option<String>) {
+pub(crate) fn listed(win: &TestAppWindow<MainWindow>) -> (Vec<String>, Option<String>) {
     win.read(|m, cx| {
         let p = m.people.read(cx);
         (
@@ -1314,13 +1314,13 @@ fn people_to_change(
 }
 
 /// Presses `keys` on the main window and lets the work end.
-fn press(app: &mut TestApp, win: &mut TestAppWindow<MainWindow>, keys: &str) {
+pub(crate) fn press(app: &mut TestApp, win: &mut TestAppWindow<MainWindow>, keys: &str) {
     win.simulate_keystrokes(keys);
     app.run_until_parked();
     win.draw();
 }
 
-fn click_files(win: &mut TestAppWindow<MainWindow>, cells: &[usize]) {
+pub(crate) fn click_files(win: &mut TestAppWindow<MainWindow>, cells: &[usize]) {
     win.update(|m, _, cx| {
         let grid = m.people.read(cx).grid.clone();
         grid.update(cx, |g, cx| {
@@ -1335,7 +1335,7 @@ fn people_picker(win: &TestAppWindow<MainWindow>) -> Option<Vec<String>> {
     win.read(|m, cx| m.people.read(cx).picker().map(|p| labels(p, cx)))
 }
 
-fn note(app: &TestApp, s: &Entity<Session>) -> String {
+pub(crate) fn note(app: &TestApp, s: &Entity<Session>) -> String {
     app.read(|cx| s.read(cx).note.as_ref().map(|n| n.text.clone()))
         .unwrap_or_default()
 }
@@ -1567,7 +1567,7 @@ fn outliers(app: &mut TestApp, name: &str) -> (Temp, Entity<Session>, TestAppWin
 }
 
 /// The persons listed with how many files, the files shown, and the chosen ones.
-fn odd(win: &TestAppWindow<MainWindow>) -> (Vec<(String, usize)>, Vec<u32>, Vec<i64>) {
+pub(crate) fn odd(win: &TestAppWindow<MainWindow>) -> (Vec<(String, usize)>, Vec<u32>, Vec<i64>) {
     win.read(|m, cx| {
         let o = m.outliers.read(cx);
         (o.listed(), o.grid.read(cx).items(), o.chosen(cx))
@@ -1728,7 +1728,7 @@ fn pairs(app: &mut TestApp, name: &str) -> (Temp, Entity<Session>, TestAppWindow
 }
 
 /// The pairs listed, and the place of the one shown.
-fn two(win: &TestAppWindow<MainWindow>) -> (Vec<String>, Option<usize>) {
+pub(crate) fn two(win: &TestAppWindow<MainWindow>) -> (Vec<String>, Option<usize>) {
     win.read(|m, cx| {
         let p = m.pairs.read(cx);
         let names = p.listed().into_iter().map(|(a, b)| format!("{a}-{b}"));
