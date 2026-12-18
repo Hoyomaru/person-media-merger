@@ -2,17 +2,18 @@
 //! the file's thumbnail at once while `crops` is asked for it in the background; a grey square while there is
 //! neither.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    Context, Div, Entity, ImageSource, ObjectFit, RenderImage, StyledImage, Subscription, div, img,
-    prelude::*, px, rgb,
+    Context, Div, Entity, ImageSource, ObjectFit, RenderImage, StyledImage, Subscription, Window,
+    div, img, prelude::*, px, rgb,
 };
 use rusqlite::Connection;
 
 use pmm_media::face::{CROP_PX, FACE_PX, Face, Source, crop_path, face_from_thumb, thumb_path};
+use pmm_media::release::RELEASE_PER_FRAME;
 use pmm_media::thumb::decode_thumb;
 
 use crate::session::Session;
@@ -78,6 +79,8 @@ pub struct FaceCache {
     /// `None`: neither a crop nor the thumbnail
     images: HashMap<i64, Option<Arc<RenderImage>>>,
     asked: HashSet<i64>,
+    /// the same, in the order asked
+    order: VecDeque<i64>,
     /// faces shown without a crop
     cut: HashSet<i64>,
     pictures: u64,
@@ -101,6 +104,7 @@ impl FaceCache {
             session,
             images: HashMap::new(),
             asked: HashSet::new(),
+            order: VecDeque::new(),
             cut: HashSet::new(),
             _sub: sub,
         }
@@ -120,8 +124,40 @@ impl FaceCache {
     pub fn want(&mut self, ids: impl IntoIterator<Item = i64>, cx: &mut Context<Self>) {
         let new: Vec<i64> = ids.into_iter().filter(|i| self.asked.insert(*i)).collect();
         if !new.is_empty() {
+            self.order.extend(&new);
             self.load(new, cx);
         }
+    }
+
+    /// Forgets the faces asked for longest ago, but none of `shown`, until `limit` are left; they are read again
+    /// when wanted again. Their images leave the GPU, so it does a frame's share at a time: call it in every
+    /// drawing. Only screens that can show more faces than should stay in memory need it.
+    pub fn trim(&mut self, shown: &[i64], limit: usize, window: &mut Window) {
+        let mut left = RELEASE_PER_FRAME;
+        for _ in 0..self.order.len().saturating_sub(limit) {
+            if left == 0 {
+                break;
+            }
+            let Some(id) = self.order.pop_front() else {
+                break;
+            };
+            if shown.contains(&id) {
+                self.order.push_back(id);
+                continue;
+            }
+            self.asked.remove(&id);
+            self.cut.remove(&id);
+            if let Some(Some(image)) = self.images.remove(&id) {
+                left -= 1;
+                // an image the renderer no longer knows needs nothing more
+                let _ = window.drop_image(image);
+            }
+        }
+    }
+
+    /// How many faces are kept.
+    pub fn kept(&self) -> usize {
+        self.images.len()
     }
 
     fn load(&mut self, ids: Vec<i64>, cx: &mut Context<Self>) {
@@ -135,6 +171,9 @@ impl FaceCache {
             let _ = this.update(cx, |c, cx| {
                 let mut no_crop = Vec::new();
                 for f in got {
+                    if !c.asked.contains(&f.id) {
+                        continue; // forgotten meanwhile
+                    }
                     if f.wants_crop {
                         c.cut.insert(f.id);
                         no_crop.push(f.id);

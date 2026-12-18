@@ -365,6 +365,7 @@ impl SortScreen {
                 Some(Badge {
                     text: SharedString::from(text),
                     color,
+                    framed: false,
                 })
             })
             .collect();
@@ -936,14 +937,19 @@ impl SortScreen {
                     .min_h_0()
                     .overflow_hidden()
                     .p_2()
+                    .flex()
+                    .justify_center()
                     .when_some(source, |d, src| {
                         d.child(
                             img(src)
                                 .size_full()
+                                // else a portrait one is laid out by its own shape, higher than the box
+                                .max_h_full()
                                 .object_fit(ObjectFit::Contain)
                                 .with_fallback(move || match &thumb {
                                     Some(t) => img(t.clone())
                                         .size_full()
+                                        .max_h_full()
                                         .object_fit(ObjectFit::Contain)
                                         .into_any_element(),
                                     None => div().into_any_element(),

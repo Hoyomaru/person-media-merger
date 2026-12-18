@@ -1128,7 +1128,7 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.simulate_keystrokes("ctrl-8");
     win.read(|m, _| assert_eq!(m.screen, Screen::Record));
     // a screen not made yet does nothing
-    win.simulate_keystrokes("ctrl-2");
+    win.simulate_keystrokes("ctrl-4");
     win.read(|m, _| assert_eq!(m.screen, Screen::Record));
     win.simulate_keystrokes("ctrl-1");
     win.read(|m, _| assert_eq!(m.screen, Screen::Sort));
@@ -1136,6 +1136,233 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.read(|m, _| assert_eq!(m.screen, Screen::Process));
     win.simulate_keystrokes("ctrl-3");
     win.read(|m, _| assert_eq!(m.screen, Screen::Roles));
+    win.simulate_keystrokes("ctrl-2");
+    win.read(|m, _| assert_eq!(m.screen, Screen::People));
+}
+
+/// The main window on its 人物 screen (`ctrl-2`), on a database that got `sql` first.
+fn people(
+    app: &mut TestApp,
+    name: &str,
+    sql: &str,
+) -> (Temp, Entity<Session>, TestAppWindow<MainWindow>) {
+    let (t, parts) = test_support::make(name);
+    parts.db.execute_batch(sql).unwrap();
+    app.update(bind_keys);
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| MainWindow::new(s2, window, cx));
+    win.draw();
+    win.simulate_keystrokes("ctrl-2");
+    app.run_until_parked();
+    win.draw();
+    (t, s, win)
+}
+
+/// The names listed, and the chosen one.
+fn listed(win: &TestAppWindow<MainWindow>) -> (Vec<String>, Option<String>) {
+    win.read(|m, cx| {
+        let p = m.people.read(cx);
+        (
+            p.listed().map(|p| p.name.clone()).collect(),
+            p.person().map(|p| p.name.clone()),
+        )
+    })
+}
+
+/// The rows of the 人物 screen's grid, as drawn last: titles and file ids.
+fn people_rows(win: &TestAppWindow<MainWindow>) -> Vec<(Option<String>, Vec<u32>)> {
+    win.read(|m, cx| {
+        let rows = m.people.read(cx).grid.read(cx).shown_rows();
+        rows.into_iter()
+            .map(|(t, ids)| (t.map(|t| t.to_string()), ids))
+            .collect()
+    })
+}
+
+#[test]
+fn the_people_screen_lists_persons_and_cuts_their_files_into_folders() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = people(
+        &mut app,
+        "people",
+        "INSERT INTO persons (id, name, created_at) VALUES (2, 'Sato', 't'), (3, '鈴木', 't');
+         INSERT INTO folders (root, rel_dir, role, person_id, is_primary) VALUES
+             ('人物別', '女優', 'category', NULL, 0), ('人物別', '女優\\Sato', 'person', 2, 1),
+             ('人物別', '女優\\鈴木', 'person', 3, 1), ('人物別', '山田\\旅行', 'content', NULL, 0);
+         INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES
+             (10, '人物別', '山田\\a.jpg', 'image', 'done'), (11, '人物別', '山田\\b.jpg', 'image', 'done'),
+             (12, '人物別', '山田\\旅行\\c.jpg', 'image', 'done'), (13, '人物別', '女優\\Sato\\d.jpg', 'image', 'done');
+         INSERT INTO member_outliers VALUES (12, 1, 0.21, 2, 0.64, 'other_person', 1);",
+    );
+    let all = ["Sato", "山田", "鈴木"].map(String::from).to_vec();
+    assert_eq!(listed(&win), (all.clone(), Some("Sato".into())));
+    assert_eq!(
+        people_rows(&win),
+        [(Some("フォルダの直下".into()), vec![]), (None, vec![13])]
+    );
+
+    win.simulate_keystrokes("down");
+    win.draw();
+    let rows = [
+        (Some("フォルダの直下".into()), vec![]),
+        (None, vec![10, 11]),
+        (Some("旅行".into()), vec![]),
+        (None, vec![12]),
+    ];
+    assert_eq!(people_rows(&win), rows);
+    win.read(|m, cx| {
+        let p = m.people.read(cx);
+        let y = p.person().unwrap();
+        assert_eq!((y.category.as_str(), y.n_outliers), ("人物別", 1));
+        assert_eq!(p.file_line(cx), None, "nothing is clicked yet");
+    });
+    win.update(|m, _, cx| {
+        let grid = m.people.read(cx).grid.clone();
+        grid.update(cx, |g, cx| g.click(2, false, cx));
+    });
+    win.read(|m, cx| {
+        let (path, why) = m.people.read(cx).file_line(cx).unwrap();
+        assert_eq!(path, "人物別\\山田\\旅行\\c.jpg");
+        let why = why.unwrap();
+        assert!(why.contains("Sato のほうが似ています（0.64"), "{why}");
+    });
+
+    // the list is narrowed by name: the chosen one goes, so the first one left is chosen
+    win.simulate_keystrokes("/");
+    win.simulate_input("sa");
+    assert_eq!(listed(&win), (vec!["Sato".into()], Some("Sato".into())));
+    win.simulate_input("x");
+    assert_eq!(listed(&win), (vec![], None));
+    win.draw();
+    assert!(people_rows(&win).is_empty());
+    win.simulate_keystrokes("escape");
+    assert_eq!(listed(&win), (all.clone(), Some("Sato".into())));
+    win.simulate_keystrokes("end");
+    assert_eq!(
+        listed(&win).1.as_deref(),
+        Some("鈴木"),
+        "the list has the keys again"
+    );
+    win.simulate_keystrokes("up");
+
+    // another screen is shown: nothing is read until this one is again, and the choice stays
+    win.simulate_keystrokes("ctrl-9");
+    {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute("UPDATE files SET present = 0 WHERE id = 11", [])
+            .unwrap();
+    }
+    app.update(|cx| s.update(cx, |s, cx| s.reload(cx)));
+    app.run_until_parked();
+    let n_files = |win: &TestAppWindow<MainWindow>| {
+        win.read(|m, cx| m.people.read(cx).person().unwrap().files.len())
+    };
+    assert_eq!(n_files(&win), 3);
+    win.simulate_keystrokes("ctrl-2");
+    app.run_until_parked();
+    assert_eq!((n_files(&win), listed(&win).1), (2, Some("山田".into())));
+}
+
+#[test]
+fn three_thousand_persons_do_not_hold_the_people_screen_up() {
+    let (_t, mut parts) = test_support::make("people-3k");
+    // row by row with prepared statements: one long SQL text takes minutes
+    let tx = parts.db.transaction().unwrap();
+    tx.execute_batch(
+        "INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES (100, 'Pre', 'x.jpg', 'image', 'done');
+         INSERT INTO frames (id, file_id, idx) VALUES (1, 100, 0);",
+    )
+    .unwrap();
+    let run = |sql: &str, p: &[&dyn rusqlite::ToSql]| {
+        tx.prepare_cached(sql).unwrap().execute(p).unwrap();
+    };
+    let mut file = 1000;
+    for p in 10..3_010 {
+        let name = format!("人{p:04}");
+        let dir = format!("分類{:02}\\{name}", p % 40);
+        run(
+            "INSERT INTO persons (id, name, created_at) VALUES (?1, ?2, 't')",
+            &[&p, &name],
+        );
+        run(
+            "INSERT INTO folders (root, rel_dir, role, person_id, is_primary) VALUES ('人物別', ?1, 'person', ?2, 1)",
+            &[&dir, &p],
+        );
+        run(
+            "INSERT INTO faces (id, file_id, frame_id, x1, y1, x2, y2) VALUES (?1, 100, 1, 0, 0, 1, 1)",
+            &[&p],
+        );
+        run("INSERT INTO person_reps VALUES (?1, 1, ?1, 1)", &[&p]);
+        // the first has many files, in many folders
+        let n = if p == 10 { 10_000 } else { 30 };
+        for i in 0..n {
+            file += 1;
+            run(
+                "INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES (?1, '人物別', ?2, 'image', 'done')",
+                &[&file, &format!("{dir}\\{:03}\\{i:05}.jpg", i / 20)],
+            );
+        }
+    }
+    tx.commit().unwrap();
+    let mut app = TestApp::new();
+    app.update(bind_keys);
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let mut win = app.open_window(move |window, cx| MainWindow::new(s, window, cx));
+    win.draw();
+    let start = std::time::Instant::now();
+    win.simulate_keystrokes("ctrl-2");
+    app.run_until_parked();
+    win.draw();
+    let opened = start.elapsed();
+    win.read(|m, cx| {
+        let p = m.people.read(cx);
+        assert_eq!(p.listed().count(), 3_001, "with 山田");
+        assert_eq!(p.person().unwrap().files.len(), 10_000);
+        assert!(
+            p.grid.read(cx).shown_rows().len() < 40,
+            "only the rows in view"
+        );
+    });
+
+    // to the end of the 10,000 files: the last file is in view, the first is not
+    let start = std::time::Instant::now();
+    win.update(|m, window, cx| {
+        let f = m.people.read(cx).grid.focus_handle(cx);
+        window.focus(&f, cx);
+    });
+    win.simulate_keystrokes("end");
+    win.draw();
+    let end_of_files = start.elapsed();
+    let rows = people_rows(&win);
+    assert_eq!(rows.last().unwrap().1.last(), Some(&11_000));
+    assert!(rows.iter().all(|r| !r.1.contains(&1_001)));
+
+    // through the people, a page at a time: the faces kept stay within the limit
+    let start = std::time::Instant::now();
+    for _ in 0..300 {
+        win.simulate_keystrokes("pagedown");
+        win.draw();
+        app.run_until_parked();
+    }
+    let paged = start.elapsed();
+    assert_eq!(listed(&win).1.as_deref(), Some("山田"));
+    let kept = win.read(|m, cx| m.people.read(cx).faces.read(cx).kept());
+    assert!(kept <= crate::people::FACES_KEPT + 50, "{kept} faces");
+
+    let start = std::time::Instant::now();
+    win.simulate_keystrokes("/");
+    win.simulate_input("人0");
+    win.draw();
+    let narrowed = start.elapsed();
+    assert_eq!(listed(&win).0.len(), 990);
+    eprintln!(
+        "3,000 persons: open {opened:?}, end of 10,000 files {end_of_files:?}, 300 pages {paged:?}, narrow {narrowed:?}"
+    );
+    // generous for a debug build; a freeze would take far longer
+    for t in [opened, end_of_files, paged / 100, narrowed] {
+        assert!(t < std::time::Duration::from_secs(3), "{t:?}");
+    }
 }
 
 #[test]

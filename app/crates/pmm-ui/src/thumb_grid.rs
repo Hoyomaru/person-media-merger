@@ -3,6 +3,10 @@
 //! Thumbnails are decoded on background threads, the ones on screen first; the cache is limited by
 //! the total size of its images; and images that leave the cache are released from the GPU at most
 //! [`RELEASE_PER_FRAME`] per frame (M0 results 5.1). The queue logic itself lives in `pmm-media`.
+//!
+//! With [`ThumbGrid::set_sections`] the cells are cut into titled parts. Title rows are lower than rows of cells,
+//! which `uniform_list` cannot do, so there the rows are placed here: all heights are known, and only the rows in
+//! view are made.
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
@@ -14,9 +18,9 @@ use std::time::Duration;
 
 use gpui::{
     App, Context, FocusHandle, Focusable, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
-    ObjectFit, RenderImage, Rgba, ScrollDelta, ScrollEvent, ScrollStrategy, SharedString,
-    StyledImage, UniformListScrollHandle, Window, canvas, div, img, prelude::*, px, rgb,
-    uniform_list,
+    ObjectFit, RenderImage, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, ScrollStrategy,
+    SharedString, StyledImage, UniformListScrollHandle, Window, canvas, div, img, point,
+    prelude::*, px, rgb, uniform_list,
 };
 use pmm_media::cache::{ByteLru, CACHE_LIMIT_BYTES};
 use pmm_media::loader::{LOADER_THREADS, Loader};
@@ -29,6 +33,8 @@ const GAP: f32 = 4.0;
 const PAD: f32 = 8.0;
 /// Room for the scroll bar.
 const SCROLLBAR: f32 = 14.0;
+/// The height of a section's title row.
+const TITLE: f32 = 28.0;
 /// How often finished decodes are taken in.
 const POLL: Duration = Duration::from_millis(8);
 
@@ -40,6 +46,56 @@ pub type ThumbPath = Arc<dyn Fn(u32) -> PathBuf + Send + Sync>;
 pub struct Badge {
     pub text: SharedString,
     pub color: Rgba,
+    /// the cell has a frame of the colour too
+    pub framed: bool,
+}
+
+/// A titled part of the cells: those from `start` up to the next section's start, on rows of their own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Section {
+    pub title: SharedString,
+    pub start: usize,
+}
+
+/// A row of a grid with sections: a title (the section's number, and no cells), or cells.
+#[derive(Debug, Clone, PartialEq)]
+struct Line {
+    title: Option<usize>,
+    cells: Range<usize>,
+    top: f32,
+    height: f32,
+}
+
+impl Line {
+    fn bottom(&self) -> f32 {
+        self.top + self.height
+    }
+}
+
+/// The rows of `count` cells cut into `sections`, `cols` to a row, each row of cells `row` high.
+fn lay_out(sections: &[Section], count: usize, cols: usize, row: f32) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    let mut top = 0.0;
+    let mut push = |title, cells, height| {
+        out.push(Line {
+            title,
+            cells,
+            top,
+            height,
+        });
+        top += height;
+    };
+    for (n, s) in sections.iter().enumerate() {
+        let end = sections.get(n + 1).map_or(count, |next| next.start);
+        push(Some(n), s.start..s.start, TITLE);
+        let mut at = s.start;
+        while at < end {
+            let next = (at + cols).min(end);
+            push(None, at..next, row);
+            at = next;
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -64,6 +120,14 @@ pub struct ThumbGrid {
     /// the ids of the cells; `None`: cell `i` is id `i`
     items: Option<Arc<Vec<u32>>>,
     badges: Vec<Option<Badge>>,
+    /// empty: one grid without titles
+    sections: Vec<Section>,
+    /// the rows of `sections`, laid out again when the columns or the cell size change
+    lines: Vec<Line>,
+    /// the (columns, level) `lines` are for
+    lines_for: Option<(usize, usize)>,
+    /// where the sections are scrolled to
+    area: ScrollHandle,
     /// the width the grid was last laid out at (`None` before the first frame: the window's is used)
     width: Rc<Cell<Option<f32>>>,
     number_keys: bool,
@@ -113,6 +177,10 @@ impl ThumbGrid {
             count,
             items: None,
             badges: Vec::new(),
+            sections: Vec::new(),
+            lines: Vec::new(),
+            lines_for: None,
+            area: ScrollHandle::new(),
             width: Rc::new(Cell::new(None)),
             number_keys: true,
             selected: BTreeSet::new(),
@@ -145,7 +213,7 @@ impl ThumbGrid {
         if level == self.level {
             return;
         }
-        self.pending_scroll_item = Some(self.visible_rows.start * self.cols);
+        self.pending_scroll_item = Some(self.row_cells(self.visible_rows.start).start);
         self.level = level;
         cx.notify();
     }
@@ -158,8 +226,60 @@ impl ThumbGrid {
         self.cols
     }
 
+    /// How many rows there are, the titles among them.
     pub fn total_rows(&self) -> usize {
-        self.count.div_ceil(self.cols)
+        if self.sections.is_empty() {
+            self.count.div_ceil(self.cols)
+        } else {
+            self.lines.len()
+        }
+    }
+
+    /// The cells of row `row` (none for a title).
+    fn row_cells(&self, row: usize) -> Range<usize> {
+        if self.sections.is_empty() {
+            let end = |r: usize| (r * self.cols).min(self.count);
+            end(row)..end(row + 1)
+        } else {
+            self.lines.get(row).map_or(0..0, |l| l.cells.clone())
+        }
+    }
+
+    /// The row cell `i` is in.
+    fn row_of(&self, i: usize) -> usize {
+        if self.sections.is_empty() {
+            i / self.cols.max(1)
+        } else {
+            // a title has the number of the cell after it, so the last such row is the one with the cell
+            self.lines
+                .partition_point(|l| l.cells.start <= i)
+                .saturating_sub(1)
+        }
+    }
+
+    /// Scrolls row `row` into view.
+    fn scroll_to_row(&self, row: usize, strategy: ScrollStrategy) {
+        if self.sections.is_empty() {
+            self.scroll.scroll_to_item(row, strategy);
+            return;
+        }
+        let Some(line) = self.lines.get(row) else {
+            return;
+        };
+        // a section's first cells come with its title
+        let top = match row.checked_sub(1).map(|r| &self.lines[r]) {
+            Some(above) if above.title.is_some() => above.top,
+            _ => line.top,
+        };
+        let view = f32::from(self.area.bounds().size.height);
+        let now = -f32::from(self.area.offset().y);
+        let lowest = line.bottom() - view;
+        let to = match strategy {
+            ScrollStrategy::Top => top,
+            ScrollStrategy::Bottom => lowest,
+            _ => now.max(lowest).min(top),
+        };
+        self.area.set_offset(point(px(0.), px(-to.max(0.))));
     }
 
     /// The rows drawn in the last frame.
@@ -239,10 +359,40 @@ impl ThumbGrid {
         self.count = items.len();
         self.items = Some(Arc::new(items));
         self.badges = badges;
+        self.sections.clear();
+        self.lines.clear();
+        self.lines_for = None;
+        self.visible_rows = 0..0;
         self.selected.clear();
         self.cursor = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.area.set_offset(point(px(0.), px(0.)));
         cx.notify();
+    }
+
+    /// [`ThumbGrid::set_items`], cut into `sections`: the first starts at 0, and each after the one before.
+    pub fn set_sections(
+        &mut self,
+        items: Vec<u32>,
+        badges: Vec<Option<Badge>>,
+        sections: Vec<Section>,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_items(items, badges, cx);
+        self.sections = sections;
+    }
+
+    /// The rows drawn in the last frame of a grid with sections, as (title, ids).
+    pub fn shown_rows(&self) -> Vec<(Option<SharedString>, Vec<u32>)> {
+        self.visible_rows
+            .clone()
+            .filter_map(|r| self.lines.get(r))
+            .map(|l| {
+                let title = l.title.map(|n| self.sections[n].title.clone());
+                let ids = l.cells.clone().filter_map(|i| self.item(i)).collect();
+                (title, ids)
+            })
+            .collect()
     }
 
     /// The id of cell `i`.
@@ -293,8 +443,7 @@ impl ThumbGrid {
     pub fn set_cursor(&mut self, i: usize, cx: &mut Context<Self>) {
         if i < self.count {
             self.cursor = i;
-            self.scroll
-                .scroll_to_item(i / self.cols.max(1), ScrollStrategy::Nearest);
+            self.scroll_to_row(self.row_of(i), ScrollStrategy::Nearest);
             cx.notify();
         }
     }
@@ -325,8 +474,6 @@ impl ThumbGrid {
     ) -> Vec<gpui::AnyElement> {
         let cell = LEVELS[self.level] as f32;
         let px_key = LEVELS[self.level];
-        let cols = self.cols;
-        let count = self.count;
         let frame = self.frame_no;
         self.visible_rows = range.clone();
         let screen = range.len().max(1);
@@ -334,26 +481,20 @@ impl ThumbGrid {
 
         // Wanted: what is on screen, then two screens below and one above.
         let keys_in = |rows: Range<usize>| {
-            let items = items.clone();
-            rows.flat_map(move |row| (0..cols).map(move |c| row * cols + c))
-                .take_while(move |i| *i < count)
-                .map(move |i| {
-                    (
-                        i,
-                        Key {
-                            id: items.as_ref().map_or(i as u32, |v| v[i]),
-                            px: px_key,
-                        },
-                    )
+            rows.flat_map(|row| self.row_cells(row))
+                .map(|i| {
+                    let id = items.as_ref().map_or(i as u32, |v| v[i]);
+                    (i, Key { id, px: px_key })
                 })
+                .collect::<Vec<(usize, Key)>>()
         };
         let below = range.end..(range.end + screen * 2).min(self.total_rows());
         let above = range.start.saturating_sub(screen)..range.start;
+        let near = [keys_in(range.clone()), keys_in(below), keys_in(above)].concat();
+        let drawn: Vec<(usize, Vec<(usize, Key)>)> =
+            range.map(|row| (row, keys_in(row..row + 1))).collect();
         let mut wanted = Vec::new();
-        for (_, key) in keys_in(range.clone())
-            .chain(keys_in(below))
-            .chain(keys_in(above))
-        {
+        for (_, key) in near {
             if self.cache.contains(&key) || self.missing.contains(&key.id) {
                 continue;
             }
@@ -367,10 +508,19 @@ impl ThumbGrid {
         self.loader.set_wanted(wanted);
 
         let (mut loaded, mut shown) = (0, 0);
-        let mut rows = Vec::with_capacity(range.len());
-        for row in range {
-            let mut row_el = div().flex().flex_row().gap(px(GAP)).h(px(cell + GAP));
-            for (i, key) in keys_in(row..row + 1) {
+        let mut rows = Vec::with_capacity(drawn.len());
+        for (row, cells) in drawn {
+            if let Some(n) = self.lines.get(row).and_then(|l| l.title) {
+                rows.push(self.title_row(n));
+                continue;
+            }
+            let mut row_el = div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .gap(px(GAP))
+                .h(px(cell + GAP));
+            for (i, key) in cells {
                 shown += 1;
                 let mut cell_el = div()
                     .relative()
@@ -384,12 +534,18 @@ impl ThumbGrid {
                     );
                 if self.selected.contains(&i) {
                     cell_el = cell_el.border_2().border_color(crate::theme::accent());
+                } else if let Some(Some(b)) = self.badges.get(i)
+                    && b.framed
+                {
+                    cell_el = cell_el.border_2().border_color(b.color);
                 }
                 if let Some((image, _)) = self.cache.get(&key, frame) {
                     loaded += 1;
                     cell_el = cell_el.child(
                         img(ImageSource::Render(image.clone()))
                             .size_full()
+                            // else a portrait one is laid out by its own shape, higher than the cell
+                            .aspect_square()
                             .object_fit(ObjectFit::Contain),
                     );
                 }
@@ -415,6 +571,59 @@ impl ThumbGrid {
         rows
     }
 
+    fn title_row(&self, n: usize) -> gpui::AnyElement {
+        let s = &self.sections[n];
+        let end = self.sections.get(n + 1).map_or(self.count, |s| s.start);
+        div()
+            .flex_none()
+            .h(px(TITLE))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .child(div().min_w_0().truncate().child(s.title.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(crate::theme::dim())
+                    .child(format!("{} 件", end - s.start)),
+            )
+            .into_any_element()
+    }
+
+    /// The rows in view of a grid with sections, in a box as high as all of them.
+    fn section_rows(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let height = self.lines.last().map_or(0.0, Line::bottom);
+        let mut view = f32::from(self.area.bounds().size.height);
+        if view <= 0.0 {
+            // not laid out yet
+            view = f32::from(window.viewport_size().height);
+        }
+        let top = (-f32::from(self.area.offset().y))
+            .min(height - view)
+            .max(0.0);
+        let first = self.lines.partition_point(|l| l.bottom() <= top);
+        let end = self.lines.partition_point(|l| l.top < top + view);
+        let above = self.lines.get(first).map_or(0.0, |l| l.top);
+        let rows = self.render_rows(first..end.max(first), cx);
+        div()
+            .id("sections")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.area)
+            .child(
+                div()
+                    .h(px(height))
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_none().h(px(above)))
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         match (k.modifiers.control, k.key.as_str()) {
@@ -425,12 +634,11 @@ impl ThumbGrid {
                 self.set_level(n - 1, cx);
             }
             (false, "home") => {
-                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                self.scroll_to_row(0, ScrollStrategy::Top);
                 cx.notify();
             }
             (false, "end") => {
-                self.scroll
-                    .scroll_to_item(self.total_rows().saturating_sub(1), ScrollStrategy::Bottom);
+                self.scroll_to_row(self.total_rows().saturating_sub(1), ScrollStrategy::Bottom);
                 cx.notify();
             }
             _ => return,
@@ -487,10 +695,26 @@ impl Render for ThumbGrid {
         )
         .absolute()
         .size_full();
-        if let Some(item) = self.pending_scroll_item.take() {
-            self.scroll
-                .scroll_to_item(item / self.cols, ScrollStrategy::Top);
+        let laid = (self.cols, self.level);
+        if !self.sections.is_empty() && self.lines_for != Some(laid) {
+            self.lines = lay_out(&self.sections, self.count, self.cols, cell + GAP);
+            self.lines_for = Some(laid);
         }
+        if let Some(item) = self.pending_scroll_item.take() {
+            self.scroll_to_row(self.row_of(item), ScrollStrategy::Top);
+        }
+        let rows = if self.sections.is_empty() {
+            uniform_list(
+                "thumbs",
+                self.total_rows(),
+                cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+            )
+            .track_scroll(&self.scroll)
+            .size_full()
+            .into_any_element()
+        } else {
+            self.section_rows(window, cx)
+        };
         if self.waiting_release() > 0 {
             window.request_animation_frame();
         }
@@ -504,14 +728,6 @@ impl Render for ThumbGrid {
             .p(px(PAD))
             .bg(rgb(0x1e1e1e))
             .child(measure)
-            .child(
-                uniform_list(
-                    "thumbs",
-                    self.total_rows(),
-                    cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
-                )
-                .track_scroll(&self.scroll)
-                .size_full(),
-            )
+            .child(rows)
     }
 }

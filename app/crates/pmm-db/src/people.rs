@@ -1,0 +1,153 @@
+//! The reads of the 人物 screen (design doc 6.3): every person with the face that stands for them, the folders and
+//! files of the person roots, and the outliers match-people found. pmm-domain (`roster`) puts them together.
+
+use std::collections::HashMap;
+
+use rusqlite::{Connection, params_from_iter};
+
+/// A person that is not merged away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub id: i64,
+    pub name: String,
+    /// the cover face the owner chose, or else the best of match-people's representatives; only faces still there
+    pub face: Option<i64>,
+}
+
+pub fn persons(conn: &Connection) -> rusqlite::Result<Vec<Person>> {
+    conn.prepare_cached(
+        "SELECT p.id, p.name, COALESCE(
+                (SELECT a.id FROM faces a WHERE a.id = p.cover_face_id),
+                (SELECT a.id FROM person_reps r JOIN faces a ON a.id = r.face_id
+                 WHERE r.person_id = p.id ORDER BY r.rank LIMIT 1))
+         FROM persons p WHERE p.merged_into IS NULL ORDER BY p.id",
+    )?
+    .query_map([], |r| {
+        Ok(Person {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            face: r.get(2)?,
+        })
+    })?
+    .collect()
+}
+
+/// A present folder that decides whose the files below it are (a `content` folder does not: the one above it does).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owner {
+    pub root: String,
+    pub rel_dir: String,
+    /// the person of a `person` folder; `None`: what is below is nobody's (a category, a group, a sort folder)
+    pub person: Option<i64>,
+    pub primary: bool,
+}
+
+pub fn owners(conn: &Connection) -> rusqlite::Result<Vec<Owner>> {
+    conn.prepare_cached(
+        "SELECT root, rel_dir, CASE WHEN role = 'person' THEN person_id END, is_primary FROM folders
+         WHERE present = 1 AND role <> 'content' ORDER BY root, rel_dir",
+    )?
+    .query_map([], |r| {
+        Ok(Owner {
+            root: r.get(0)?,
+            rel_dir: r.get(1)?,
+            person: r.get(2)?,
+            primary: r.get(3)?,
+        })
+    })?
+    .collect()
+}
+
+/// A present photo or video.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Media {
+    pub id: i64,
+    pub root: String,
+    pub rel_path: String,
+    /// `analysis_state = 'done'`
+    pub analysed: bool,
+}
+
+/// The present photos and videos in `roots`, by root and path.
+pub fn media(conn: &Connection, roots: &[String]) -> rusqlite::Result<Vec<Media>> {
+    if roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks = vec!["?"; roots.len()].join(",");
+    conn.prepare(&format!(
+        "SELECT id, root, rel_path, analysis_state = 'done' FROM files
+         WHERE present = 1 AND kind IN ('image', 'video') AND root IN ({marks}) ORDER BY root, rel_path"
+    ))?
+    .query_map(params_from_iter(roots), |r| {
+        Ok(Media {
+            id: r.get(0)?,
+            root: r.get(1)?,
+            rel_path: r.get(2)?,
+            analysed: r.get(3)?,
+        })
+    })?
+    .collect()
+}
+
+/// A `member_outliers` row: a file that does not look like the person whose folder it is in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outlier {
+    /// as they stood when match-people ran
+    pub person: i64,
+    /// the best likeness to the person's own representatives
+    pub own_score: Option<f64>,
+    /// the person the file looks more like, and how much (`reason = 'other_person'`)
+    pub other: Option<(i64, f64)>,
+}
+
+/// The outliers by file.
+pub fn outliers(conn: &Connection) -> rusqlite::Result<HashMap<i64, Outlier>> {
+    conn.prepare_cached(
+        "SELECT file_id, person_id, own_score, best_other_person, best_other_score, reason FROM member_outliers",
+    )?
+    .query_map([], |r| {
+        let other = r.get::<_, Option<i64>>(3)?.zip(r.get(4)?);
+        let by_other = r.get::<_, String>(5)? == "other_person";
+        Ok((
+            r.get(0)?,
+            Outlier {
+                person: r.get(1)?,
+                own_score: r.get(2)?,
+                other: other.filter(|_| by_other),
+            },
+        ))
+    })?
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_face_is_the_cover_or_else_the_first_representative_still_there() {
+        let mut c = Connection::open_in_memory().unwrap();
+        crate::create_schema(&mut c).unwrap();
+        c.execute_batch(
+            "INSERT INTO worker_runs (id, command, args_json, started_at, status) VALUES (1, 'demo', '{}', 't', 'done');
+             INSERT INTO persons (id, name, cover_face_id, created_at) VALUES
+                 (1, 'cover', 10, 't'), (2, 'cover gone', 99, 't'), (3, 'none', NULL, 't');
+             INSERT INTO persons (id, name, merged_into, created_at) VALUES (4, 'merged', 1, 't');
+             INSERT INTO files (id, root, rel_path, kind) VALUES (1, 'r', 'a.jpg', 'image');
+             INSERT INTO frames (id, file_id, idx) VALUES (1, 1, 0);
+             INSERT INTO faces (id, file_id, frame_id, x1, y1, x2, y2) VALUES (10, 1, 1, 0, 0, 1, 1), (11, 1, 1, 0, 0, 1, 1);
+             INSERT INTO person_reps VALUES (1, 1, 11, 1), (2, 1, 98, 1), (2, 2, 11, 1);
+             INSERT INTO member_outliers VALUES (1, 1, 0.2, 2, 0.6, 'other_person', 1), (2, 1, 0.2, 2, 0.3, 'minority', 1);",
+        )
+        .unwrap();
+        let got: Vec<_> = persons(&c)
+            .unwrap()
+            .iter()
+            .map(|p| (p.id, p.face))
+            .collect();
+        assert_eq!(got, [(1, Some(10)), (2, Some(11)), (3, None)]);
+        let o = outliers(&c).unwrap();
+        assert_eq!(o[&1].other, Some((2, 0.6)));
+        assert_eq!(o[&2].other, None, "a minority file looks like nobody");
+    }
+}

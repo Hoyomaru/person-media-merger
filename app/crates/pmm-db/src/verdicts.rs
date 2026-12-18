@@ -69,7 +69,7 @@ pub fn set_skip(conn: &mut Connection, files: &[i64], on: bool) -> rusqlite::Res
 }
 
 /// Each merged-away person, and the person they stand for now (the end of `merged_into`).
-fn merged(conn: &Connection) -> rusqlite::Result<HashMap<i64, i64>> {
+pub fn merged(conn: &Connection) -> rusqlite::Result<HashMap<i64, i64>> {
     let into: HashMap<i64, i64> = conn
         .prepare_cached("SELECT id, merged_into FROM persons WHERE merged_into IS NOT NULL")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?

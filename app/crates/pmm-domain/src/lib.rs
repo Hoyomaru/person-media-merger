@@ -4,4 +4,5 @@
 pub mod lookup;
 pub mod people;
 pub mod persons;
+pub mod roster;
 pub mod sorting;
