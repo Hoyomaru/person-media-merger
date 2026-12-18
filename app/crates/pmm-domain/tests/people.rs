@@ -280,11 +280,6 @@ fn a_merge_keeps_the_subfolders_and_is_undone_with_its_decision() {
     env.scan();
     let (tree, rows) = (env.tree(), env.rows());
 
-    assert_eq!(
-        people::keep_first(&env.conn, &env.settings, 1, 2).unwrap(),
-        (2, 1),
-        "the one with more files"
-    );
     people::merge(&mut env.conn, &env.settings, 1, 2).unwrap();
     assert_eq!(people::waiting(&env.conn).unwrap(), [(2, 1)]);
     let plan = env.merge_plan(1, 2);

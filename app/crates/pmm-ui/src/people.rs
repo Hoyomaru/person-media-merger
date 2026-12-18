@@ -8,7 +8,8 @@
 //!
 //! Keys: `↑` `↓` `PageUp` `PageDown` `Home` `End` choose a person, `/` goes to the box that narrows the list by name
 //! (`↑` `↓` work there too; `Enter` goes back to the list, `Esc` empties the box as well). `F2` renames the person (and
-//! their folder), `G` moves the folder into another category folder, `X` takes the chosen files out (to another person,
+//! their folder), `G` moves the folder into another category folder, `M` makes them and another person
+//! one (found by name; those match-people finds alike come first), `X` takes the chosen files out (to another person,
 //! a new one, or the folder for files whose person is not known), `Enter` opens the clicked file's folder in Explorer,
 //! or the person's when none is, `Ctrl+Z` takes back as on 振り分け.
 
@@ -22,10 +23,11 @@ use gpui::{
 };
 
 use pmm_domain::persons::person_name;
-use pmm_domain::roster::{Entry, Held, Roster};
+use pmm_domain::roster::{Entry, Held, Roster, keep_first};
 
-use crate::everyone::{Everyone, FACES_KEPT, called, open_in_explorer, person_row, why};
+use crate::everyone::{Everyone, FACES_KEPT, called, find, open_in_explorer, person_row, why};
 use crate::faces::FaceCache;
+use crate::merge_box::{MergeBox, MergeEvent};
 use crate::picker::{Choice, Picker, PickerEvent, places};
 use crate::session::{PersonOp, Session};
 use crate::take_out::{self, Next, OutStep};
@@ -42,6 +44,8 @@ enum Step {
     Name { person: i64, now: String },
     /// `G`: the category folder theirs goes into
     Category { person: i64 },
+    /// `M`: who is the same person
+    Same { person: i64 },
     /// `X`: where the files go
     Out { files: Vec<i64>, step: OutStep },
 }
@@ -71,6 +75,8 @@ pub struct PeopleScreen {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     picker: Option<Asking>,
+    /// the box that asks before merging
+    merging: Option<(Entity<MergeBox>, Subscription)>,
     /// what `Enter` asked Explorer to show last
     pub opened: Option<PathBuf>,
     _subs: Vec<Subscription>,
@@ -144,6 +150,7 @@ impl PeopleScreen {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             picker: None,
+            merging: None,
             opened: None,
             _subs: subs,
         }
@@ -161,18 +168,21 @@ impl PeopleScreen {
     }
 
     /// Shows `roster`, keeping the chosen person (listed even when a new name of theirs no longer holds the box's
-    /// text), or, when they are gone, the one now in their place. The grid stays where it was.
+    /// text), or the one they were merged into, or, when they are gone, the one now in their place. The grid stays
+    /// where it was.
     fn apply(&mut self, roster: Arc<Roster>, cx: &mut Context<Self>) {
         let (before, row) = (self.person().cloned(), self.row());
         self.roster = roster;
         self.listed = self.roster.matching(&self.query);
-        let at = before
-            .as_ref()
-            .and_then(|b| self.roster.people.iter().position(|p| p.id == b.id));
-        if let Some(at) = at
-            && let Err(gap) = self.listed.binary_search(&at)
-        {
-            self.listed.insert(gap, at);
+        let at = before.as_ref().and_then(|b| {
+            let id = *self.roster.merged.get(&b.id).unwrap_or(&b.id);
+            self.roster.people.iter().position(|p| p.id == id)
+        });
+        if let Some(at) = at {
+            self.selected = Some(self.roster.people[at].id);
+            if let Err(gap) = self.listed.binary_search(&at) {
+                self.listed.insert(gap, at);
+            }
         }
         if self.person().is_none()
             && let (Some(row), Some(last)) = (row, self.listed.len().checked_sub(1))
@@ -363,6 +373,84 @@ impl PeopleScreen {
         self.ask(Step::Category { person }, picker, window, cx);
     }
 
+    /// `M`: asks who is the same person as the chosen one. Those match-people finds alike come first.
+    pub fn same(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ready(cx) {
+            return;
+        }
+        let Some(p) = self.person() else {
+            return;
+        };
+        if p.primary.is_none() {
+            self.say(format!("{} には主フォルダがありません", p.name), cx);
+            return;
+        }
+        let person = p.id;
+        let alike: Vec<(i64, f64)> = self
+            .roster
+            .pairs
+            .iter()
+            .filter_map(|q| {
+                let score = q.likeness?.score;
+                match (q.a.id == person, q.b.id == person) {
+                    (true, _) => Some((q.b.id, score)),
+                    (_, true) => Some((q.a.id, score)),
+                    _ => None,
+                }
+            })
+            .collect();
+        // two may have the same name, so the category is shown too
+        let line = |p: &Entry| format!("{}　（{}）", p.name, p.category);
+        let first = alike.iter().filter_map(|(id, score)| {
+            let q = find(&self.roster, *id).filter(|q| q.primary.is_some())?;
+            let label = format!("{}　似ている度合い {score:.2}", line(q));
+            Some((label, Choice::Person(q.id)))
+        });
+        let others = self.roster.people.iter().filter(|q| {
+            q.id != person && q.primary.is_some() && alike.iter().all(|(id, _)| *id != q.id)
+        });
+        let all: Vec<_> = first
+            .chain(others.map(|q| (line(q), Choice::Person(q.id))))
+            .collect();
+        if all.is_empty() {
+            self.say("ほかに人物がいません", cx);
+            return;
+        }
+        let title = format!("「{}」と同じ人", p.name);
+        let picker = cx.new(|cx| Picker::list(title, all, cx));
+        self.ask(Step::Same { person }, picker, window, cx);
+    }
+
+    /// Asks which of the two stays, then merges them.
+    fn ask_merge(&mut self, a: i64, b: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(a), Some(b)) = (find(&self.roster, a), find(&self.roster, b)) else {
+            return;
+        };
+        let (keep, away) = keep_first(a.side(), b.side());
+        let ask = cx.new(|cx| MergeBox::new(keep, away, self.faces.clone(), cx));
+        window.focus(&ask.focus_handle(cx), cx);
+        let sub = cx.subscribe_in(&ask, window, |this, _, ev: &MergeEvent, window, cx| {
+            this.merging = None;
+            window.focus(&this.focus, cx);
+            if let MergeEvent::Merge { keep, away } = ev {
+                let op = PersonOp::Merge {
+                    keep: keep.clone(),
+                    away: away.clone(),
+                    decided: false,
+                };
+                this.run(op, keep.name.clone(), cx);
+            }
+            cx.notify();
+        });
+        self.merging = Some((ask, sub));
+        cx.notify();
+    }
+
+    /// The box that asks before merging.
+    pub fn merging(&self) -> Option<&Entity<MergeBox>> {
+        self.merging.as_ref().map(|(b, _)| b)
+    }
+
     /// `X`: asks where the chosen files go.
     pub fn take_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ready(cx) {
@@ -429,6 +517,9 @@ impl PeopleScreen {
                 let op = PersonOp::Category { person, root, rel };
                 self.run(op, called(&self.roster, person), cx);
             }
+            (Step::Same { person }, PickerEvent::Chose(Choice::Person(other))) => {
+                self.ask_merge(person, other, window, cx);
+            }
             (Step::Out { files, step }, ev) => {
                 let roster = self.roster.clone();
                 match take_out::next(step, ev, files.len(), &roster, &self.session, cx) {
@@ -476,7 +567,7 @@ impl PeopleScreen {
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         // the picker's input takes the typing
-        if k.modifiers.alt || self.picker.is_some() {
+        if k.modifiers.alt || self.picker.is_some() || self.merging.is_some() {
             return;
         }
         let typing = self.filter.focus_handle(cx).is_focused(window);
@@ -502,6 +593,7 @@ impl PeopleScreen {
             "/" => window.focus(&self.filter.focus_handle(cx), cx),
             "f2" => self.rename(window, cx),
             "g" => self.change_category(window, cx),
+            "m" => self.same(window, cx),
             "x" => self.take_out(window, cx),
             "enter" => self.open(cx),
             _ => return,
@@ -584,9 +676,10 @@ fn badge(f: &Held) -> Option<Badge> {
 
 impl Focusable for PeopleScreen {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match &self.picker {
-            Some(a) => a.picker.focus_handle(cx),
-            None => self.focus.clone(),
+        match (&self.picker, &self.merging) {
+            (Some(a), _) => a.picker.focus_handle(cx),
+            (_, Some((b, _))) => b.focus_handle(cx),
+            _ => self.focus.clone(),
         }
     }
 }
@@ -652,6 +745,12 @@ impl Render for PeopleScreen {
                 "分類 (G)",
                 free && someone,
                 cx.listener(|p, _, window, cx| p.change_category(window, cx)),
+            ))
+            .child(theme::button(
+                "merge",
+                "統合 (M)",
+                free && someone,
+                cx.listener(|p, _, window, cx| p.same(window, cx)),
             ))
             .child(theme::button(
                 "take-out",
@@ -792,11 +891,13 @@ impl Render for PeopleScreen {
                 ("Esc", "絞るのをやめる"),
                 ("F2", "名前"),
                 ("G", "分類"),
+                ("M", "同じ人と統合"),
                 ("X", "選んだファイルを外へ"),
                 ("Enter", "エクスプローラーで開く"),
                 ("Ctrl+Z", "元に戻す"),
                 ("Ctrl+ホイール", "サムネの大きさ"),
             ]))
             .children(self.picker().cloned())
+            .children(self.merging().cloned())
     }
 }

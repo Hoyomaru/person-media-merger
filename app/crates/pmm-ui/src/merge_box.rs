@@ -35,7 +35,6 @@ pub struct MergeBox {
     sides: [Side; 2],
     /// which of `sides` stays
     keep: usize,
-    /// those the screen under the box has read
     faces: Entity<FaceCache>,
     focus: FocusHandle,
     _sub: Subscription,
@@ -45,6 +44,8 @@ impl EventEmitter<MergeEvent> for MergeBox {}
 
 impl MergeBox {
     pub fn new(keep: Side, away: Side, faces: Entity<FaceCache>, cx: &mut Context<Self>) -> Self {
+        let shown = [&keep, &away].map(|p| p.faces.first().copied());
+        faces.update(cx, |f, cx| f.want(shown.into_iter().flatten(), cx));
         MergeBox {
             sides: [keep, away],
             keep: 0,

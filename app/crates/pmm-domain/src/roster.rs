@@ -55,6 +55,19 @@ pub struct Entry {
     pub n_outliers: usize,
 }
 
+impl Entry {
+    /// The person as one of two, with the face that stands for them.
+    pub fn side(&self) -> Side {
+        Side {
+            id: self.id,
+            name: self.name.clone(),
+            home: self.primary.clone(),
+            n_files: self.files.len(),
+            faces: self.face.into_iter().collect(),
+        }
+    }
+}
+
 /// One of the two of a [`Pair`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Side {
@@ -92,6 +105,15 @@ impl Pair {
     }
 }
 
+/// The one a merge keeps unless the owner says otherwise first: the one with more files (then the older).
+pub fn keep_first(a: Side, b: Side) -> (Side, Side) {
+    if (b.n_files, a.id) > (a.n_files, b.id) {
+        (b, a)
+    } else {
+        (a, b)
+    }
+}
+
 fn key(a: i64, b: i64) -> (i64, i64) {
     (a.min(b), a.max(b))
 }
@@ -102,6 +124,8 @@ pub struct Roster {
     pub people: Vec<Entry>,
     /// those whose move waits, then the most alike first; not those the owner said are different people
     pub pairs: Vec<Pair>,
+    /// each merged-away person, and who they are now
+    pub merged: HashMap<i64, i64>,
 }
 
 /// What a [`Roster`] is made of, as read. Reading is quick, so the connection is free again before the rest.
@@ -274,11 +298,8 @@ impl Roster {
         let side = |person: i64, first: Option<i64>| {
             let p = &people[*place.get(&person)?];
             Some(Side {
-                id: p.id,
-                name: p.name.clone(),
-                home: p.primary.clone(),
-                n_files: p.files.len(),
                 faces: faces(person, first),
+                ..p.side()
             })
         };
         let mut wait: Vec<(i64, usize, usize)> =
@@ -314,11 +335,7 @@ impl Roster {
             else {
                 continue;
             };
-            let (a, b) = if (b.n_files, a.id) > (a.n_files, b.id) {
-                (b, a)
-            } else {
-                (a, b)
-            };
+            let (a, b) = keep_first(a, b);
             found.push(Pair {
                 a,
                 b,
@@ -332,6 +349,7 @@ impl Roster {
         Roster {
             people,
             pairs: found,
+            merged,
         }
     }
 
