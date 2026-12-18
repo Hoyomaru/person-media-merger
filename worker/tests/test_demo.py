@@ -180,6 +180,34 @@ def test_candidates_are_for_files_to_sort_only(made):
         conn.close()
 
 
+def test_pairs_and_outliers_are_as_the_made_up_faces_say(made):
+    """M3 3.12: something to decide on 統合候補 (one of each level) and 混入候補 (one of each reason, and one to keep)."""
+    to, lines = made
+    conn = connect(to)
+    try:
+        pairs = conn.execute(
+            "SELECT a.name, b.name, p.score FROM person_pairs p JOIN persons a ON a.id = p.a_person"
+            " JOIN persons b ON b.id = p.b_person ORDER BY p.score DESC"
+        ).fetchall()
+        assert [{a, b} for a, b, _s in pairs] == [{"小林まい", "小林舞"}, {"高橋りな", "高橋りお"}]
+        people = config.load(tomllib.loads((to / "data" / "pmm.toml").read_text(encoding="utf-8"))).people
+        assert pairs[0][2] >= people.propose_threshold > pairs[1][2] >= people.review_threshold
+        outliers = conn.execute(
+            "SELECT p.name, f.rel_path, o.reason, b.name FROM member_outliers o JOIN files f ON f.id = o.file_id"
+            " JOIN persons p ON p.id = o.person_id LEFT JOIN persons b ON b.id = o.best_other_person"
+        ).fetchall()
+        assert sorted((name, rel.rpartition("\\")[2], reason, other) for name, rel, reason, other in outliers) == [
+            ("佐藤美咲", "IMG_2901.jpg", "other_person", "高橋りお"),
+            ("山田花子", "IMG_1901.jpg", "minority", None),
+            ("鈴木あや", "IMG_4901.jpg", "other_person", "高橋りお"),
+        ]
+        assert (lines[-2]["pairs"], lines[-2]["outliers"]) == (len(pairs), len(outliers))
+        # every person has representative faces
+        assert conn.execute("SELECT COUNT(DISTINCT person_id) FROM person_reps").fetchone() == (len(demo.PERSONS),)
+    finally:
+        conn.close()
+
+
 def test_thumbnails_are_in_the_old_layout(made):
     to, _ = made
     conn = connect(to)
@@ -212,6 +240,8 @@ def test_running_the_steps_again_gives_the_same(protocol, tmp_path):
                 conn.execute(
                     "SELECT file_id, rank, person_id, round(score, 5), via FROM match_candidates ORDER BY 1, 2"
                 ).fetchall(),
+                conn.execute("SELECT a_person, b_person, round(score, 5) FROM person_pairs ORDER BY 1, 2").fetchall(),
+                conn.execute("SELECT file_id, person_id, reason FROM member_outliers ORDER BY 1").fetchall(),
             )
         finally:
             conn.close()
@@ -219,7 +249,7 @@ def test_running_the_steps_again_gives_the_same(protocol, tmp_path):
     before = state()
     data = tmp_path / "data"
     assert run_worker(protocol, "folder-stats", "--data-dir", data)[0] == 0
-    code, lines, err = run_worker(protocol, "match-people", "--data-dir", data, "--what", "pre", "--cpu")
+    code, lines, err = run_worker(protocol, "match-people", "--data-dir", data, "--cpu")
     assert code == 0, err
     assert state() == before
 
