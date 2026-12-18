@@ -5,6 +5,7 @@ pub mod faces;
 pub mod headless;
 pub mod main_window;
 pub mod people;
+pub mod picker;
 pub mod process;
 pub mod record;
 pub mod roles;
