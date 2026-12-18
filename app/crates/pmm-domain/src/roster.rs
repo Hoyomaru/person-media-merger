@@ -1,19 +1,19 @@
 //! Who is who, for the 人物 screen (design doc 6.3): each person with their category, the photos and videos in their
-//! folders, and which of those are outliers. Read once into memory, so going from one person to the next reads
-//! nothing.
+//! folders, and which of those are outliers; and the pairs of them that may be one person (the 統合候補 screen). Read
+//! once into memory, so going from one person to the next reads nothing.
 //!
 //! Whose a file is follows match-people (`_read_files` in the worker): the nearest folder above it that is not a
 //! content folder decides, and a person merged away counts as the one they were merged into.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use rusqlite::Connection;
 
 use pmm_core::config::{RootKind, Settings};
 use pmm_core::naming::name_key;
-use pmm_db::people::{Media, Outlier, Owner, Person};
+use pmm_db::people::{self, Media, Outlier, Owner, Person};
 use pmm_db::verdicts::Says;
 
 use crate::persons::person_name;
@@ -55,10 +55,53 @@ pub struct Entry {
     pub n_outliers: usize,
 }
 
+/// One of the two of a [`Pair`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Side {
+    pub id: i64,
+    pub name: String,
+    /// their primary folder, as (root, rel_dir); of one merged away, a folder still there
+    pub home: Option<(String, String)>,
+    pub n_files: usize,
+    /// their representative faces, the one most like the other person first
+    pub faces: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Likeness {
+    pub score: f64,
+    /// of the `n_reps` representatives of the one with fewer, how many look like one of the other's
+    pub n_matched: i64,
+    pub n_reps: i64,
+}
+
+/// Two persons who may be one, or who were merged while some of what is `b`'s still waits to be moved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pair {
+    /// the one with more files; of two merged, the one who stays
+    pub a: Side,
+    pub b: Side,
+    /// `None`: merged, the move waits
+    pub likeness: Option<Likeness>,
+}
+
+impl Pair {
+    /// The two ids, the lower first.
+    pub fn key(&self) -> (i64, i64) {
+        key(self.a.id, self.b.id)
+    }
+}
+
+fn key(a: i64, b: i64) -> (i64, i64) {
+    (a.min(b), a.max(b))
+}
+
 /// Every person with a folder, by name.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Roster {
     pub people: Vec<Entry>,
+    /// those whose move waits, then the most alike first; not those the owner said are different people
+    pub pairs: Vec<Pair>,
 }
 
 /// What a [`Roster`] is made of, as read. Reading is quick, so the connection is free again before the rest.
@@ -69,6 +112,10 @@ pub struct Rows {
     outliers: HashMap<i64, Outlier>,
     says: HashMap<(i64, i64), Says>,
     merged: HashMap<i64, i64>,
+    merged_names: HashMap<i64, String>,
+    pairs: Vec<people::Pair>,
+    reps: HashMap<i64, Vec<i64>>,
+    different: HashSet<(i64, i64)>,
 }
 
 pub fn read(conn: &Connection, settings: &Settings) -> rusqlite::Result<Rows> {
@@ -87,6 +134,10 @@ pub fn read(conn: &Connection, settings: &Settings) -> rusqlite::Result<Rows> {
         outliers: pmm_db::people::outliers(conn)?,
         says: pmm_db::verdicts::members(conn)?,
         merged: pmm_db::verdicts::merged(conn)?,
+        merged_names: people::merged_names(conn)?,
+        pairs: people::pairs(conn)?,
+        reps: people::reps(conn)?,
+        different: pmm_db::verdicts::different(conn)?,
     })
 }
 
@@ -119,6 +170,10 @@ impl Roster {
             mut outliers,
             says,
             merged,
+            merged_names,
+            pairs,
+            reps,
+            different,
         } = rows;
         let stands = |p: i64| *merged.get(&p).unwrap_or(&p);
         let by_dir: HashMap<(&str, &str), usize> = owners
@@ -129,11 +184,19 @@ impl Roster {
         // the primary folder is the person's own one: a merged-away person's is one more folder of theirs
         let mut primary: HashMap<i64, usize> = HashMap::new();
         let mut has_folder: HashMap<i64, usize> = HashMap::new();
+        // of each merged-away person: a folder still there (their primary one if it is) and the files in all
+        let mut away: HashMap<i64, (usize, usize)> = HashMap::new();
         for (i, o) in owners.iter().enumerate() {
             if let Some(p) = o.person {
                 has_folder.entry(stands(p)).or_insert(i);
                 if o.primary && stands(p) == p {
                     primary.insert(p, i);
+                }
+                if stands(p) != p {
+                    let at = away.entry(p).or_insert((i, 0));
+                    if o.primary {
+                        at.0 = i;
+                    }
                 }
             }
         }
@@ -157,6 +220,9 @@ impl Roster {
                 && let Some(p) = owners[i].person
             {
                 files.entry(stands(p)).or_default().push((i, m));
+                if let Some((_, n)) = away.get_mut(&p) {
+                    *n += 1;
+                }
             }
         }
         let mut people: Vec<Entry> = persons
@@ -196,7 +262,77 @@ impl Roster {
             })
             .collect();
         people.sort_by(|a, b| (&a.key, &a.category, a.id).cmp(&(&b.key, &b.category, b.id)));
-        Roster { people }
+        let faces = |person: i64, first: Option<i64>| {
+            let mut f = reps.get(&person).cloned().unwrap_or_default();
+            if let Some(at) = f.iter().position(|id| Some(*id) == first) {
+                f[..=at].rotate_right(1);
+            }
+            f
+        };
+        let place: HashMap<i64, usize> =
+            people.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+        let side = |person: i64, first: Option<i64>| {
+            let p = &people[*place.get(&person)?];
+            Some(Side {
+                id: p.id,
+                name: p.name.clone(),
+                home: p.primary.clone(),
+                n_files: p.files.len(),
+                faces: faces(person, first),
+            })
+        };
+        let mut wait: Vec<(i64, usize, usize)> =
+            away.into_iter().map(|(p, (i, n))| (p, i, n)).collect();
+        wait.sort();
+        let mut found: Vec<Pair> = wait
+            .into_iter()
+            .filter_map(|(id, i, n)| {
+                let mut a = side(stands(id), None)?;
+                a.n_files = a.n_files.saturating_sub(n);
+                let b = Side {
+                    id,
+                    name: merged_names.get(&id).cloned().unwrap_or_default(),
+                    home: Some((owners[i].root.clone(), owners[i].rel_dir.clone())),
+                    n_files: n,
+                    faces: faces(id, None),
+                };
+                Some(Pair {
+                    a,
+                    b,
+                    likeness: None,
+                })
+            })
+            .collect();
+        // two pairs may have become one by a merge: the most alike comes first
+        let mut seen = HashSet::new();
+        for p in pairs {
+            let k = key(stands(p.a), stands(p.b));
+            if k.0 == k.1 || different.contains(&k) || !seen.insert(k) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (side(stands(p.a), p.a_face), side(stands(p.b), p.b_face))
+            else {
+                continue;
+            };
+            let (a, b) = if (b.n_files, a.id) > (a.n_files, b.id) {
+                (b, a)
+            } else {
+                (a, b)
+            };
+            found.push(Pair {
+                a,
+                b,
+                likeness: Some(Likeness {
+                    score: p.score,
+                    n_matched: p.n_matched,
+                    n_reps: p.n_reps,
+                }),
+            });
+        }
+        Roster {
+            people,
+            pairs: found,
+        }
     }
 
     /// The people whose name holds `text` (case and the way marks are composed ignored), as indexes.
@@ -359,6 +495,46 @@ mod tests {
         };
         assert_eq!(odd(&r.people[0]), [(10, Some((1, 0.7)))]);
         assert_eq!(odd(&r.people[1]), [(2, Some((2, 0.6))), (7, None)]);
+    }
+
+    #[test]
+    fn pairs_that_wait_come_first_and_the_decided_ones_are_left_out() {
+        let mut c = db();
+        c.execute_batch(
+            "INSERT INTO persons (id, name, created_at) VALUES (5, 'Eve', 't'), (6, 'Fay', 't');
+             INSERT INTO folders (root, rel_dir, role, person_id, is_primary) VALUES
+                 ('P', 'a\\Eve', 'person', 5, 1), ('P', 'Fay', 'person', 6, 1);
+             INSERT INTO frames (id, file_id, idx) VALUES (1, 1, 0);
+             INSERT INTO faces (id, file_id, frame_id, x1, y1, x2, y2) VALUES
+                 (10, 1, 1, 0, 0, 1, 1), (11, 1, 1, 0, 0, 1, 1), (12, 1, 1, 0, 0, 1, 1), (30, 1, 1, 0, 0, 1, 1);
+             INSERT INTO person_reps VALUES (1, 1, 10, 1), (1, 2, 11, 1), (1, 3, 12, 1), (1, 4, 99, 1), (3, 1, 30, 1);
+             INSERT INTO person_pairs VALUES
+                 (1, 2, 0.6, 3, 4, 12, NULL, 1),  -- Bob has fewer files
+                 (2, 3, 0.7, 1, 4, NULL, 30, 1),  -- 3 is 1 now: the same two, more alike
+                 (1, 3, 0.9, 4, 4, 10, 30, 1),    -- merged
+                 (1, 4, 0.9, 4, 4, 10, NULL, 1),  -- 4 has no folder
+                 (2, 5, 0.4, 1, 4, NULL, NULL, 1), (5, 6, 0.5, 1, 4, NULL, NULL, 1);",
+        )
+        .unwrap();
+        pmm_db::verdicts::set_different(&mut c, 6, 5, true).unwrap();
+        let r = load(&c);
+        let got: Vec<_> = r
+            .pairs
+            .iter()
+            .map(|p| (p.a.id, p.b.id, p.likeness.map(|l| l.score)))
+            .collect();
+        assert_eq!(got, [(1, 3, None), (1, 2, Some(0.7)), (2, 5, Some(0.4))]);
+        let (a, b) = (&r.pairs[0].a, &r.pairs[0].b);
+        assert_eq!((a.n_files, b.n_files), (4, 1), "each one's own");
+        assert_eq!(b.name, "やまだ");
+        assert_eq!(b.home, Some(("Q".into(), "やまだ".into())));
+        assert_eq!((&a.faces, &b.faces), (&vec![10, 11, 12], &vec![30]));
+        assert_eq!(r.pairs[1].a.n_files, 5, "with who was merged into them");
+
+        c.execute("DELETE FROM person_pairs WHERE a_person = 2", [])
+            .unwrap();
+        let r = load(&c);
+        assert_eq!(r.pairs[1].a.faces, [12, 10, 11], "the most alike first");
     }
 
     #[test]

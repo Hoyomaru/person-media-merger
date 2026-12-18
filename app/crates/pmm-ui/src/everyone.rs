@@ -1,5 +1,5 @@
-//! Everyone with a folder, as the 人物 and 混入候補 screens share them: read at once, on the background executor, and
-//! only while one of those screens is shown. Also what both draw and say about a person.
+//! Everyone with a folder, as the 人物, 統合候補 and 混入候補 screens share them: read at once, on the background
+//! executor, and only while one of those screens is shown. Also what both draw and say about a person.
 
 use std::path::PathBuf;
 use std::sync::Arc;

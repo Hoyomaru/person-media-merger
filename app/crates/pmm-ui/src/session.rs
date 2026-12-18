@@ -251,17 +251,82 @@ impl Job {
     }
 }
 
-/// A decision on the 混入候補 screen that moved no file, for `Ctrl+Z`.
+/// A decision on the 統合候補 or 混入候補 screen that moved no file, for `Ctrl+Z`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Decided {
+    Written(Written),
+    /// `S` on 混入候補
+    Passed(Vec<i64>),
+    /// `S` on 統合候補
+    PassedPair((i64, i64)),
+}
+
+/// A decision that is in the database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Written {
     /// `K`: the files are the person's (`who` is what the note calls them)
     Member {
         files: Vec<i64>,
         person: i64,
         who: String,
     },
-    /// `S`
-    Passed(Vec<i64>),
+    /// `N`: two different people
+    Different { a: Named, b: Named },
+    /// `away` was merged into `into` (`on`) while nothing of theirs moved, or that was taken back
+    Merged { away: Named, into: Named, on: bool },
+}
+
+/// A person, and what the notes call them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub id: i64,
+    pub name: String,
+}
+
+impl Written {
+    /// Writes the decision (`on`), or takes it back. Ok: what the note says.
+    fn write(
+        &self,
+        on: bool,
+        conn: &mut Connection,
+        settings: &Settings,
+    ) -> Result<String, String> {
+        let db = |e: rusqlite::Error| format!("判断を書けません: {e}");
+        Ok(match self {
+            Written::Member { files, person, who } => {
+                let says = on.then_some(pmm_db::verdicts::Says::Member);
+                let n = pmm_db::verdicts::set_member(conn, files, *person, says).map_err(db)?;
+                if on {
+                    format!("{n} 件を「{who} で合っている」にしました（Ctrl+Z で戻せます）")
+                } else {
+                    format!("{n} 件の「{who} で合っている」を取り消しました")
+                }
+            }
+            Written::Different { a, b } => {
+                if !pmm_db::verdicts::set_different(conn, a.id, b.id, on).map_err(db)? {
+                    return Err("その 2 人の判断は、もう変わっています".into());
+                }
+                let two = format!("「{}」と「{}」", a.name, b.name);
+                if on {
+                    format!("{two}を別人にしました（Ctrl+Z で戻せます）")
+                } else {
+                    format!("{two}の「別人」を取り消しました")
+                }
+            }
+            Written::Merged { away, into, on: to } => {
+                if on == *to {
+                    people::merge(conn, settings, into.id, away.id)?;
+                    format!(
+                        "「{}」を「{}」に統合しました（中身はまだ移していません）",
+                        away.name, into.name
+                    )
+                } else {
+                    people::unmerge(conn, settings, away.id)?;
+                    format!("「{}」と「{}」の統合をやめました", away.name, into.name)
+                }
+            }
+        })
+    }
 }
 
 /// What a window asks of another through the session.
@@ -295,6 +360,8 @@ pub struct Session {
     /// the outliers passed over (`S` on 混入候補), until the app is closed. Not the `skip` of 振り分け: a file taken
     /// out later must come up there
     pub passed: Arc<HashSet<i64>>,
+    /// the pairs (lower id first) passed over on 統合候補, until the app is closed
+    pub passed_pairs: Arc<HashSet<(i64, i64)>>,
     /// the decisions `Ctrl+Z` can take back, each with the newest operation in effect when it was made
     decided: Vec<(Option<i64>, Decided)>,
     queue: Queue,
@@ -372,6 +439,7 @@ impl Session {
             busy: false,
             unsure: parts.unsure,
             passed: Arc::default(),
+            passed_pairs: Arc::default(),
             decided: Vec::new(),
             queue: Queue::default(),
             kinds: HashMap::new(),
@@ -709,7 +777,7 @@ impl Session {
 
     /// `Ctrl+Z` on 振り分け and the small window: the move just made while 「元に戻す」 shows under it, else the
     /// newest operation still in effect, as on 「記録」 (the owner checks the move in Explorer first, which takes
-    /// longer than the offer stays). A decision made on 混入候補 after that operation is taken back first.
+    /// longer than the offer stays). A decision made on 統合候補 or 混入候補 after that operation is taken back first.
     pub fn undo_last(&mut self, cx: &mut Context<Self>) {
         if let Some(batch) = self.undo_offer() {
             self.undo(batch, cx);
@@ -906,6 +974,11 @@ impl Session {
             let _hold = hold;
             let mut conn = db.lock().unwrap();
             let (plan, reason, what) = match &op {
+                PersonOp::Merge {
+                    keep,
+                    away,
+                    decided,
+                } => return merge(&mut conn, &settings, keep, away, *decided, real),
                 PersonOp::TakeOut { files, to } => {
                     let plan = people::plan_take_out(&conn, &settings, files, to)?;
                     let made = match to {
@@ -916,7 +989,7 @@ impl Session {
                     };
                     let new = made.as_ref().map(|(root, rel)| (*root, rel.as_str()));
                     let got = run_files(&mut conn, &settings, &plan, people::TAKE_OUT, real, new)?;
-                    return Ok(move_note(&who, &got));
+                    return Ok((move_note(&who, &got), None));
                 }
                 PersonOp::Rename { person, name } => (
                     people::plan_rename(&conn, &settings, *person, name)?,
@@ -930,28 +1003,30 @@ impl Session {
                 ),
             };
             if !real {
-                return Ok((
-                    format!("{what}変える予定です（動かしていません）"),
-                    None,
-                    false,
-                ));
+                let text = format!("{what}変える予定です（動かしていません）");
+                return Ok(((text, None, false), None));
             }
             let r = pmm_fs::run(&mut conn, &settings, &plan, reason).map_err(|e| e.to_string())?;
-            Ok::<_, String>(match r.failed.first() {
+            let said = match r.failed.first() {
                 Some(f) => (
                     format!("{what}変えられませんでした（{}）", f.error),
                     None,
                     true,
                 ),
                 None => (format!("{what}変えました"), r.batch, false),
-            })
+            };
+            Ok::<_, String>((said, None))
         });
         cx.spawn(async move |this, cx| {
             let got = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
-                let (text, batch, error) = got.unwrap_or_else(|e| (e, None, true));
+                let ((text, batch, error), decided) =
+                    got.unwrap_or_else(|e| ((e, None, true), None));
                 s.set_note(text, batch, error);
+                if let Some(d) = decided {
+                    s.remember(Decided::Written(d), cx);
+                }
                 s.reload(cx);
             });
         })
@@ -980,6 +1055,13 @@ impl Session {
             let got = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                if let Ok((_, apart)) = &got {
+                    // the decision went with the move
+                    s.decided.retain(|(_, d)| match d {
+                        Decided::Written(Written::Merged { away, .. }) => !apart.contains(&away.id),
+                        _ => true,
+                    });
+                }
                 match got {
                     Ok((r, apart)) if r.failed.is_empty() => {
                         let mut t = format!("操作 {batch} を戻しました（{} 件）", r.undone);
@@ -1158,57 +1240,38 @@ impl Session {
         who: String,
         cx: &mut Context<Self>,
     ) {
+        self.decide(Written::Member { files, person, who }, cx);
+    }
+
+    /// Writes `d`, and remembers it for `Ctrl+Z`.
+    pub fn decide(&mut self, d: Written, cx: &mut Context<Self>) {
         if self.busy {
             self.say("ほかの操作の途中です".into(), true, cx);
             return;
         }
-        let d = Decided::Member {
-            files: files.clone(),
-            person,
-            who: who.clone(),
-        };
-        if self.remember(d, cx) {
-            self.write_member(files, person, who, true, cx);
+        if self.remember(Decided::Written(d.clone()), cx) {
+            self.write(d, true, cx);
         }
     }
 
-    fn write_member(
-        &mut self,
-        files: Vec<i64>,
-        person: i64,
-        who: String,
-        on: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn write(&mut self, d: Written, on: bool, cx: &mut Context<Self>) {
         // what comes next (Ctrl+Z among it) waits for the writing
         self.busy = true;
         cx.notify();
         let db = self.db.clone();
-        let work = cx.background_executor().spawn(async move {
-            let says = on.then_some(pmm_db::verdicts::Says::Member);
-            pmm_db::verdicts::set_member(&mut db.lock().unwrap(), &files, person, says)
-        });
+        let settings = self.settings.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { d.write(on, &mut db.lock().unwrap(), &settings) });
         cx.spawn(async move |this, cx| {
             let got = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
-                let (text, error) = match got {
-                    Ok(n) if on => (
-                        format!("{n} 件を「{who} で合っている」にしました（Ctrl+Z で戻せます）"),
-                        false,
-                    ),
-                    Ok(n) => (
-                        format!("{n} 件の「{who} で合っている」を取り消しました"),
-                        false,
-                    ),
-                    Err(e) => {
-                        if on {
-                            s.decided.pop();
-                        }
-                        (format!("判断を書けません: {e}"), true)
-                    }
-                };
-                s.set_note(text, None, error);
+                let error = got.is_err();
+                if on && error {
+                    s.decided.pop();
+                }
+                s.set_note(got.unwrap_or_else(|e| e), None, error);
                 s.reload(cx);
             });
         })
@@ -1237,12 +1300,27 @@ impl Session {
         self.say(format!("{n} 件の見送りを戻しました"), false, cx);
     }
 
+    /// `S` on 統合候補: passes the pair over until the app is closed (`on`), or takes that back.
+    pub fn set_passed_pair(&mut self, pair: (i64, i64), on: bool, cx: &mut Context<Self>) {
+        if on {
+            if self.remember(Decided::PassedPair(pair), cx) {
+                Arc::make_mut(&mut self.passed_pairs).insert(pair);
+                let text = "この組を見送りました（アプリを閉じるまで。Ctrl+Z で戻せます）";
+                self.say(text.into(), false, cx);
+            }
+            return;
+        }
+        Arc::make_mut(&mut self.passed_pairs).remove(&pair);
+        self.decided
+            .retain(|(_, d)| *d != Decided::PassedPair(pair));
+        self.say("見送りを戻しました".into(), false, cx);
+    }
+
     fn take_back(&mut self, d: Decided, cx: &mut Context<Self>) {
         match d {
-            Decided::Member { files, person, who } => {
-                self.write_member(files, person, who, false, cx)
-            }
+            Decided::Written(d) => self.write(d, false, cx),
             Decided::Passed(files) => self.set_passed(files, false, cx),
+            Decided::PassedPair(pair) => self.set_passed_pair(pair, false, cx),
         }
     }
 }
@@ -1277,7 +1355,52 @@ enum Moved {
     },
 }
 
-/// What the owner does to a person on the 人物 screen.
+/// What a note says of an operation: (text, the operation to undo, whether it went wrong).
+type Said = (String, Option<i64>, bool);
+
+/// `Y` on 統合候補: `away` becomes `keep`, and what is in their folders goes there (or, unless `real`, only says so).
+/// Also the decision to remember when undoing the move does not take it back.
+fn merge(
+    conn: &mut Connection,
+    settings: &Settings,
+    keep: &Named,
+    away: &Named,
+    decided: bool,
+    real: bool,
+) -> Result<(Said, Option<Written>), String> {
+    let (k, a) = (&keep.name, &away.name);
+    if !real {
+        let plan = people::plan_merge(conn, settings, keep.id, away.id)?;
+        let mut t = format!("「{a}」を「{k}」に統合して、中身を移す予定です（動かしていません）");
+        if !plan.refused.is_empty() {
+            t.push_str(&format!("。{} か所は移せません", plan.refused.len()));
+        }
+        return Ok(((t, None, false), None));
+    }
+    let m = people::merge_and_move(conn, settings, keep.id, away.id, decided)?;
+    let mut t = if decided {
+        format!("「{a}」の残りから {} 件を「{k}」へ移しました", m.moved)
+    } else {
+        format!("「{a}」を「{k}」に統合し、{} 件移しました", m.moved)
+    };
+    if m.waits {
+        let why = m.why.unwrap_or_else(|| "フォルダが残っています".into());
+        t.push_str(&format!(
+            "。{} 件はまだ移せていません（{why}）。「統合候補」の先頭に出ます",
+            m.left
+        ));
+    }
+    let alone = !decided && !m.with_batch;
+    let d = alone.then(|| Written::Merged {
+        away: away.clone(),
+        into: keep.clone(),
+        on: true,
+    });
+    let batch = m.batch.filter(|_| !alone);
+    Ok(((t, batch, m.waits && m.moved == 0), d))
+}
+
+/// What the owner does to a person.
 #[derive(Debug, Clone)]
 pub enum PersonOp {
     Rename {
@@ -1293,6 +1416,12 @@ pub enum PersonOp {
     TakeOut {
         files: Vec<i64>,
         to: TakeOut,
+    },
+    /// `away` is the same person as `keep`; `decided`: that is recorded already, what waited is moved
+    Merge {
+        keep: Named,
+        away: Named,
+        decided: bool,
     },
 }
 
