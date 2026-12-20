@@ -12,8 +12,11 @@ from pmm_worker.cancel import CancelWatch
 from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 
 
+MODELS = ("face", "dino", "face_kprpe", "siglip2", "dinov3")
+
+
 def put_models(models_dir: Path, use_fp16: bool = False) -> None:
-    for paths in probe.model_files(models_dir, use_fp16).values():
+    for paths in (*probe.model_files(models_dir, use_fp16).values(), *probe.new_model_files(models_dir).values()):
         for p in paths:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b"not a real model")
@@ -24,7 +27,7 @@ def machine(providers: list[str], calls: list[str]) -> probe.Machine:
         def model(name: str) -> probe.Model:
             return probe.Model(lambda: calls.append(f"load {name}") or name, lambda m: calls.append(f"run {m}"))
 
-        return {"face": model("face"), "dino": model("dino")}
+        return {name: model(name) for name in MODELS}
 
     return probe.Machine(lambda: providers, lambda: {"name": "Made-up GPU", "vram_mb": 8192}, models)
 
@@ -36,14 +39,29 @@ def test_probe_reports_the_gpu_decoders_and_model_times(tmp_path, out: Lines):
         tmp_path, False, out.emit, CancelWatch(), machine([probe.CUDA, "CPUExecutionProvider"], calls)
     )
     out.emit.result(summary)  # the summary must be a valid result line
-    assert calls == ["load face", "run face", "load dino", "run dino"]
+    assert calls == [f"{what} {name}" for name in MODELS for what in ("load", "run")]
     assert summary["gpu"] == {"name": "Made-up GPU", "vram_mb": 8192}
     assert summary["models_dir"] == str(tmp_path) and summary["use_fp16"] is False
-    assert set(summary["models"]) == {"face", "dino"}
+    assert set(summary["models"]) == set(MODELS) and summary["missing_models"] == []
     assert all(t["load_s"] >= 0 and t["first_run_s"] >= 0 for t in summary["models"].values())
     # the worker's own PyAV decodes the codecs the old pmm checked
     assert summary["pyav"]["decoders"] == dict.fromkeys(probe.CODECS, True) and out.items() == []
     assert [x["id"] for x in out.lines if x["t"] == "phase"] == ["check", "load_models"]
+
+
+def test_missing_newer_models_are_a_warning_and_the_rest_still_runs(tmp_path, out: Lines):
+    put_models(tmp_path)
+    (tmp_path / "dinov3-base" / "model.onnx_data").unlink()  # the weights: model.onnx alone cannot be loaded
+    (tmp_path / "siglip2-base" / "model.onnx").unlink()
+    calls: list[str] = []
+    summary = probe.probe(tmp_path, False, out.emit, CancelWatch(), machine([probe.CUDA], calls))
+    assert list(summary["models"]) == ["face", "dino", "face_kprpe"] and summary["missing_models"] == [
+        "dinov3",
+        "siglip2",
+    ]
+    assert calls[-1] == "run face_kprpe"
+    (item,) = out.items()
+    assert item["level"] == "warn" and "model.onnx_data" in item["message"] and "siglip2-base" in item["message"]
 
 
 def test_fp16_wants_the_fp16_scene_model(tmp_path, out: Lines):
@@ -116,4 +134,5 @@ def test_probe_loads_the_real_models(protocol, tmp_path):
     assert code == 0, err
     result: dict[str, Any] = lines[-2]
     assert probe.CUDA in result["providers"] and result["gpu"] is not None
-    assert set(result["models"]) == {"face", "dino"}
+    missing = probe.missing_new_models(Path(models))
+    assert set(result["models"]) == set(MODELS) - set(missing)

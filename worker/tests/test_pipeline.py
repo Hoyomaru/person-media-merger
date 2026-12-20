@@ -38,7 +38,8 @@ class FakeFace:
         if w < 400:
             return []
         emb = _unit(int(rgb.mean()), 1, 512)[0]
-        return [RawFace((w * 0.25, h * 0.25, w * 0.75, h * 0.75), 0.9, emb, (1.0, 2.0, 3.0))]
+        kps = np.zeros((5, 2), np.float32)
+        return [RawFace((w * 0.25, h * 0.25, w * 0.75, h * 0.75), 0.9, emb, (1.0, 2.0, 3.0), kps)]
 
 
 class FakeDino:
