@@ -482,6 +482,7 @@ def _make(
         try:
             _analysis(conn, items, pictures, data_dir, store)
             store.commit()
+            db.set_made_face_model(conn, "buffalo_l")  # the made-up vectors are in faces.emb_*, its place
             _owner_roles(conn)
             conn.execute("COMMIT")
         except BaseException:

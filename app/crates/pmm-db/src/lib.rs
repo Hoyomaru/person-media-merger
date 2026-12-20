@@ -22,7 +22,7 @@ pub mod verdicts;
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/pmm.sql");
 
 /// `meta.schema_version` of a database made from [`SCHEMA_SQL`].
-pub const SCHEMA_VERSION: &str = "2";
+pub const SCHEMA_VERSION: &str = "3";
 
 /// The database's file name in data_dir.
 pub const DB_NAME: &str = "pmm.sqlite";
@@ -48,6 +48,58 @@ pub const UPGRADES: &[Upgrade] = &[
                   run_id    INTEGER NOT NULL REFERENCES worker_runs(id),
                   PRIMARY KEY (person_id, rank)
               );",
+    },
+    // 3: the newer models' vectors (models plan 3.15). A CHECK cannot be changed in place, so feature_shards and
+    // match_candidates are made anew with their rows (no table refers to either). The vectors so far are buffalo_l's.
+    Upgrade {
+        from: 2,
+        sql: "CREATE TABLE face_vecs (
+                  face_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+                  kind    TEXT NOT NULL CHECK (kind IN ('face_kprpe')),
+                  shard   INTEGER NOT NULL,
+                  row     INTEGER NOT NULL,
+                  PRIMARY KEY (face_id, kind)
+              ) WITHOUT ROWID;
+              CREATE TABLE frame_vecs (
+                  frame_id INTEGER NOT NULL REFERENCES frames(id) ON DELETE CASCADE,
+                  kind     TEXT NOT NULL CHECK (kind IN ('siglip2','dinov3')),
+                  shard    INTEGER NOT NULL,
+                  row      INTEGER NOT NULL,
+                  PRIMARY KEY (frame_id, kind)
+              ) WITHOUT ROWID;
+
+              ALTER TABLE feature_shards RENAME TO feature_shards_v2;
+              CREATE TABLE feature_shards (
+                  id INTEGER PRIMARY KEY,
+                  kind TEXT NOT NULL CHECK (kind IN ('dino','face','face_kprpe','siglip2','dinov3')),
+                  path TEXT NOT NULL,
+                  dim INTEGER,
+                  committed_rows INTEGER
+              );
+              INSERT INTO feature_shards (id, kind, path, dim, committed_rows)
+                  SELECT id, kind, path, dim, committed_rows FROM feature_shards_v2;
+              DROP TABLE feature_shards_v2;
+
+              ALTER TABLE match_candidates RENAME TO match_candidates_v2;
+              DROP INDEX idx_match_person;
+              CREATE TABLE match_candidates (
+                  file_id     INTEGER NOT NULL,
+                  rank        INTEGER NOT NULL,
+                  person_id   INTEGER NOT NULL,
+                  score       REAL NOT NULL,
+                  via         TEXT NOT NULL CHECK (via IN ('face','same_content','scene')),
+                  q_face_id   INTEGER, ref_face_id INTEGER,
+                  run_id      INTEGER NOT NULL REFERENCES worker_runs(id),
+                  PRIMARY KEY (file_id, rank)
+              );
+              INSERT INTO match_candidates
+                  (file_id, rank, person_id, score, via, q_face_id, ref_face_id, run_id)
+                  SELECT file_id, rank, person_id, score, via, q_face_id, ref_face_id, run_id
+                  FROM match_candidates_v2;
+              DROP TABLE match_candidates_v2;
+              CREATE INDEX idx_match_person ON match_candidates(person_id);
+
+              INSERT INTO meta (key, value) VALUES ('face_model', 'buffalo_l');",
     },
 ];
 

@@ -3,7 +3,7 @@
 - 日付: 2026-12-20
 - 元の設計書: [rewrite-design.md](rewrite-design.md)（2.3 節の DDL、4.3 節の `analyze`・`match-people`、5.2 節、12 章 Q8）
 - M3 の計画: [rewrite-m3-plan.md](rewrite-m3-plan.md)（3.14 の判断の答えがこの計画）
-- 状態: モデルは決まった（2026-12-20 に持ち主が決めた）。作業は 3.15 から始める
+- 状態: モデルは決まった（2026-12-20 に持ち主が決めた）。3.15 まで済み。次は 3.16
 
 ## 1. 何を作るか
 
@@ -112,7 +112,7 @@ KPRPE の元の重みは `99d16ed4…`、SigLIP2 と DINOv3 は上の値で、�
 | ★ 切り替え方 | 読み直しのあと、新旧の数字を並べて見てから、持ち主が切り替える | 公開データの差が、持ち主の写真でも出るとは限らない |
 | ★ 場面の候補 | 足す | 顔なしのファイルには今、同じ中身のほかに手がかりがない |
 | 特徴の置き場所 | 表 `face_vecs(face_id, kind, shard, row)`・`frame_vecs(frame_id, kind, shard, row)` を足す（schema の版を 3 に上げる）。`kind` は `face_kprpe`・`siglip2`・`dinov3`。シャードは `features\<kind>\` に分ける。今の `faces.emb_*`・`frames.dino_*` は buffalo_l と DINOv2 のものとして残す | 新旧を並べて持てて、どのモデルのものかが取り違わない。読み直しが途中でも、どれがまだかが行の有無でわかる |
-| どの顔のモデルを使うか | `meta.face_model`（`buffalo_l` か `face_kprpe`。初めは `buffalo_l`、新しく作った DB は `face_kprpe`）。書くのは Rust だけ。`analyze`・`folder-stats`・`match-people` は始めに読み、`serve`（M4）も同じにする | 切り替えは、値を 1 つ変えて候補を作り直すだけになる |
+| どの顔のモデルを使うか | `meta.face_model`（`buffalo_l` か `face_kprpe`。初めは `buffalo_l`、新しく作った DB は `face_kprpe`）。書き換えるのは Rust だけ（`migrate` と `demo` は、自分が作る DB にだけ書く）。`analyze`・`folder-stats`・`match-people` は始めに読み、`serve`（M4）も同じにする | 切り替えは、値を 1 つ変えて候補を作り直すだけになる |
 | ★ 古い見分けるモデル（buffalo_l の `w600k_r50`） | 切り替えたら外す（2026-12-20 に持ち主が決めた）。新しいファイルに両方の特徴を作るのは、切り替えるまでのあいだだけ | 切り替えるまでは候補作りが古い特徴を使うので、止めると新しく入ったファイルに候補が出なくなる。切り替えたあとは使うところがない |
 | DINOv2 | 新しいファイルには作らない（`frames.dino_*` は NULL） | 使うところがない。GPU のメモリも空く |
 | 読み直しの始め方 | 「処理」の画面のボタン。いつでも止められ、次は続きから。毎晩の取り込みには入れない | 長くかかる。始めるときを持ち主が選べるように |
@@ -124,7 +124,7 @@ KPRPE の元の重みは `99d16ed4…`、SigLIP2 と DINOv3 は上の値で、�
 
 | # | 何を | 確かめ方 |
 |---|---|---|
-| 3.15 | schema の版を 3 に上げる: `face_vecs`・`frame_vecs`（親の行が消えたら一緒に消える `ON DELETE CASCADE`）、`feature_shards.kind` と `match_candidates.via`（`scene`）の CHECK を広げる（表を作り直す）、`meta.face_model` | 版 1・2 の DB を開くと版 3 に上がり、新しく作った DB と同じ形になる。行数と、シャードの行の指す先が上げる前と同じ。上げる前のバックアップが残る。ワーカーの `SCHEMA_VERSION` も同じ PR で上げる |
+| 3.15 | schema の版を 3 に上げる: `face_vecs`・`frame_vecs`（親の行が消えたら一緒に消える `ON DELETE CASCADE`）、`feature_shards.kind` と `match_candidates.via`（`scene`）の CHECK を広げる（表を作り直す）、`meta.face_model` | 版 1・2 の DB を開くと版 3 に上がり、新しく作った DB と同じ形になる。行数と、シャードの行の指す先が上げる前と同じ。上げる前のバックアップが残る。ワーカーの `SCHEMA_VERSION` も同じ PR で上げる。済み: 版 2 の形は `app/crates/pmm-db/tests/fixtures/schema_v2.sql` に残し、上げた DB と新しく作った DB は、CHECK や参照まで含めた表の定義どうしを比べる。`migrate` と `demo` が作る DB は、入れるのが `faces.emb_*` の特徴なので `face_model` を `buffalo_l` にする |
 | 3.16 | モデルの読み込み（`analysis/models.py`）。KPRPE には、InsightFace と同じ形で切り出した 112px の顔と、**その切り抜きの中での**目・鼻・口の 5 点（112 で割った 0〜1 の値）を渡す。RGB、`(x - 127.5) / 127.5`。SigLIP2 は平均 0.5・偏差 0.5、DINOv3 は ImageNet の平均と偏差で、どちらも `pooler_output` を長さ 1 に直す。縦長・横長の写真を中央で切り取るか、全体を縮めるかは、3.2 の公開写真の元の縦横比で短く測って決める。`probe` に新しいモデルを足す | `gpu` のテスト: 公開しても困らない作り物の画像で動き、次元と長さが正しい。5 点を渡す順と向きは、左右を入れ替えると結果が変わることで確かめる。比較のときの台本と同じ入力で同じベクトルになる（差 0.001 以下） |
 | 3.17 | `analyze` で、新しいファイルに KPRPE・SigLIP2・DINOv3 の特徴を作る。`meta.face_model` が `buffalo_l` のあいだだけ、buffalo_l の特徴も作る。1 ファイル 1 トランザクションはそのまま | 作り物のモデルで、切り替えの前は 4 種、あとは 3 種の行がそろって書かれる。切り替えのあとは `w600k_r50.onnx` と `dinov2-small` がなくても動く。途中で失敗したら 1 つも残らない。中身の変わったファイルを解析し直すと、古い行が消える |
 

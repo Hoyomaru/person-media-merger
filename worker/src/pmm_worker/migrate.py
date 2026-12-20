@@ -461,6 +461,7 @@ def migrate(
             row = conn.execute("SELECT value FROM old.meta WHERE key = ?", (scan.FP_SETTINGS_KEY,)).fetchone()
             if row is not None:
                 conn.execute("INSERT INTO main.meta (key, value) VALUES (?, ?)", (scan.FP_SETTINGS_KEY, row[0]))
+            db.set_made_face_model(conn, "buffalo_l")  # the copied face vectors are the old pmm's
             st = old_db.stat()
             source = {
                 "from": str(old_db),

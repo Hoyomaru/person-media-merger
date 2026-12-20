@@ -11,10 +11,13 @@ CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
--- keys: schema_version='2' (2: person_reps), migrated_from_v25 (JSON: the old DB's path, size, mtime and row counts per table),
+-- keys: schema_version='3' (2: person_reps, 3: face_vecs and frame_vecs), migrated_from_v25 (JSON: the old DB's path, size, mtime and row counts per table),
 --       real_moves_confirmed (seconds since 1970: the owner pressed 「実際に動かす」 on the migrated DB),
 --       data_version (a number: +1 on every change that makes the candidates stale; design doc 6.4),
---       video_fp_settings (JSON: the [analysis] settings the video fingerprints were taken with; written by scan)
+--       video_fp_settings (JSON: the [analysis] settings the video fingerprints were taken with; written by scan),
+--       face_model ('buffalo_l' or 'face_kprpe': whose face vectors the candidates are made from. Vectors of two
+--       models cannot be compared. 'buffalo_l': faces.emb_*, 'face_kprpe': face_vecs. Only the app changes it;
+--       migrate and demo set it in the database they make, to the model of the vectors they put there)
 
 -- ===== the analysis core (compatible with the old pmm; ids are carried over as they are) =====
 CREATE TABLE files (
@@ -46,7 +49,7 @@ CREATE TABLE frames (                                  -- as in the old pmm
     id INTEGER PRIMARY KEY,
     file_id INTEGER NOT NULL REFERENCES files(id),
     idx INTEGER NOT NULL, pts REAL NULL, phash INTEGER,
-    dino_shard INTEGER, dino_row INTEGER,
+    dino_shard INTEGER, dino_row INTEGER,              -- DINOv2-small
     UNIQUE (file_id, idx)
 );
 CREATE INDEX idx_frames_file ON frames(file_id);
@@ -57,18 +60,36 @@ CREATE TABLE faces (                                   -- as in the old pmm
     frame_id INTEGER NOT NULL REFERENCES frames(id),
     x1 REAL, y1 REAL, x2 REAL, y2 REAL,
     det_score REAL, face_px REAL, blur REAL, yaw REAL, pitch REAL, roll REAL,
-    emb_shard INTEGER, emb_row INTEGER
+    emb_shard INTEGER, emb_row INTEGER                 -- buffalo_l (w600k_r50)
 );
 CREATE INDEX idx_faces_file  ON faces(file_id);
 CREATE INDEX idx_faces_frame ON faces(frame_id);
 
-CREATE TABLE feature_shards (                          -- as in the old pmm, without 'siglip' in kind
+CREATE TABLE feature_shards (                          -- as in the old pmm, with other kinds
     id INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL CHECK (kind IN ('dino','face')),
+    kind TEXT NOT NULL CHECK (kind IN ('dino','face','face_kprpe','siglip2','dinov3')),
     path TEXT NOT NULL,                                -- "00001.f16" (the name under data_dir/features/<kind>/)
     dim INTEGER,
     committed_rows INTEGER
 );
+
+-- the vectors of the newer models: kind says which model made it, (shard, row) is the place in a shard of the same
+-- kind. No row: not made yet. They go away with their face or frame (a re-analysis makes those anew)
+CREATE TABLE face_vecs (
+    face_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+    kind    TEXT NOT NULL CHECK (kind IN ('face_kprpe')),
+    shard   INTEGER NOT NULL,                          -- feature_shards.id
+    row     INTEGER NOT NULL,
+    PRIMARY KEY (face_id, kind)
+) WITHOUT ROWID;
+
+CREATE TABLE frame_vecs (
+    frame_id INTEGER NOT NULL REFERENCES frames(id) ON DELETE CASCADE,
+    kind     TEXT NOT NULL CHECK (kind IN ('siglip2','dinov3')),
+    shard    INTEGER NOT NULL,                         -- feature_shards.id
+    row      INTEGER NOT NULL,
+    PRIMARY KEY (frame_id, kind)
+) WITHOUT ROWID;
 
 -- ===== persons and folders =====
 CREATE TABLE persons (
@@ -139,7 +160,10 @@ CREATE TABLE match_candidates (       -- the top 3 "maybe this person" for each 
     rank        INTEGER NOT NULL,
     person_id   INTEGER NOT NULL,
     score       REAL NOT NULL,
-    via         TEXT NOT NULL CHECK (via IN ('face','same_content')),   -- a file with the same content is the person's
+    via         TEXT NOT NULL CHECK (via IN (
+                    'face',
+                    'same_content',   -- a file with the same content is the person's
+                    'scene')),        -- no face to compare: the place and clothes look like the person's files
     q_face_id   INTEGER, ref_face_id INTEGER,          -- the most alike pair of faces (shown side by side)
     run_id      INTEGER NOT NULL REFERENCES worker_runs(id),
     PRIMARY KEY (file_id, rank)
@@ -229,4 +253,4 @@ CREATE TABLE worker_runs (
     summary_json TEXT NULL
 );
 
-INSERT INTO meta (key, value) VALUES ('schema_version', '2'), ('data_version', '0');
+INSERT INTO meta (key, value) VALUES ('schema_version', '3'), ('data_version', '0'), ('face_model', 'face_kprpe');

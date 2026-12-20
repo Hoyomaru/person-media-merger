@@ -97,8 +97,8 @@ fn golden() -> Value {
 fn rust_makes_the_golden_tables_and_indexes() {
     let got = schema_objects(&new_db());
     assert_eq!(got, golden());
-    // design doc 2.2's 15, and person_reps (version 2)
-    assert_eq!(got["tables"].as_object().unwrap().len(), 16);
+    // design doc 2.2's 15, person_reps (version 2), face_vecs and frame_vecs (version 3)
+    assert_eq!(got["tables"].as_object().unwrap().len(), 18);
 }
 
 #[test]
@@ -124,6 +124,7 @@ fn a_version_1_database_opens_as_the_golden_one_and_keeps_its_rows() {
             Some(pmm_db::SCHEMA_VERSION)
         );
         assert_eq!(schema_objects(&conn), golden());
+        assert_eq!(statements(&conn), statements(&new_db()));
         let name: String = conn
             .query_row("SELECT name FROM persons WHERE id = 7", [], |r| r.get(0))
             .unwrap();
@@ -146,10 +147,130 @@ fn a_version_1_database_opens_as_the_golden_one_and_keeps_its_rows() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Each table's and index's CREATE statement without comments, spaces and quotes: the CHECKs, REFERENCES and
+/// WITHOUT ROWID, which the golden file does not show.
+fn statements(conn: &Connection) -> Vec<String> {
+    strings(
+        conn,
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name",
+    )
+    .iter()
+    .map(|sql| {
+        sql.lines()
+            .map(|l| l.split("--").next().unwrap())
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace() && *c != '"')
+            .collect()
+    })
+    .collect()
+}
+
+#[test]
+fn a_version_2_database_keeps_its_vectors_and_candidates() {
+    let dir = std::env::temp_dir().join(format!("pmm-db-upgrade-v2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(pmm_db::DB_NAME);
+    // every row of the two tables made anew, and the shard each face and frame points at
+    const ROWS: [&str; 4] = [
+        "SELECT json_array(id, kind, path, dim, committed_rows) FROM feature_shards ORDER BY id",
+        "SELECT json_array(file_id, rank, person_id, score, via, q_face_id, ref_face_id, run_id)
+             FROM match_candidates ORDER BY file_id, rank",
+        "SELECT json_array(f.id, f.emb_row, s.kind, s.path) FROM faces f
+             JOIN feature_shards s ON s.id = f.emb_shard ORDER BY f.id",
+        "SELECT json_array(f.id, f.dino_row, s.kind, s.path) FROM frames f
+             JOIN feature_shards s ON s.id = f.dino_shard ORDER BY f.id",
+    ];
+    let read = |conn: &Connection| ROWS.map(|sql| strings(conn, sql));
+    let before = {
+        let conn = Connection::open(&path).unwrap();
+        pmm_db::apply_pragmas(&conn).unwrap();
+        conn.execute_batch(include_str!("fixtures/schema_v2.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO worker_runs (id, command, args_json, started_at, status)
+                 VALUES (3, 'match-people', '{}', 't', 'done');
+             INSERT INTO files (id, root, rel_path, kind) VALUES (1, 'r', 'a.jpg', 'image'), (2, 'r', 'b.mp4', 'video');
+             INSERT INTO feature_shards VALUES (1, 'dino', '00001.f16', 384, 3), (4, 'face', '00004.f16', 512, 2);
+             INSERT INTO frames (id, file_id, idx, dino_shard, dino_row) VALUES (1, 1, 0, 1, 0), (2, 2, 0, 1, 2);
+             INSERT INTO faces (id, file_id, frame_id, emb_shard, emb_row) VALUES (5, 1, 1, 4, 0), (9, 2, 2, 4, 1);
+             INSERT INTO match_candidates VALUES
+                 (1, 1, 7, 0.8, 'face', 5, 9, 3), (1, 2, 8, 0.5, 'face', 5, NULL, 3),
+                 (2, 1, 7, 1.0, 'same_content', NULL, NULL, 3);",
+        )
+        .unwrap();
+        read(&conn)
+    };
+    assert_eq!(before.each_ref().map(Vec::len), [2, 3, 2, 2]);
+    {
+        let conn = pmm_db::open(&path).unwrap();
+        assert_eq!(read(&conn), before);
+        assert_eq!(schema_objects(&conn), golden());
+        assert_eq!(statements(&conn), statements(&new_db()));
+        // its vectors are the old model's
+        assert_eq!(face_model(&conn), "buffalo_l");
+        assert!(strings(&conn, "PRAGMA foreign_key_check").is_empty());
+        conn.execute_batch(
+            "INSERT INTO feature_shards VALUES (5, 'face_kprpe', '00005.f16', 512, 1);
+             INSERT INTO match_candidates VALUES (2, 2, 8, 0.4, 'scene', NULL, NULL, 3);",
+        )
+        .unwrap();
+    }
+    let backups: Vec<_> = std::fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let kept = Connection::open(&backups[0]).unwrap();
+    assert_eq!(pmm_db::schema_version(&kept).unwrap().as_deref(), Some("2"));
+    assert_eq!(read(&kept), before);
+    drop(kept);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn face_model(conn: &Connection) -> String {
+    pmm_db::sorting::meta(conn, "face_model").unwrap().unwrap()
+}
+
+#[test]
+fn the_new_vectors_go_away_with_their_face_and_frame() {
+    let conn = new_db();
+    assert_eq!(face_model(&conn), "face_kprpe");
+    conn.execute_batch(
+        "INSERT INTO files (id, root, rel_path, kind) VALUES (1, 'r', 'a.jpg', 'image'), (2, 'r', 'b.jpg', 'image');
+         INSERT INTO frames (id, file_id, idx) VALUES (1, 1, 0), (2, 2, 0);
+         INSERT INTO faces (id, file_id, frame_id) VALUES (1, 1, 1), (2, 2, 2);
+         INSERT INTO face_vecs VALUES (1, 'face_kprpe', 1, 0), (2, 'face_kprpe', 1, 1);
+         INSERT INTO frame_vecs VALUES (1, 'siglip2', 2, 0), (1, 'dinov3', 3, 0), (2, 'siglip2', 2, 1);",
+    )
+    .unwrap();
+    for (sql, why) in [
+        (
+            "INSERT INTO face_vecs VALUES (1, 'face_kprpe', 1, 2)",
+            "UNIQUE",
+        ),
+        ("INSERT INTO face_vecs VALUES (1, 'siglip2', 1, 2)", "CHECK"),
+        (
+            "INSERT INTO frame_vecs VALUES (9, 'siglip2', 1, 2)",
+            "FOREIGN KEY",
+        ),
+    ] {
+        let err = conn.execute(sql, []).unwrap_err();
+        assert!(err.to_string().contains(why), "{sql}: {err}");
+    }
+    conn.execute_batch(
+        "DELETE FROM faces WHERE file_id = 1; DELETE FROM frames WHERE file_id = 1;",
+    )
+    .unwrap();
+    let left = |t: &str| strings(&conn, &format!("SELECT json_array(shard, row) FROM {t}"));
+    assert_eq!(left("face_vecs"), ["[1,1]"]);
+    assert_eq!(left("frame_vecs"), ["[2,1]"]);
+}
+
 #[test]
 fn new_db_has_the_version_and_passes_checks() {
     let conn = new_db();
-    assert_eq!(pmm_db::SCHEMA_VERSION, "2");
+    assert_eq!(pmm_db::SCHEMA_VERSION, "3");
     assert_eq!(
         pmm_db::schema_version(&conn).unwrap().as_deref(),
         Some(pmm_db::SCHEMA_VERSION)

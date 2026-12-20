@@ -72,7 +72,7 @@ pub struct Candidate {
     pub rank: i64,
     pub person_id: i64,
     pub score: f64,
-    /// `face` or `same_content`
+    /// `face`, `same_content` or `scene`
     pub via: String,
     pub q_face_id: Option<i64>,
     pub ref_face_id: Option<i64>,
