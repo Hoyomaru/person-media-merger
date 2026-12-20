@@ -790,6 +790,7 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 - 旧 `src/pmm/`・旧テスト・旧 `DESIGN.md`・旧 docs を取り除く（消す前にタグ `v25-final`）
 - `README.md`・`PRODUCT.md`・`CLAUDE.md` を書き直す
 - 移行スクリプトを取り除く
+- 使わなくなったモデルと特徴（buffalo_l の `w600k_r50`、DINOv2）を取り除く（[rewrite-models-plan.md](rewrite-models-plan.md) の 2 章）
 
 ---
 
