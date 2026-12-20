@@ -122,6 +122,8 @@ pub enum JobKind {
     Reembed,
     FolderStats,
     MatchPeople,
+    /// the old and the new models side by side, numbers only (models plan 3.20)
+    CompareModels,
     MigrateCheck,
     Migrate,
     /// thumbnails of files not analysed yet, asked by the screens (design doc 6.4)
@@ -138,6 +140,7 @@ impl JobKind {
             JobKind::Reembed => "読み直し",
             JobKind::FolderStats => "推定",
             JobKind::MatchPeople => "候補作り",
+            JobKind::CompareModels => "新旧の比較",
             JobKind::MigrateCheck => "移行の検査（--dry-run）",
             JobKind::Migrate => "移行",
             JobKind::Thumbs => "サムネ作り",
@@ -150,9 +153,11 @@ impl JobKind {
     pub fn slot(self) -> Slot {
         match self {
             JobKind::Scan | JobKind::MigrateCheck | JobKind::Migrate => Slot::File,
-            JobKind::Analyze | JobKind::Reembed | JobKind::FolderStats | JobKind::MatchPeople => {
-                Slot::Gpu
-            }
+            JobKind::Analyze
+            | JobKind::Reembed
+            | JobKind::FolderStats
+            | JobKind::MatchPeople
+            | JobKind::CompareModels => Slot::Gpu,
             JobKind::Thumbs | JobKind::Crops => Slot::Cpu,
         }
     }
@@ -166,6 +171,7 @@ impl JobKind {
             JobKind::Reembed => Some("reembed"),
             JobKind::FolderStats => Some("folder-stats"),
             JobKind::MatchPeople => Some("match-people"),
+            JobKind::CompareModels => Some("compare-models"),
             JobKind::Thumbs => Some("thumbs"),
             JobKind::Crops => Some("crops"),
             JobKind::MigrateCheck | JobKind::Migrate => None,
@@ -1123,7 +1129,7 @@ impl Session {
         self.take_jobs(cx);
     }
 
-    /// Queues `kind` on this data_dir (scan, analyze, folder-stats, match-people).
+    /// Queues `kind` on this data_dir (scan, analyze, folder-stats, match-people, compare-models).
     pub fn start(&mut self, kind: JobKind, cx: &mut Context<Self>) {
         if kind.command().is_some() {
             let args = self.data_dir_args(kind);

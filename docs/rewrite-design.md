@@ -492,6 +492,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `scan [--roots 名前,...]` | ルートを歩いて `files` を NAS に合わせる（現行 `pmm scan`）。人物別ルートのフォルダの `folders` 行を作り、消えたフォルダは `present=0` | NAS | files（場所と指紋の列）, folders（行と present） |
 | `analyze [--file-ids <JSON>\|-] [--limit N]` | `analysis_state='pending'` を解析（現行 `pmm analyze`） | files, NAS | files（解析の列）, frames, faces, frame_vecs, face_vecs, feature_shards, thumbs/ |
 | `reembed [--limit N]` | 解析済みのファイルを読み直し、新しいモデルの特徴だけを足す（`docs/rewrite-models-plan.md` 3.18）。`faces`・`frames` の行は変えない。顔やコマが合わないファイルは書かずに数える（`unmatched`） | files, frames, faces, NAS | frame_vecs, face_vecs, feature_shards, files.model_failures |
+| `compare-models [--cpu]` | 新旧の顔のモデルで人物の当て直し・候補作りを同じようにして、数字だけを並べる。場面のモデルの当て直しも測る（`docs/rewrite-models-plan.md` 3.20）。候補の表には書かない | files, folders, persons, verdicts, faces, face_vecs, frame_vecs | –（数字は `worker_runs.summary_json`） |
 | `folder-stats` | 人物別ルートのフォルダの統計と、役割の推定（下記） | files, faces, face シャード, folders | folders（統計と推定の列）, worker_runs |
 | `match-people [--what pre,pairs,outliers]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face シャード, folders, persons, verdicts | 上の 3 表, worker_runs |
 | `framegrab` | 切り抜きの粗探索＋精査（現行 `pmm framegrab`） | files, frames, dino シャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
@@ -611,7 +612,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 
 ### 5.4 Rust 側の順番待ち
 
-- GPU 枠（analyze, reembed, folder-stats, match-people, framegrab, serve）: 同時に 1 つ
+- GPU 枠（analyze, reembed, folder-stats, match-people, compare-models, framegrab, serve）: 同時に 1 つ
 - ファイル枠（scan と、持ち主の移動操作）: 同時に 1 つ
 - CPU 枠（thumbs, crops）: 同時に 1 つ
 - 移行（migrate）はファイル枠に入れる。持ち主の移動と取り消しは待たない: ファイル枠でワーカーが動いているか待っているあいだはボタンと小窓の `1` `2` `3` を止め、動かしているあいだはファイル枠を押さえて走査を待たせる（`pmm-worker-client` の `Queue::hold`）

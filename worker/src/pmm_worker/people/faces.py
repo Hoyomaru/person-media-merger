@@ -9,7 +9,7 @@ import numpy as np
 
 from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.config import Faces
-from pmm_worker.dims import FACE_DIM
+from pmm_worker.dims import FACE_DIM, KIND_DIMS
 
 # a face's quality: its detection score, scaled down for faces smaller than this many pixels
 QUALITY_FULL_PX = 160.0
@@ -36,26 +36,43 @@ def empty_faceset() -> FaceSet:
     )
 
 
-def open_store(conn: sqlite3.Connection, data_dir: Path) -> FeatureStore:
-    """The face feature store, read only (no writer lock: analyze may be writing it)."""
-    return FeatureStore(conn, Path(data_dir) / "features" / "face", "face", FACE_DIM, read_only=True)
+def open_store(conn: sqlite3.Connection, data_dir: Path, kind: str = "face") -> FeatureStore:
+    """The feature store of `kind` (dims.KIND_DIMS), read only (no writer lock: analyze may be writing it)."""
+    return FeatureStore(conn, Path(data_dir) / "features" / kind, kind, KIND_DIMS[kind], read_only=True)
 
 
-def load_faces(conn: sqlite3.Connection, store: FeatureStore, floor: Faces, file_ids: Iterable[int]) -> FaceSet:
-    """The faces of `file_ids` that pass the floor, ordered by face id. A face whose feature row is missing from
-    the store (not committed) is left out."""
+def unit_rows(vecs: np.ndarray) -> np.ndarray:
+    """The rows scaled to length 1, in place (a zero row stays zero)."""
+    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+    vecs /= np.where(norms > 0, norms, 1.0)
+    return vecs
+
+
+# where a face's vector of each kind is: (columns, the join that brings them)
+_PLACES = {
+    "face": ("f.emb_shard, f.emb_row", ""),
+    "face_kprpe": ("v.shard, v.row", " JOIN face_vecs v ON v.face_id = f.id AND v.kind = 'face_kprpe'"),
+}
+
+
+def load_faces(
+    conn: sqlite3.Connection, store: FeatureStore, floor: Faces, file_ids: Iterable[int], kind: str = "face"
+) -> FaceSet:
+    """The faces of `file_ids` that pass the floor, ordered by face id, with the vectors of `kind` (`store` is of the
+    same kind). A face whose feature row is missing from the store (not made, not committed) is left out."""
     wanted = set(file_ids)
     if not wanted:
         return empty_faceset()
+    columns, join = _PLACES[kind]
     keep = [
         r
         for r in conn.execute(
-            "SELECT id, file_id, det_score, face_px, emb_shard, emb_row FROM faces"
-            " WHERE det_score >= ? AND face_px >= ? AND (yaw IS NULL OR abs(yaw) <= ?)"
-            " AND (blur IS NULL OR blur >= ?) AND emb_shard IS NOT NULL ORDER BY id",
+            f"SELECT f.id, f.file_id, f.det_score, f.face_px, {columns} FROM faces f{join}"
+            " WHERE f.det_score >= ? AND f.face_px >= ? AND (f.yaw IS NULL OR abs(f.yaw) <= ?)"
+            " AND (f.blur IS NULL OR f.blur >= ?) ORDER BY f.id",
             (floor.min_det_score, floor.min_face_px, floor.max_abs_yaw, floor.min_blur),
         )
-        if r[1] in wanted
+        if r[1] in wanted and r[4] is not None
     ]
     if not keep:
         return empty_faceset()
@@ -63,9 +80,7 @@ def load_faces(conn: sqlite3.Connection, store: FeatureStore, floor: Faces, file
     idx = np.flatnonzero(found)
     if not len(idx):
         return empty_faceset()
-    vecs = vecs[idx]
+    vecs = unit_rows(vecs[idx])
     keep = [keep[i] for i in idx]
-    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
-    vecs /= np.where(norms > 0, norms, 1.0)
     quality = np.array([r[2] * min(r[3], QUALITY_FULL_PX) / QUALITY_FULL_PX for r in keep], np.float32)
     return FaceSet(np.array([r[0] for r in keep], np.int64), np.array([r[1] for r in keep], np.int64), quality, vecs)

@@ -247,6 +247,14 @@ def _match_people(ctx: Context) -> dict[str, Any]:
     ).summary()
 
 
+def _compare_models(ctx: Context) -> dict[str, Any]:
+    from pmm_worker import compare_models  # numpy and scipy (and the GPU search): only for this command
+
+    return compare_models.compare_models(
+        ctx.conn, config.load(ctx.config), ctx.data_dir, ctx.emit, ctx.cancel, use_gpu=not ctx.args.cpu
+    )
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
     # writes nothing, so no DB (it can run before migrate); the GPU lock keeps it off a running analysis
@@ -257,6 +265,7 @@ COMMANDS: dict[str, Command] = {
     # in the app's GPU slot (design doc 5.4): the lock keeps it off a running analysis, whose faces it reads
     "folder-stats": Command(_folder_stats, lock="gpu"),
     "match-people": Command(_match_people, lock="gpu"),
+    "compare-models": Command(_compare_models, lock="gpu"),
     # no lock: they write only tool files under data_dir (each through a temporary file of its own), and the app
     # runs one at a time in its CPU slot (design doc 5.4)
     "thumbs": Command(_thumbs, lock=None),
@@ -314,6 +323,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     mp.add_argument("--what", default="pre,pairs,outliers", help="作るもの（pre,pairs,outliers。既定はすべて）")
     mp.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
+    cm = sub.add_parser(
+        "compare-models",
+        parents=[common],
+        help="新旧の顔のモデルと場面のモデルの当たり具合を比べる（候補も判断も変えない。数字だけ）",
+    )
+    cm.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
     th = sub.add_parser(
         "thumbs", parents=[common], help="未解析のファイルのサムネだけを作る（CPU。あるサムネは変えない）"
     )
