@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS
 from pmm_worker.errors import ExitCode, WorkerError
 from pmm_worker.protocol import now_ts
 
@@ -14,6 +15,20 @@ SCHEMA_VERSION = "3"
 FACE_MODELS = ("buffalo_l", "face_kprpe")
 # the files `analyze` works on (a WHERE clause on `files`)
 PENDING_MEDIA = "kind IN ('image','video') AND present=1 AND analysis_state='pending'"
+# analyzed, but a frame or a face of it has no vector of a newer model yet: what `reembed` reads again
+LACKS_NEW_VECTORS = (
+    "kind IN ('image','video') AND present=1 AND analysis_state='done' AND ("
+    + " OR ".join(
+        f"EXISTS (SELECT 1 FROM {table} p WHERE p.file_id=files.id AND NOT EXISTS"
+        f" (SELECT 1 FROM {vecs} v WHERE v.{key}=p.id AND v.kind='{kind}'))"
+        for table, vecs, key, kinds in (
+            ("frames", "frame_vecs", "frame_id", FRAME_VEC_DIMS),
+            ("faces", "face_vecs", "face_id", FACE_VEC_DIMS),
+        )
+        for kind in kinds
+    )
+    + ")"
+)
 DB_NAME = "pmm.sqlite"
 # worker/src/pmm_worker/db.py -> the repository root (the worker runs from the repository, as an editable install)
 SCHEMA_SQL_PATH = Path(__file__).resolve().parents[3] / "schema" / "pmm.sql"

@@ -122,6 +122,12 @@ class Models:
         return (("face",) if self.old_face else ()) + new
 
 
+def load_new_models(models_dir: Path) -> NewModels:
+    from pmm_worker.analysis import models  # onnxruntime: not in the decode workers
+
+    return NewModels(models.load_kprpe(models_dir), models.load_siglip2(models_dir), models.load_dinov3(models_dir))
+
+
 MAX_MODEL_FAILURES = 3
 PROBE_SIZE = 224  # gray test image used to tell a broken GPU from a bad file
 PROBE_KPS = np.array([[80, 90], [144, 90], [112, 125], [86, 160], [138, 160]], np.float32)  # where a face could be
@@ -147,6 +153,10 @@ class AnalyzeReport:
     def summary(self) -> dict[str, Any]:
         """The `result` line of `analyze`."""
         return {"done": self.done, "errors": self.errors, "retried": self.retried, "timings": self.timings}
+
+    def counts(self) -> dict[str, int]:
+        """The `counts` of the progress lines."""
+        return {"ok": self.done, "error": self.errors, "retry": self.retried}
 
 
 def is_transient(exc: BaseException) -> bool:
@@ -485,8 +495,7 @@ class _Pipeline:
                 size = st.st_size
                 if size == 0:
                     raise _ContentError("empty file")
-                s = self.settings
-                fp = job.fp or video_fp(job.path, size, s.video_fp_points, s.video_fp_chunk_bytes)
+                fp = self._video_fp(job, size)
                 self.stats.add(fp_s=time.perf_counter() - t0, fp_videos=1)
                 item = (job, None, fp, None)
         except _ContentError as e:
@@ -498,6 +507,10 @@ class _Pipeline:
             return True
         self._put(self.io_q, item)
         return True
+
+    def _video_fp(self, job: _Job, size: int) -> str:
+        s = self.settings
+        return job.fp or video_fp(job.path, size, s.video_fp_points, s.video_fp_chunk_bytes)
 
     # -- stage 2: decode
     def _decode_step(self) -> bool:
@@ -591,27 +604,19 @@ class _Pipeline:
         frames: list[_FrameRes] = []
         crops: list[np.ndarray] = []
         found: list[tuple[np.ndarray, RawFace]] = []  # every face with the frame it is in
-        tf = 0.0
         for fr in out.frames:
             rgb = fr.rgb
             crop = remove_letterbox(rgb)[0]  # the scene models and phash see the letterbox-free frame
             crops.append(crop)
             ph = phash64_of_crop(crop)
-            t0 = time.perf_counter()
-            try:
-                raw_faces = self.models.face.detect(rgb)  # faces are looked for on the full frame
-            except Exception as e:
-                raise _ModelFailure(_reason("face model", e)) from e
-            tf += time.perf_counter() - t0
             faces = []
-            for f in raw_faces:
+            for f in self._detect(rgb):  # faces are looked for on the full frame
                 px, blur = face_quality(rgb, f.bbox)
                 x1, y1, x2, y2 = (float(v) * fr.scale for v in f.bbox)
                 pitch, yaw, roll = f.pose
                 faces.append(_FaceRes((x1, y1, x2, y2), f.det_score, px * fr.scale, blur, pitch, yaw, roll))
                 found.append((rgb, f))
             frames.append(_FrameRes(fr.pts, ph, faces))
-        self.stats.add(face_s=tf, face_frames=len(frames))
         vecs = self._vectors(crops, found)
         thumb_error = ""
         try:
@@ -626,6 +631,11 @@ class _Pipeline:
         return _Result(
             job, "ok", fp=fp, full_hash=fh, decoded=out, frames=frames, vecs=vecs, thumb=thumb, thumb_error=thumb_error
         )
+
+    def _detect(self, rgb: np.ndarray) -> list[RawFace]:
+        faces = self._timed("face", lambda: self.models.face.detect(rgb))
+        self.stats.add(face_frames=1)
+        return faces
 
     def _vectors(self, crops: list[np.ndarray], found: list[tuple[np.ndarray, RawFace]]) -> dict[str, np.ndarray]:
         """The file's vectors by kind (Models.kinds): a row per frame, or per face."""
@@ -646,7 +656,7 @@ class _Pipeline:
                 raise ValueError(f"{kind} returned shape {v.shape}, not {want}")
         return vecs
 
-    def _timed(self, name: str, run: Callable[[], np.ndarray]) -> np.ndarray:
+    def _timed[T](self, name: str, run: Callable[[], T]) -> T:
         t0 = time.perf_counter()
         try:
             out = run()
@@ -664,6 +674,8 @@ def _in_batches(model: SceneModel, crops: list[np.ndarray]) -> np.ndarray:
 
 
 class _Writer:
+    state = "pending"  # the analysis_state of the files this writes
+
     def __init__(
         self, conn: sqlite3.Connection, data_dir: Path, emit: Emitter, stores: Mapping[str, FeatureStore]
     ) -> None:
@@ -694,7 +706,7 @@ class _Writer:
         A scan that saw new content has changed the row; a file rewritten after the IO stage read it has a new
         size or mtime. Either way the result describes old content and must not be written (design doc 5.3)."""
         row = self.conn.execute("SELECT size, mtime_ns, analysis_state FROM files WHERE id=?", (job.id,)).fetchone()
-        if row is None or row[2] != "pending" or (row[0], row[1]) != (job.size, job.mtime_ns):
+        if row is None or row[2] != self.state or (row[0], row[1]) != (job.size, job.mtime_ns):
             return False
         # The stat is compared with the one taken before reading, not with files.size/mtime_ns: the scan takes those
         # from the directory listing, which on an SMB share can lag behind the file itself.
@@ -840,9 +852,9 @@ class _Writer:
 # ---------------------------------------------------------------- public API
 
 
-def _select(conn, settings, limit: int | None, file_ids: list[int] | None) -> list[_Job]:
+def _select(conn, settings, limit: int | None, file_ids: list[int] | None, where: str = db.PENDING_MEDIA) -> list[_Job]:
     roots = {r.name: r.path for r in settings.roots}
-    sql = f"SELECT id, root, rel_path, kind, fp, model_failures, size, mtime_ns FROM files WHERE {db.PENDING_MEDIA}"
+    sql = f"SELECT id, root, rel_path, kind, fp, model_failures, size, mtime_ns FROM files WHERE {where}"
     params: list = []
     if file_ids is not None:
         sql += " AND id IN (SELECT value FROM json_each(?))"
@@ -880,15 +892,15 @@ def _final_timings(stats: _Stats, wall: float, files: int) -> dict[str, float]:
     return v
 
 
-def _progress(emit: Emitter, report: AnalyzeReport, received: int, total: int, elapsed: float) -> None:
+def _progress(emit: Emitter, phase: str, report: AnalyzeReport, received: int, total: int, elapsed: float) -> None:
     rate = received / elapsed if elapsed > 0 else None
     emit.progress(
-        "analyze",
+        phase,
         received,
         total,
         rate=round(rate, 2) if rate else None,
         eta_s=round((total - received) / rate, 1) if rate else None,
-        counts={"ok": report.done, "error": report.errors, "retry": report.retried},
+        counts=report.counts(),
         force=received == total,
     )
 
@@ -941,6 +953,25 @@ def analyze(
     report = AnalyzeReport()
     jobs = _select(conn, settings, limit, file_ids)
     emit.phase("analyze", "解析", len(jobs))
+    run_jobs(conn, settings, data_dir, models, emit, cancel, jobs, report, "analyze", _Pipeline, _Writer)
+    return report
+
+
+def run_jobs(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    data_dir: Path,
+    models: Models,
+    emit: Emitter,
+    cancel: CancelWatch,
+    jobs: list[_Job],
+    report: AnalyzeReport,
+    phase: str,
+    pipeline: type[_Pipeline],
+    writer_type: type[_Writer],
+) -> None:
+    """Put the jobs through the stages of `pipeline` and write each result as it comes; `report` is filled in, also
+    when the run ends with an exception. `reembed` runs its own two classes through this."""
     if jobs:
         try:
             _probe_models(models)
@@ -952,8 +983,8 @@ def analyze(
     feats = Path(data_dir) / "features"
     with ExitStack() as stack:
         stores = {k: stack.enter_context(FeatureStore(conn, feats / k, k, KIND_DIMS[k])) for k in models.kinds}
-        writer = _Writer(conn, Path(data_dir), emit, stores)
-        pipe = _Pipeline(settings, models, jobs, stats)
+        writer = writer_type(conn, Path(data_dir), emit, stores)
+        pipe = pipeline(settings, models, jobs, stats)
         try:
             pipe.start()
             received = 0
@@ -971,7 +1002,7 @@ def analyze(
                     continue
                 writer.write(res, report)
                 received += 1
-                _progress(emit, report, received, len(jobs), time.perf_counter() - t_start)
+                _progress(emit, phase, report, received, len(jobs), time.perf_counter() - t_start)
             if pipe.fatal is not None:
                 _raise_fatal(pipe, writer, report)
         except AnalysisAborted as e:
@@ -981,4 +1012,3 @@ def analyze(
         finally:
             pipe.shutdown()
     report.timings = _final_timings(stats, time.perf_counter() - t_start, len(jobs))
-    return report
