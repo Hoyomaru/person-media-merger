@@ -118,6 +118,8 @@ pub struct Note {
 pub enum JobKind {
     Scan,
     Analyze,
+    /// the newer models' vectors for the files analyzed before them (models plan 3.18)
+    Reembed,
     FolderStats,
     MatchPeople,
     MigrateCheck,
@@ -133,6 +135,7 @@ impl JobKind {
         match self {
             JobKind::Scan => "走査",
             JobKind::Analyze => "解析",
+            JobKind::Reembed => "読み直し",
             JobKind::FolderStats => "推定",
             JobKind::MatchPeople => "候補作り",
             JobKind::MigrateCheck => "移行の検査（--dry-run）",
@@ -147,7 +150,9 @@ impl JobKind {
     pub fn slot(self) -> Slot {
         match self {
             JobKind::Scan | JobKind::MigrateCheck | JobKind::Migrate => Slot::File,
-            JobKind::Analyze | JobKind::FolderStats | JobKind::MatchPeople => Slot::Gpu,
+            JobKind::Analyze | JobKind::Reembed | JobKind::FolderStats | JobKind::MatchPeople => {
+                Slot::Gpu
+            }
             JobKind::Thumbs | JobKind::Crops => Slot::Cpu,
         }
     }
@@ -158,6 +163,7 @@ impl JobKind {
         match self {
             JobKind::Scan => Some("scan"),
             JobKind::Analyze => Some("analyze"),
+            JobKind::Reembed => Some("reembed"),
             JobKind::FolderStats => Some("folder-stats"),
             JobKind::MatchPeople => Some("match-people"),
             JobKind::Thumbs => Some("thumbs"),
@@ -1123,6 +1129,15 @@ impl Session {
             let args = self.data_dir_args(kind);
             self.start_job(kind, args, cx);
         }
+    }
+
+    /// Queues `reembed`, for at most `limit` files.
+    pub fn start_reembed(&mut self, limit: Option<u32>, cx: &mut Context<Self>) {
+        let mut args = self.data_dir_args(JobKind::Reembed);
+        if let Some(n) = limit {
+            args.extend(["--limit".into(), n.to_string().into()]);
+        }
+        self.start_job(JobKind::Reembed, args, cx);
     }
 
     /// Takes the waiting jobs off the queue and asks the running ones to stop; 「全部まとめて」 stops there.

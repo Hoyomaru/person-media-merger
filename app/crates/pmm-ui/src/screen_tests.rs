@@ -570,6 +570,47 @@ fn the_process_screen_runs_one_job_and_shows_it() {
 }
 
 #[test]
+fn the_process_screen_counts_what_reembed_has_left_and_runs_it() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = process_on_fake(&mut app, "reembed");
+    app.run_until_parked();
+    let left =
+        |win: &mut TestAppWindow<ProcessScreen>| win.read(|p, _| p.left.clone().unwrap().unwrap());
+    assert_eq!(left(&mut win).files, 0, "no frame, nothing to add");
+    {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute_batch(
+            "INSERT INTO frames (file_id, idx) VALUES (1, 0), (2, 0);
+             INSERT INTO worker_runs (command, args_json, started_at, status, summary_json)
+                 VALUES ('reembed', '{}', 't', 'done', '{\"done\": 1, \"timings\": {\"files_per_s\": 0.5}}');",
+        )
+        .unwrap();
+    }
+    for limit in [Some(crate::process::TRIAL), None] {
+        app.update(|cx| s.update(cx, |s, cx| s.start_reembed(limit, cx)));
+        until(&mut app, "the job ends", |app| {
+            app.read(|cx| s.read(cx).jobs.iter().all(|j| j.over()))
+        });
+    }
+    let args = test_support::fake_args(&t);
+    assert!(
+        args[0].starts_with("reembed --data-dir") && args[0].ends_with("--limit 500"),
+        "{args:?}"
+    );
+    assert!(!args[1].contains("--limit"), "{args:?}");
+    let lines = app.read(|cx| crate::process::job_lines(s.read(cx).shown_job().unwrap()));
+    assert!(
+        lines.iter().any(|l| l.starts_with("1 件に足しました")),
+        "{lines:?}"
+    );
+    // counted again once the job ended
+    win.draw();
+    app.run_until_parked();
+    let now = left(&mut win);
+    assert_eq!((now.files, now.speed), (2, Some(0.5)));
+}
+
+#[test]
 fn the_process_screen_drafts_pmm_toml_from_the_old_config() {
     let mut app = TestApp::new();
     let (t, s) = session(&mut app, "process");
