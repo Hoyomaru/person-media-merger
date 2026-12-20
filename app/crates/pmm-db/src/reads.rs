@@ -65,6 +65,23 @@ pub fn candidates_behind(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     Ok(Some(now - last.data_version.unwrap_or(0)))
 }
 
+/// How many analyzed files still lack a vector of the newer models: what `reembed` has left to read (the same
+/// condition as the worker's `db.LACKS_NEW_VECTORS`). It looks at every analyzed file, so not on the screen's thread.
+pub fn lacking_new_vectors(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM files f
+         WHERE f.kind IN ('image', 'video') AND f.present = 1 AND f.analysis_state = 'done' AND (
+            EXISTS (SELECT 1 FROM frames p WHERE p.file_id = f.id AND NOT EXISTS
+                    (SELECT 1 FROM frame_vecs v WHERE v.frame_id = p.id AND v.kind = 'siglip2'))
+            OR EXISTS (SELECT 1 FROM frames p WHERE p.file_id = f.id AND NOT EXISTS
+                    (SELECT 1 FROM frame_vecs v WHERE v.frame_id = p.id AND v.kind = 'dinov3'))
+            OR EXISTS (SELECT 1 FROM faces p WHERE p.file_id = f.id AND NOT EXISTS
+                    (SELECT 1 FROM face_vecs v WHERE v.face_id = p.id AND v.kind = 'face_kprpe')))",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// One operation of the record (a `move_log` batch): the unit the owner undoes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Batch {

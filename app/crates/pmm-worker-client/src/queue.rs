@@ -28,7 +28,7 @@ pub const ENDED_KEPT: usize = 20;
 /// What a job needs to itself (design doc 5.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
-    /// analyze, folder-stats, match-people, framegrab, serve
+    /// analyze, reembed, folder-stats, match-people, framegrab, serve
     Gpu,
     /// scan, migrate, and the owner's moves: they write where files are
     File,
@@ -42,7 +42,9 @@ impl Slot {
     /// The slot of a pmm-worker command; `None` for one this queue does not know.
     pub fn of(command: &str) -> Option<Slot> {
         match command {
-            "analyze" | "folder-stats" | "match-people" | "framegrab" | "serve" => Some(Slot::Gpu),
+            "analyze" | "reembed" | "folder-stats" | "match-people" | "framegrab" | "serve" => {
+                Some(Slot::Gpu)
+            }
             "scan" | "migrate" => Some(Slot::File),
             "thumbs" | "crops" => Some(Slot::Cpu),
             _ => None,

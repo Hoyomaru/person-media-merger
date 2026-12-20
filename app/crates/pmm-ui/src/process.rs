@@ -2,7 +2,8 @@
 //! can stop it, and lists the past runs. It queues the scan, analyze, folder-stats and match-people, and
 //! 「全部まとめて」 (all of them in turn, with the person sync before match-people; a step that does not end
 //! well stops the rest). The waiting jobs can be raised or taken off, and the running ones stopped, one by
-//! one. It also runs the migration rehearsal (design doc 2.6): first a
+//! one. `reembed` (models plan 3.18) has its own buttons, with how many files are left and about how long they take:
+//! it is no part of 「全部まとめて」. It also runs the migration rehearsal (design doc 2.6): first a
 //! pmm.toml drafted from the old config.toml (`config::draft_from_old`), for the owner to check, then
 //! `migrate --dry-run` (checks and counts only), then `migrate`. The old pmm's files are only read.
 
@@ -10,8 +11,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Task,
+    Window, div, prelude::*, px,
 };
 
 use pmm_core::config::draft_from_old;
@@ -25,6 +26,17 @@ use pmm_worker_client::JobId;
 
 /// How many past runs are listed.
 pub const RUNS: usize = 30;
+
+/// How many files the trial run of `reembed` reads.
+pub const TRIAL: u32 = 500;
+
+/// What `reembed` has left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Left {
+    pub files: i64,
+    /// files per second of the last run that ended well
+    pub speed: Option<f64>,
+}
 
 /// The rehearsal's four places.
 pub struct MigrateInputs {
@@ -42,6 +54,11 @@ pub struct ProcessScreen {
     pub draft: Option<(String, String)>,
     pub draft_error: Option<String>,
     generation: u64,
+    /// `None`: not counted yet, or why it cannot be
+    pub left: Option<Result<Left, String>>,
+    /// the database may have changed since `left` was counted
+    left_old: bool,
+    counting: Option<Task<()>>,
     focus: FocusHandle,
     _sub: Subscription,
 }
@@ -70,6 +87,9 @@ impl ProcessScreen {
             inputs,
             draft: None,
             draft_error: None,
+            left: None,
+            left_old: true,
+            counting: None,
             focus: cx.focus_handle(),
             _sub: sub,
         };
@@ -86,6 +106,29 @@ impl ProcessScreen {
         if let Ok(r) = pmm_db::reads::runs(&ro.lock().unwrap(), RUNS) {
             self.runs = r;
         }
+        self.left_old = true;
+    }
+
+    /// Counts what `reembed` has left, unless that is known or being counted. Called while the screen is drawn, so
+    /// nothing is counted for a screen nobody sees; on a connection of its own, so no other read waits for it.
+    fn count_left(&mut self, cx: &mut Context<Self>) {
+        if !self.left_old || self.counting.is_some() {
+            return;
+        }
+        self.left_old = false;
+        let db = self.session.read(cx).data_dir.join(pmm_db::DB_NAME);
+        let work = cx.background_executor().spawn(async move {
+            let conn = pmm_db::open_read_only(&db).map_err(|e| e.to_string())?;
+            left(&conn).map_err(|e| e.to_string())
+        });
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let got = work.await;
+            let _ = this.update(cx, |p, cx| {
+                p.left = Some(got);
+                p.counting = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn text(e: &Entity<TextInput>, cx: &App) -> String {
@@ -220,6 +263,67 @@ const RUNNABLE: [(JobKind, &str); 4] = [
     (JobKind::MatchPeople, "候補を作る"),
 ];
 
+fn left(conn: &rusqlite::Connection) -> rusqlite::Result<Left> {
+    let speed = pmm_db::reads::last_done_run(conn, "reembed")?
+        .and_then(|r| serde_json::from_str::<serde_json::Value>(&r.summary_json?).ok())
+        .and_then(|s| s["timings"]["files_per_s"].as_f64())
+        .filter(|v| *v > 0.);
+    Ok(Left {
+        files: pmm_db::reads::lacking_new_vectors(conn)?,
+        speed,
+    })
+}
+
+/// A length of time, roughly.
+fn about(seconds: f64) -> String {
+    let minutes = seconds / 60.;
+    if minutes < 1. {
+        "1 分以内".into()
+    } else if minutes < 90. {
+        format!("約 {minutes:.0} 分")
+    } else {
+        format!("約 {:.1} 時間", minutes / 60.)
+    }
+}
+
+/// What `reembed` has left, in one line.
+pub fn left_line(left: Option<&Result<Left, String>>) -> String {
+    match left {
+        None => "残りの件数を数えています…".into(),
+        Some(Err(e)) => format!("残りの件数を数えられません: {e}"),
+        Some(Ok(Left { files: 0, .. })) => "解析済みのファイルには、全部そろっています".into(),
+        Some(Ok(Left { files, speed })) => match speed {
+            Some(v) => format!(
+                "残り {files} 件（前に終わった回の速さで {}）",
+                about(*files as f64 / v)
+            ),
+            None => format!("残り {files} 件（かかる時間は、一度流すとわかります）"),
+        },
+    }
+}
+
+/// `reembed`'s result in words: the share that did not match says whether to go on (models plan 3.19).
+fn reembed_result(r: &serde_json::Map<String, serde_json::Value>) -> String {
+    let n = |k: &str| r.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let (done, unmatched, errors, retried) = (n("done"), n("unmatched"), n("errors"), n("retried"));
+    let all = done + unmatched + errors + retried;
+    if all == 0 {
+        return "足すものがありませんでした".into();
+    }
+    let mut t = format!(
+        "{done} 件に足しました。顔かコマが合わず足さなかった {unmatched} 件（{:.1}%）・エラー {errors} 件・次に回した {retried} 件",
+        unmatched as f64 * 100. / all as f64
+    );
+    if let Some(s) = r
+        .get("timings")
+        .and_then(|t| t.get("total_s"))
+        .and_then(serde_json::Value::as_f64)
+    {
+        t.push_str(&format!("。かかった時間 {}", about(s)));
+    }
+    t
+}
+
 /// 「全部まとめて」 in one line: the steps done, running and left, and where it stopped. True: it stopped.
 pub fn chain_line(c: &Chain) -> (String, bool) {
     let steps: Vec<String> = ALL_STEPS
@@ -274,6 +378,9 @@ pub fn job_lines(job: &Job) -> Vec<String> {
         for (k, n) in counts {
             t.push_str(&format!("　{k} {n}"));
         }
+        if let Some(eta) = p.eta_s.filter(|e| *e > 0. && s.exit.is_none()) {
+            t.push_str(&format!("　あと {}", about(eta)));
+        }
         out.push(t);
     }
     if s.cancel_requested && s.exit.is_none() {
@@ -283,9 +390,13 @@ pub fn job_lines(job: &Job) -> Vec<String> {
         out.push(exit.outcome.label().to_owned());
     }
     if let Some(r) = &s.result {
-        let parts = result_numbers(r);
-        if !parts.is_empty() {
-            out.push(parts.join("・"));
+        if job.kind == JobKind::Reembed {
+            out.push(reembed_result(r));
+        } else {
+            let parts = result_numbers(r);
+            if !parts.is_empty() {
+                out.push(parts.join("・"));
+            }
         }
     }
     if let Some(e) = &s.error {
@@ -336,7 +447,11 @@ impl Focusable for ProcessScreen {
 
 impl Render for ProcessScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.count_left(cx);
         let s = self.session.read(cx);
+        let can_reembed = !s.queued(JobKind::Reembed)
+            && s.worker.is_some()
+            && !matches!(self.left, Some(Ok(Left { files: 0, .. })));
         // something to stop: a job running or waiting
         let running =
             s.jobs.iter().any(|j| !j.over()) || s.chain.as_ref().is_some_and(Chain::running);
@@ -499,6 +614,34 @@ impl Render for ProcessScreen {
                                 .child(div().h_full().w(gpui::relative(f.clamp(0., 1.))).bg(theme::accent())),
                         )
                     })
+                    .child(section("新しいモデルの特徴"))
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        "解析済みの写真と動画を読み直し、顔と場面の新しいモデルの特徴だけを足します（ファイルは読むだけ。今の顔・判断・候補は変わりません）。途中で止めても、次は続きから進みます",
+                    ))
+                    .child(div().text_sm().child(left_line(self.left.as_ref())))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(theme::button(
+                                "reembed-trial",
+                                format!("{TRIAL} 件だけ試す"),
+                                can_reembed,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session
+                                        .update(cx, |s, cx| s.start_reembed(Some(TRIAL), cx))
+                                }),
+                            ))
+                            .child(theme::button(
+                                "reembed",
+                                "残り全部を読み直す",
+                                can_reembed,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session.update(cx, |s, cx| s.start_reembed(None, cx))
+                                }),
+                            )),
+                    )
                     .child(section("移行のリハーサル"))
                     .child(div().text_xs().text_color(theme::dim()).child(
                         "旧 pmm の DB と data_dir から新しい data_dir を作ります。旧には書きません。新しい data_dir は旧と同じドライブに作ってください（サムネをハードリンクで写すため）",
@@ -574,7 +717,32 @@ impl Render for ProcessScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::result_numbers;
+    use super::{Left, about, left_line, reembed_result, result_numbers};
+
+    #[test]
+    fn what_reembed_did_and_has_left_in_words() {
+        let r = serde_json::json!({
+            "done": 490, "unmatched": 5, "errors": 1, "retried": 4,
+            "timings": {"total_s": 600.0, "files_per_s": 0.8}
+        });
+        assert_eq!(
+            reembed_result(r.as_object().unwrap()),
+            "490 件に足しました。顔かコマが合わず足さなかった 5 件（1.0%）・エラー 1 件・次に回した 4 件。かかった時間 約 10 分"
+        );
+        let none = serde_json::json!({"done": 0, "timings": {}});
+        assert_eq!(
+            reembed_result(none.as_object().unwrap()),
+            "足すものがありませんでした"
+        );
+        let line = |files, speed| left_line(Some(&Ok(Left { files, speed })));
+        assert_eq!(
+            line(36000, Some(2.)),
+            "残り 36000 件（前に終わった回の速さで 約 5.0 時間）"
+        );
+        assert!(line(3, None).starts_with("残り 3 件") && line(0, None).contains("そろって"));
+        assert!(left_line(None).contains("数えています"));
+        assert_eq!(about(20.), "1 分以内");
+    }
 
     #[test]
     fn result_numbers_take_one_level_down() {
