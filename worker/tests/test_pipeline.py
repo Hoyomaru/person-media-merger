@@ -4,6 +4,7 @@ them from PMM_MODELS_DIR (a copy the owner made)."""
 
 import dataclasses
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -15,14 +16,15 @@ import pytest
 from conftest import Lines, run_worker
 from make_media import make_image, make_video
 from PIL import Image
-from pmm_worker import config, db, scan
+from pmm_worker import cli, config, db, probe, scan
 from pmm_worker.analysis import pipeline
 from pmm_worker.analysis.models import RawFace
-from pmm_worker.analysis.pipeline import Models, is_transient
+from pmm_worker.analysis.pipeline import Models, NewModels, is_transient
 from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.analysis.thumbs import thumb_path
 from pmm_worker.cancel import CancelWatch
-from pmm_worker.errors import Cancelled
+from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
+from pmm_worker.errors import Cancelled, WorkerError
 
 
 def _unit(seed: int, n: int, dim: int) -> np.ndarray:
@@ -42,15 +44,31 @@ class FakeFace:
         return [RawFace((w * 0.25, h * 0.25, w * 0.75, h * 0.75), 0.9, emb, (1.0, 2.0, 3.0), kps)]
 
 
-class FakeDino:
+class FakeScene:
     def embed(self, batch):
-        if not batch:
-            return np.zeros((0, 384), np.float32)
-        return np.concatenate([_unit(int(b.mean()), 1, 384) for b in batch])
+        return np.concatenate([_unit(int(b.mean()), 1, 768) for b in batch])
 
 
-def fakes() -> Models:
-    return Models(face=FakeFace(), dino=FakeDino())
+class FakeKprpe:
+    """Not the vector FakeFace gives the same face."""
+
+    def embed(self, faces):
+        return np.concatenate(
+            [np.zeros((0, 512), np.float32), *(_unit(1000 + int(rgb.mean()), 1, 512) for rgb, _ in faces)]
+        )
+
+
+def fakes(face: Any = None, siglip2: Any = None, old_face: bool = True, new: bool = True) -> Models:
+    """All four vectors by default, as before the switch of the face model."""
+    newer = NewModels(FakeKprpe(), siglip2 or FakeScene(), FakeScene()) if new else None
+    return Models(face or FakeFace(), old_face, newer)
+
+
+class BareFace(FakeFace):
+    """Finds faces without buffalo_l's recognition model."""
+
+    def detect(self, rgb):
+        return [dataclasses.replace(f, embedding=None) for f in super().detect(rgb)]
 
 
 @dataclasses.dataclass
@@ -151,14 +169,60 @@ def test_analyze_image_and_video_writes_frames_faces_features(env):
     assert c["fp"]
 
     # every referenced vector exists, is unit length, and the stores hold exactly what the DB references
-    assert committed_rows(conn, "dino") == 4 and committed_rows(conn, "face") == 3
-    dino = FeatureStore(conn, env.data_dir / "features" / "dino", "dino", 384, read_only=True)
-    for r in conn.execute("SELECT dino_shard, dino_row FROM frames"):
-        assert np.linalg.norm(dino.get(r[0], r[1])) == pytest.approx(1.0, abs=1e-2)
-    facestore = FeatureStore(conn, env.data_dir / "features" / "face", "face", 512, read_only=True)
-    for r in conn.execute("SELECT emb_shard, emb_row FROM faces"):
-        assert np.linalg.norm(facestore.get(r[0], r[1])) == pytest.approx(1.0, abs=1e-2)
+    assert {k: len(v) for k, v in vectors(env).items()} == {"face": 3, "face_kprpe": 3, "siglip2": 4, "dinov3": 4}
+    assert {k: committed_rows(conn, k) for k in KIND_DIMS} == {"face": 3, "face_kprpe": 3, "siglip2": 4, "dinov3": 4}
+    assert conn.execute("SELECT COUNT(*) FROM frames WHERE dino_shard IS NOT NULL").fetchone()[0] == 0
     assert rep.timings["total_s"] > 0 and rep.timings["decode_frames"] == 4
+
+
+def vectors(env: Env) -> dict[str, dict[int, np.ndarray]]:
+    """Every vector the rows point at, by kind and face or frame id; each is there and of length 1."""
+    sql = {
+        "face": "SELECT id, emb_shard, emb_row FROM faces WHERE emb_shard IS NOT NULL",
+        **{k: f"SELECT face_id, shard, row FROM face_vecs WHERE kind='{k}'" for k in FACE_VEC_DIMS},
+        **{k: f"SELECT frame_id, shard, row FROM frame_vecs WHERE kind='{k}'" for k in FRAME_VEC_DIMS},
+    }
+    got = {}
+    for kind, dim in KIND_DIMS.items():
+        store = FeatureStore(env.conn, env.data_dir / "features" / kind, kind, dim, read_only=True)
+        got[kind] = {i: store.get(shard, row) for i, shard, row in env.conn.execute(sql[kind])}
+        assert all(np.linalg.norm(v) == pytest.approx(1.0, abs=1e-2) for v in got[kind].values())
+    return got
+
+
+def test_each_face_and_frame_points_at_its_own_vectors(env):
+    """Pictures with no, one and (video) several faces in one run: no kind's rows slip against the others."""
+    root, _, conn = env
+    for k, (name, size) in enumerate({"a.png": (640, 480), "b.png": (320, 240), "c.png": (640, 480)}.items()):
+        Image.new("RGB", size, (60 + 50 * k,) * 3).save(root / name)
+    make_video(root / "v.mp4", seconds=10, fps=15, size=(640, 360), gop=30)
+    scan_and_analyze(env)
+    got = vectors(env)
+    for k, name in enumerate(("a.png", "b.png", "c.png")):
+        fid, grey = frow(conn, name)["id"], 60 + 50 * k
+        (frame_id,) = conn.execute("SELECT id FROM frames WHERE file_id=?", (fid,)).fetchone()
+        for kind in FRAME_VEC_DIMS:
+            np.testing.assert_allclose(got[kind][frame_id], _unit(grey, 1, 768)[0], atol=1e-3)
+        for (face_id,) in conn.execute("SELECT id FROM faces WHERE file_id=?", (fid,)):
+            np.testing.assert_allclose(got["face"][face_id], _unit(grey, 1, 512)[0], atol=1e-3)
+            np.testing.assert_allclose(got["face_kprpe"][face_id], _unit(1000 + grey, 1, 512)[0], atol=1e-3)
+    assert conn.execute("SELECT COUNT(DISTINCT file_id) FROM faces").fetchone()[0] == 3
+
+
+def test_after_the_switch_the_old_face_vectors_are_not_made(env):
+    root, _, conn = env
+    make_image(root / "a.jpg", (640, 480), seed=1)
+    scan_and_analyze(env, models=fakes(face=BareFace(), old_face=False))
+    assert {k: len(v) for k, v in vectors(env).items()} == {"face": 0, "face_kprpe": 1, "siglip2": 1, "dinov3": 1}
+    assert not (env.data_dir / "features" / "face").exists()
+
+
+def test_without_the_new_models_only_the_old_face_vectors_are_made(env):
+    root, _, conn = env
+    make_image(root / "a.jpg", (640, 480), seed=1)
+    rep = scan_and_analyze(env, models=fakes(new=False))
+    assert rep.done == 1 and rep.timings["siglip2_s"] == 0
+    assert {k: len(v) for k, v in vectors(env).items()} == {"face": 1, "face_kprpe": 0, "siglip2": 0, "dinov3": 0}
 
 
 def test_progress_goes_out_as_json_lines(env):
@@ -225,10 +289,10 @@ def test_resume_skips_done_files(env):
     assert first.done == 1
     second = scan_and_analyze(env)
     assert second.done == 3
-    before = (conn.execute("SELECT COUNT(*) FROM frames").fetchone()[0], committed_rows(conn, "dino"))
+    before = (conn.execute("SELECT COUNT(*) FROM frames").fetchone()[0], committed_rows(conn, "siglip2"))
     third = scan_and_analyze(env)
     assert third.done == 0
-    after = (conn.execute("SELECT COUNT(*) FROM frames").fetchone()[0], committed_rows(conn, "dino"))
+    after = (conn.execute("SELECT COUNT(*) FROM frames").fetchone()[0], committed_rows(conn, "siglip2"))
     assert before == (4, 4) == after
 
 
@@ -266,6 +330,8 @@ def test_changed_file_is_reanalyzed_without_leftover_rows(env):
     r = frow(conn, "a.jpg")
     assert r["fp"] != old_fp and r["analysis_state"] == "done"
     assert count(conn, "frames", fid) == 1 and count(conn, "faces", fid) == 1
+    assert conn.execute("SELECT COUNT(*) FROM face_vecs").fetchone()[0] == 1  # the old rows went with their face
+    assert conn.execute("SELECT COUNT(*) FROM frame_vecs").fetchone()[0] == 2
 
 
 class RewritingFace(FakeFace):
@@ -291,14 +357,14 @@ def test_file_rewritten_after_reading_is_left_pending(env):
     make_image(root / "a.jpg", (800, 600), seed=1)
     make_image(root / "b.jpg", (640, 480), seed=2)
     env.scan()
-    rep = env.analyze(Models(face=RewritingFace(root / "a.jpg"), dino=FakeDino()))
+    rep = env.analyze(fakes(face=RewritingFace(root / "a.jpg")))
     assert (rep.done, rep.errors, rep.retried) == (1, 0, 1)
     a = frow(conn, "a.jpg")
     assert a["analysis_state"] == "pending" and a["fp"] is None and a["analysis_error"] is None
     assert count(conn, "frames", a["id"]) == 0 and count(conn, "faces", a["id"]) == 0
     assert not thumb_path(env.data_dir, a["id"]).exists()
     assert frow(conn, "b.jpg")["analysis_state"] == "done"
-    assert committed_rows(conn, "dino") == 1
+    assert committed_rows(conn, "siglip2") == 1
     (item,) = env.out.items()
     assert item["level"] == "warn" and item["retry"] and item["file_id"] == a["id"] and "changed" in item["message"]
     env.scan()
@@ -319,7 +385,7 @@ def test_scan_during_analysis_wins_over_the_old_result(env):
         finally:
             other.close()
 
-    rep = env.analyze(Models(face=RewritingFace(root / "a.jpg", scan_elsewhere), dino=FakeDino()))
+    rep = env.analyze(fakes(face=RewritingFace(root / "a.jpg", scan_elsewhere)))
     assert (rep.done, rep.retried) == (0, 1)
     a = frow(conn, "a.jpg")
     assert a["analysis_state"] == "pending" and a["mtime_ns"] == 10**18 and a["size"] == (root / "a.jpg").stat().st_size
@@ -353,8 +419,8 @@ def test_crash_mid_file_leaves_no_partial_rows(env, monkeypatch):
     calls = {"n": 0}
 
     def flaky(self):
-        # a dino store commit happens first for each file; fail the second file after its rows are written
-        if self._kind == "dino":
+        # the dinov3 store commits last for each file; fail the second file after everything else is written
+        if self._kind == "dinov3":
             calls["n"] += 1
             if calls["n"] == 2:
                 raise OSError("disk went away")
@@ -369,14 +435,15 @@ def test_crash_mid_file_leaves_no_partial_rows(env, monkeypatch):
     assert count(conn, "frames", v["id"]) == 0 and count(conn, "faces", v["id"]) == 0
     assert v["fp"] is None and v["analysis_error"] is None
     # uncommitted feature bytes are gone too: file sizes equal the committed rows exactly
-    assert shard_bytes(env.data_dir, "dino") == committed_rows(conn, "dino") * 384 * 2 == 2 * 384 * 2
-    assert shard_bytes(env.data_dir, "face") == committed_rows(conn, "face") * 512 * 2 == 2 * 512 * 2
+    for kind, dim in KIND_DIMS.items():
+        assert shard_bytes(env.data_dir, kind) == committed_rows(conn, kind) * dim * 2 == 2 * dim * 2
+        assert len(vectors(env)[kind]) == 2
     (item,) = env.out.items()
     assert item["level"] == "warn" and item["retry"] and "disk went away" in item["message"]
     monkeypatch.undo()
     rep2 = env.analyze()
-    assert rep2.done == 1 and committed_rows(conn, "dino") == 3
-    assert shard_bytes(env.data_dir, "dino") == 3 * 384 * 2
+    assert rep2.done == 1 and committed_rows(conn, "siglip2") == 3
+    assert shard_bytes(env.data_dir, "siglip2") == 3 * 768 * 2
 
 
 def test_broken_media_marked_error_and_run_continues(env):
@@ -483,7 +550,7 @@ def test_keyboard_interrupt_drops_inflight_file_and_resumes(env):
     for i in range(6):
         make_image(root / f"i{i}.jpg", (320, 240), seed=i)
 
-    class Bomb(FakeDino):
+    class Bomb(FakeScene):
         calls = 0
 
         def embed(self, batch):
@@ -495,19 +562,19 @@ def test_keyboard_interrupt_drops_inflight_file_and_resumes(env):
     settings1 = with_analysis(settings, io_threads=1)
     env.scan(settings1)
     with pytest.raises(KeyboardInterrupt):
-        env.analyze(Models(FakeFace(), Bomb()), settings1)
+        env.analyze(fakes(siglip2=Bomb()), settings1)
     states = [r["analysis_state"] for r in conn.execute("SELECT analysis_state FROM files ORDER BY id")]
     n_done = states.count("done")
     assert 0 < n_done < 6 and states.count("pending") == 6 - n_done
     # nothing partial: rows exist only for done files, and feature files hold exactly the committed rows
     assert conn.execute("SELECT COUNT(*) FROM frames").fetchone()[0] == n_done
-    assert committed_rows(conn, "dino") == n_done
-    assert shard_bytes(env.data_dir, "dino") == n_done * 384 * 2
+    assert committed_rows(conn, "siglip2") == n_done
+    assert shard_bytes(env.data_dir, "siglip2") == n_done * 768 * 2
     assert not conn.in_transaction
     rep = env.analyze(settings=settings1)
     assert rep.done == 6 - n_done
     assert conn.execute("SELECT COUNT(*) FROM frames").fetchone()[0] == 6
-    assert shard_bytes(env.data_dir, "dino") == 6 * 384 * 2
+    assert shard_bytes(env.data_dir, "siglip2") == 6 * 768 * 2
 
 
 def test_cancel_stops_between_files_and_keeps_what_was_written(env):
@@ -516,7 +583,7 @@ def test_cancel_stops_between_files_and_keeps_what_was_written(env):
         make_image(root / f"i{i}.jpg", (320, 240), seed=i)
     cancel = CancelWatch()
 
-    class Canceller(FakeDino):
+    class Canceller(FakeScene):
         calls = 0
 
         def embed(self, batch):
@@ -528,12 +595,12 @@ def test_cancel_stops_between_files_and_keeps_what_was_written(env):
     settings1 = with_analysis(settings, io_threads=1)
     env.scan(settings1)
     with pytest.raises(Cancelled):
-        env.analyze(Models(FakeFace(), Canceller()), settings1, cancel=cancel)
+        env.analyze(fakes(siglip2=Canceller()), settings1, cancel=cancel)
     states = [r["analysis_state"] for r in conn.execute("SELECT analysis_state FROM files ORDER BY id")]
     n_done = states.count("done")
     assert 0 < n_done < 6 and states.count("pending") == 6 - n_done
     assert conn.execute("SELECT COUNT(*) FROM frames").fetchone()[0] == n_done
-    assert committed_rows(conn, "dino") == n_done and shard_bytes(env.data_dir, "dino") == n_done * 384 * 2
+    assert committed_rows(conn, "siglip2") == n_done and shard_bytes(env.data_dir, "siglip2") == n_done * 768 * 2
     assert not conn.in_transaction
     # the writer lock was released: the next run finishes the rest
     assert env.analyze(settings=settings1).done == 6 - n_done
@@ -570,24 +637,41 @@ def models_dir() -> Path:
 
 
 @pytest.mark.gpu
-def test_analyze_real_models_small_set(env, models_dir):
+@pytest.mark.parametrize("switched", [False, True])
+def test_analyze_real_models_small_set(env, models_dir, tmp_path, switched):
+    """Loaded as the command does, before and after the switch: after it w600k_r50.onnx need not be there."""
     from insightface.data import get_image
-    from pmm_worker.analysis.models import load_dino, load_face_model
 
+    if probe.missing_models(models_dir):
+        pytest.skip(f"PMM_MODELS_DIR lacks {sorted(probe.missing_models(models_dir))}")
+    if switched:
+        here = tmp_path / "models"
+        for name, paths in probe.model_files(models_dir).items():
+            for p in paths if name != "face_buffalo" else []:
+                q = here / p.relative_to(models_dir)
+                q.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(p, q)
+        models_dir = here
     root, _, conn = env
     cv2.imwrite(str(root / "faces.jpg"), get_image("t1"))
     make_image(root / "plain.png", (320, 240), seed=3)
     make_video(root / "v.mp4", seconds=10, fps=15, size=(320, 180), gop=30)
-    models = Models(face=load_face_model(models_dir), dino=load_dino(models_dir, False))
+    models = cli._load_models(models_dir, "face_kprpe" if switched else "buffalo_l", env.out.emit)
     env.scan()
     rep = env.analyze(models)
-    assert (rep.done, rep.errors, rep.retried) == (3, 0, 0)
+    assert (rep.done, rep.errors, rep.retried) == (3, 0, 0) and env.out.items() == []
     f = frow(conn, "faces.jpg")
-    assert count(conn, "faces", f["id"]) >= 1
-    assert committed_rows(conn, "dino") == 4
-    dino = FeatureStore(conn, env.data_dir / "features" / "dino", "dino", 384, read_only=True)
-    for r in conn.execute("SELECT dino_shard, dino_row FROM frames"):
-        assert np.linalg.norm(dino.get(r[0], r[1])) == pytest.approx(1.0, abs=1e-2)
+    n_faces = count(conn, "faces", f["id"])
+    assert n_faces >= 4
+    got = vectors(env)
+    assert {k: len(v) for k, v in got.items()} == {
+        "face": 0 if switched else n_faces,
+        "face_kprpe": n_faces,
+        "siglip2": 4,
+        "dinov3": 4,
+    }
+    v = np.stack(list(got["face_kprpe"].values()))
+    assert (v @ v.T - np.eye(n_faces)).max() < 0.5  # they are different people
     face = conn.execute("SELECT * FROM faces WHERE file_id=?", (f["id"],)).fetchone()
     assert face["x2"] > face["x1"] and face["face_px"] > 0
 
@@ -620,25 +704,25 @@ def test_model_failure_aborts_run_and_leaves_files_pending(env):
     for i in range(4):
         make_image(root / f"i{i}.jpg", (320, 240), seed=i)
 
-    class BrokenDino(FakeDino):
+    class BrokenScene(FakeScene):
         calls = 0
 
         def embed(self, batch):
-            BrokenDino.calls += 1
-            if BrokenDino.calls == 3:  # call 1 is the start-of-run check on a plain image
+            BrokenScene.calls += 1
+            if BrokenScene.calls == 3:  # call 1 is the start-of-run check on a plain image
                 raise RuntimeError("CUDA out of memory")
             return super().embed(batch)
 
     env.scan()
     with pytest.raises(pipeline.AnalysisAborted, match="GPU inference failed") as ei:
-        env.analyze(Models(FakeFace(), BrokenDino()))
+        env.analyze(fakes(siglip2=BrokenScene()))
     assert ei.value.report.done == 1 and ei.value.report.retried == 1
     # Which file is first at the GPU is a race between the decode threads, so only the counts are fixed.
     states = [r["analysis_state"] for r in conn.execute("SELECT analysis_state FROM files")]
     assert sorted(states) == ["done", "pending", "pending", "pending"]
     assert all(r["analysis_error"] is None for r in conn.execute("SELECT analysis_error FROM files"))
     assert conn.execute("SELECT COUNT(*) FROM frames").fetchone()[0] == 1
-    assert committed_rows(conn, "dino") == 1 and shard_bytes(env.data_dir, "dino") == 384 * 2
+    assert committed_rows(conn, "siglip2") == 1 and shard_bytes(env.data_dir, "siglip2") == 768 * 2
     assert not conn.in_transaction
     # the writer lock was released: a fresh run works and finishes the rest
     assert env.analyze().done == 3
@@ -664,13 +748,13 @@ def test_file_that_always_fails_the_model_is_marked_error_on_the_third_run(env):
         make_image(root / f"ok{i}.jpg", (320, 240), seed=i)
     Image.new("RGB", (320, 240), (255, 255, 255)).save(root / "poison.png")
 
-    class PoisonDino(FakeDino):
+    class PoisonScene(FakeScene):
         def embed(self, batch):
             if any(b.mean() > 250 for b in batch):
                 raise RuntimeError("CUDA error on this file")
             return super().embed(batch)
 
-    models = Models(FakeFace(), PoisonDino())
+    models = fakes(siglip2=PoisonScene())
     env.scan()
     for n in (1, 2):
         with pytest.raises(pipeline.AnalysisAborted):
@@ -688,11 +772,11 @@ def test_gpu_wide_failure_does_not_count_against_the_file(env):
     root, _, conn = env
     make_image(root / "a.jpg", (320, 240), seed=1)
 
-    class DeadDino(FakeDino):
+    class DeadScene(FakeScene):
         def embed(self, batch):
             raise RuntimeError("CUDA device lost")
 
-    models = Models(FakeFace(), DeadDino())
+    models = fakes(siglip2=DeadScene())
     env.scan()
     for _ in range(pipeline.MAX_MODEL_FAILURES + 1):
         with pytest.raises(pipeline.AnalysisAborted, match="no file is blamed") as ei:
@@ -722,14 +806,14 @@ def test_file_that_breaks_the_gpu_for_good_is_still_given_up_on(env):
     def stuck_models():
         state = {"broken": False}
 
-        class StuckDino(FakeDino):
+        class StuckScene(FakeScene):
             def embed(self, batch):
                 if state["broken"] or any(b.mean() > 250 for b in batch):
                     state["broken"] = True  # sticky until the process (here: the model object) is renewed
                     raise RuntimeError("CUDA illegal address")
                 return super().embed(batch)
 
-        return Models(FakeFace(), StuckDino())
+        return fakes(siglip2=StuckScene())
 
     env.scan()
     for n in (1, 2):
@@ -803,8 +887,12 @@ def test_cli_analyze_with_nothing_pending_needs_no_models(protocol, data_dir, tm
     root.mkdir()
     (data_dir / "pmm.toml").write_text(f"[[roots]]\nname = 'R'\npath = '{root}'\nkind = 'unsorted'\n", encoding="utf-8")
     conn = db.open_db(data_dir)
-    conn.execute("INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES (1, 'R', 'a.jpg', 'image', 'done')")
-    conn.execute("INSERT INTO files (id, root, rel_path, kind) VALUES (2, 'R', 'a.xmp', 'sidecar')")  # pending, not media
+    conn.execute(
+        "INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES (1, 'R', 'a.jpg', 'image', 'done')"
+    )
+    conn.execute(
+        "INSERT INTO files (id, root, rel_path, kind) VALUES (2, 'R', 'a.xmp', 'sidecar')"
+    )  # pending, not media
     conn.execute("INSERT INTO files (id, root, rel_path, kind) VALUES (3, 'R', 'b.jpg', 'image')")  # pending
     conn.commit()
     conn.close()
@@ -825,3 +913,56 @@ def test_cli_analyze_refuses_bad_arguments(protocol, data_dir, tmp_path, args):
     code, lines, err = run_worker(protocol, "analyze", "--data-dir", data_dir, *args)
     assert code == 4, err
     assert lines[-2]["t"] == "error" and lines[-2]["kind"] == "config"
+
+
+class Loaders:
+    """The loaders of analysis/models.py, made up: which were called."""
+
+    def __init__(self, monkeypatch):
+        self.called: list[str] = []
+        face = lambda _d, recognition=True: self.called.append("face" if recognition else "face only to find them")
+        monkeypatch.setattr("pmm_worker.analysis.models.load_face_model", face)
+        for name in ("kprpe", "siglip2", "dinov3"):
+            monkeypatch.setattr(
+                f"pmm_worker.analysis.models.load_{name}", lambda _d, name=name: self.called.append(name)
+            )
+
+
+def put_models(models_dir: Path, without: tuple[str, ...] = ()) -> None:
+    for name, paths in probe.model_files(models_dir).items():
+        for p in paths if name not in without else []:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"not a real model")
+
+
+def test_the_models_before_the_switch(tmp_path, out, monkeypatch):
+    loaders = Loaders(monkeypatch)
+    put_models(tmp_path)
+    models = cli._load_models(tmp_path, "buffalo_l", out.emit)
+    assert loaders.called == ["face", "kprpe", "siglip2", "dinov3"]
+    assert models.kinds == ("face", "face_kprpe", "siglip2", "dinov3") and out.items() == []
+
+
+def test_the_models_before_their_files_are_copied(tmp_path, out, monkeypatch):
+    loaders = Loaders(monkeypatch)
+    put_models(tmp_path, without=("siglip2",))  # one of the new ones is missing: none is used
+    models = cli._load_models(tmp_path, "buffalo_l", out.emit)
+    assert loaders.called == ["face"] and models.kinds == ("face",)
+    (item,) = out.items()
+    assert item["level"] == "warn" and "siglip2-base" in item["message"] and "dinov3" not in item["message"]
+
+
+def test_the_models_after_the_switch(tmp_path, out, monkeypatch):
+    loaders = Loaders(monkeypatch)
+    put_models(tmp_path, without=("face_buffalo",))
+    models = cli._load_models(tmp_path, "face_kprpe", out.emit)
+    assert loaders.called == ["face only to find them", "kprpe", "siglip2", "dinov3"]
+    assert models.kinds == ("face_kprpe", "siglip2", "dinov3") and out.items() == []
+    # then the new ones are needed, and before the switch the old one is
+    (tmp_path / "dinov3-base" / "model.onnx_data").unlink()
+    with pytest.raises(WorkerError) as e:
+        cli._load_models(tmp_path, "face_kprpe", out.emit)
+    assert "model.onnx_data" in e.value.detail
+    with pytest.raises(WorkerError) as e:
+        cli._load_models(tmp_path, "buffalo_l", out.emit)
+    assert "w600k_r50.onnx" in e.value.detail

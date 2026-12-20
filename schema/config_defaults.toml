@@ -17,7 +17,7 @@ video_fp_chunk_bytes = 262144
 io_threads = 8
 decode_workers = 10
 gpu_threads = 2
-use_fp16 = false
+use_fp16 = false                                # was for DINOv2; nothing reads it any more (goes away in M5)
 models_dir = ""                                 # the face and scene models; empty: <data_dir>\models
 
 [scan]

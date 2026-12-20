@@ -490,7 +490,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 |---|---|---|---|
 | `probe` | CUDA・モデルファイル・PyAV の確認。GPU 名・VRAM・各モデルの読み込み時間 | モデル | なし |
 | `scan [--roots 名前,...]` | ルートを歩いて `files` を NAS に合わせる（現行 `pmm scan`）。人物別ルートのフォルダの `folders` 行を作り、消えたフォルダは `present=0` | NAS | files（場所と指紋の列）, folders（行と present） |
-| `analyze [--file-ids <JSON>\|-] [--limit N]` | `analysis_state='pending'` を解析（現行 `pmm analyze`） | files, NAS | files（解析の列）, frames, faces, feature_shards, thumbs/ |
+| `analyze [--file-ids <JSON>\|-] [--limit N]` | `analysis_state='pending'` を解析（現行 `pmm analyze`） | files, NAS | files（解析の列）, frames, faces, frame_vecs, face_vecs, feature_shards, thumbs/ |
 | `folder-stats` | 人物別ルートのフォルダの統計と、役割の推定（下記） | files, faces, face シャード, folders | folders（統計と推定の列）, worker_runs |
 | `match-people [--what pre,pairs,outliers]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face シャード, folders, persons, verdicts | 上の 3 表, worker_runs |
 | `framegrab` | 切り抜きの粗探索＋精査（現行 `pmm framegrab`） | files, frames, dino シャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
@@ -790,7 +790,7 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 - 旧 `src/pmm/`・旧テスト・旧 `DESIGN.md`・旧 docs を取り除く（消す前にタグ `v25-final`）
 - `README.md`・`PRODUCT.md`・`CLAUDE.md` を書き直す
 - 移行スクリプトを取り除く
-- 使わなくなったモデルと特徴（buffalo_l の `w600k_r50`、DINOv2）を取り除く（[rewrite-models-plan.md](rewrite-models-plan.md) の 2 章）
+- 使わなくなったモデルと特徴（buffalo_l の `w600k_r50`、DINOv2）と、設定の `use_fp16` を取り除く（[rewrite-models-plan.md](rewrite-models-plan.md) の 2 章）
 
 ---
 

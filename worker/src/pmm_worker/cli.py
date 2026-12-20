@@ -97,7 +97,7 @@ def _demo(ctx: Context) -> dict[str, Any]:
 
 def _probe(ctx: Context) -> dict[str, Any]:
     models = config.load_models(ctx.config)
-    return probe.probe(models.path(ctx.data_dir), models.use_fp16, ctx.emit, ctx.cancel)
+    return probe.probe(models.path(ctx.data_dir), ctx.emit, ctx.cancel)
 
 
 def _file_ids(text: str | None, flag: str = "--file-ids") -> list[int] | None:
@@ -112,6 +112,36 @@ def _file_ids(text: str | None, flag: str = "--file-ids") -> list[int] | None:
     return ids
 
 
+def _load_models(models_dir: Path, face_model: str, emit: Emitter) -> Any:
+    """The pipeline.Models analysis uses with this meta.face_model and the files there are (probe.models_for)."""
+    missing = probe.models_for(models_dir, face_model)
+    if missing:
+        emit.item(
+            "warn",
+            f"新しいモデルのファイルがないので、古い顔のモデルだけで解析します（{models_dir}）: "
+            + probe.names_of(missing, models_dir),
+        )
+    # heavy (onnxruntime, PyAV, OpenCV): only for this command
+    from pmm_worker.analysis import models, pipeline
+
+    old_face = face_model == "buffalo_l"
+    try:
+        new = None
+        face = models.load_face_model(models_dir, recognition=old_face)
+        if not missing:
+            new = pipeline.NewModels(
+                models.load_kprpe(models_dir), models.load_siglip2(models_dir), models.load_dinov3(models_dir)
+            )
+        return pipeline.Models(face, old_face, new)
+    except Exception as e:
+        raise WorkerError(
+            ExitCode.GPU_ABORTED,
+            "gpu",
+            "モデルを GPU に読み込めませんでした。worker probe で確かめてください",
+            f"{type(e).__name__}: {e}",
+        ) from e
+
+
 def _analyze(ctx: Context) -> dict[str, Any]:
     settings = config.load(ctx.config)
     file_ids = _file_ids(ctx.args.file_ids)
@@ -124,22 +154,9 @@ def _analyze(ctx: Context) -> dict[str, Any]:
         # nothing to analyze: done without the models (a demo or a data_dir set up without them)
         ctx.emit.phase("analyze", "解析", 0)
         return {"done": 0, "errors": 0, "retried": 0, "timings": {}}
-    models_dir = settings.models.path(ctx.data_dir)
-    probe.check_model_files(models_dir, settings.models.use_fp16)
-    # heavy (onnxruntime, PyAV, OpenCV): only for this command
-    from pmm_worker.analysis import models, pipeline
+    loaded = _load_models(settings.models.path(ctx.data_dir), db.face_model(ctx.conn), ctx.emit)
+    from pmm_worker.analysis import pipeline
 
-    try:
-        loaded = pipeline.Models(
-            face=models.load_face_model(models_dir), dino=models.load_dino(models_dir, settings.models.use_fp16)
-        )
-    except Exception as e:
-        raise WorkerError(
-            ExitCode.GPU_ABORTED,
-            "gpu",
-            "モデルを GPU に読み込めませんでした。worker probe で確かめてください",
-            f"{type(e).__name__}: {e}",
-        ) from e
     try:
         report = pipeline.analyze(
             ctx.conn, settings, ctx.data_dir, loaded, ctx.emit, ctx.cancel, limit=ctx.args.limit, file_ids=file_ids
