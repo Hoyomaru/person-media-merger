@@ -124,15 +124,17 @@ def _load_models(models_dir: Path, face_model: str, emit: Emitter) -> Any:
     # heavy (onnxruntime, PyAV, OpenCV): only for this command
     from pmm_worker.analysis import models, pipeline
 
-    old_face = face_model == "buffalo_l"
-    try:
-        new = None
+    def load() -> Any:
+        old_face = face_model == "buffalo_l"
         face = models.load_face_model(models_dir, recognition=old_face)
-        if not missing:
-            new = pipeline.NewModels(
-                models.load_kprpe(models_dir), models.load_siglip2(models_dir), models.load_dinov3(models_dir)
-            )
-        return pipeline.Models(face, old_face, new)
+        return pipeline.Models(face, old_face, None if missing else pipeline.load_new_models(models_dir))
+
+    return _load(load)
+
+
+def _load(load: Callable[[], Any]) -> Any:
+    try:
+        return load()
     except Exception as e:
         raise WorkerError(
             ExitCode.GPU_ABORTED,
@@ -166,6 +168,27 @@ def _analyze(ctx: Context) -> dict[str, Any]:
             ExitCode.GPU_ABORTED,
             "gpu",
             "GPU で解析できなくなったので止めました（解析の済んだファイルは残っています）",
+            str(e),
+        ) from e
+    return report.summary()
+
+
+def _reembed(ctx: Context) -> dict[str, Any]:
+    settings = config.load(ctx.config)
+    models_dir = settings.models.path(ctx.data_dir)
+    todo = ctx.conn.execute(f"SELECT EXISTS (SELECT 1 FROM files WHERE {db.LACKS_NEW_VECTORS})").fetchone()[0]
+    if todo:  # with nothing to do it needs no models
+        probe.check_model_files(models_dir, ("face", *probe.NEW_MODELS))
+    from pmm_worker.analysis import pipeline, reembed  # heavy (onnxruntime, PyAV, OpenCV): only for this command
+
+    loaded = _load(lambda: reembed.load_models(models_dir)) if todo else None
+    try:
+        report = reembed.reembed(ctx.conn, settings, ctx.data_dir, loaded, ctx.emit, ctx.cancel, limit=ctx.args.limit)
+    except pipeline.AnalysisAborted as e:
+        raise WorkerError(
+            ExitCode.GPU_ABORTED,
+            "gpu",
+            "GPU で特徴を作れなくなったので止めました（済んだファイルの特徴は残っています）",
             str(e),
         ) from e
     return report.summary()
@@ -230,6 +253,7 @@ COMMANDS: dict[str, Command] = {
     "probe": Command(_probe, lock="gpu", opens_db=False),
     "scan": Command(_scan, lock="fs"),
     "analyze": Command(_analyze, lock="gpu"),
+    "reembed": Command(_reembed, lock="gpu"),
     # in the app's GPU slot (design doc 5.4): the lock keeps it off a running analysis, whose faces it reads
     "folder-stats": Command(_folder_stats, lock="gpu"),
     "match-people": Command(_match_people, lock="gpu"),
@@ -272,6 +296,12 @@ def _parser() -> argparse.ArgumentParser:
     an = sub.add_parser("analyze", parents=[common], help="未解析の画像と動画を解析する（顔・場面のベクトル・サムネ）")
     an.add_argument("--file-ids", help="解析するファイルの id（JSON の配列。既定は未解析のすべて）")
     an.add_argument("--limit", type=_positive, help="解析するファイルの数の上限")
+    re = sub.add_parser(
+        "reembed",
+        parents=[common],
+        help="解析済みのファイルを読み直し、新しいモデルの特徴だけを足す（顔とコマの行は変えない）",
+    )
+    re.add_argument("--limit", type=_positive, help="読み直すファイルの数の上限")
     sub.add_parser(
         "folder-stats",
         parents=[common],

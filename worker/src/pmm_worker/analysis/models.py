@@ -65,7 +65,7 @@ class RawFace:
     bbox: tuple[float, float, float, float]
     det_score: float
     embedding: np.ndarray | None  # buffalo_l's: float32, 512, L2-normalized; None without its recognition model
-    pose: tuple[float, float, float]  # pitch, yaw, roll
+    pose: tuple[float, float, float] | None  # pitch, yaw, roll; None without its landmark model
     kps: np.ndarray  # float32, 5x2, picture pixels: the eye, the other eye, nose, mouth corners (left first as seen)
 
 
@@ -78,13 +78,12 @@ class FaceModel:
         out: list[RawFace] = []
         for f in self.app.get(bgr):
             x1, y1, x2, y2 = (float(v) for v in f.bbox)
-            pitch, yaw, roll = (float(v) for v in f.pose)
             out.append(
                 RawFace(
                     bbox=(x1, y1, x2, y2),
                     det_score=float(f.det_score),
                     embedding=None if f.embedding is None else np.asarray(f.normed_embedding, dtype=np.float32),
-                    pose=(pitch, yaw, roll),
+                    pose=None if f.pose is None else tuple(float(v) for v in f.pose),
                     kps=np.asarray(f.kps, dtype=np.float32),
                 )
             )
@@ -94,9 +93,10 @@ class FaceModel:
 CPU = "CPUExecutionProvider"
 
 
-def load_face_model(models_dir: Path, gpu: bool = True, recognition: bool = True) -> FaceModel:
+def load_face_model(models_dir: Path, gpu: bool = True, recognition: bool = True, pose: bool = True) -> FaceModel:
     """gpu=False (stage 1c-3 search, when the GPU is busy or missing): the same model on the CPU only.
-    recognition=False: only find the faces and their pose (w600k_r50.onnx need not be there)."""
+    recognition=False: only find the faces and their pose (w600k_r50.onnx need not be there). pose=False:
+    without their pose (1k3d68.onnx is not kept on the GPU)."""
     if gpu:
         _require_cuda_available()
     from insightface.app import FaceAnalysis
@@ -107,7 +107,11 @@ def load_face_model(models_dir: Path, gpu: bool = True, recognition: bool = True
             name="buffalo_l",
             root=str(Path(models_dir) / "insightface"),
             providers=[CUDA] if gpu else [CPU],
-            allowed_modules=["detection", "landmark_3d_68", *(["recognition"] if recognition else [])],
+            allowed_modules=[
+                "detection",
+                *(["landmark_3d_68"] if pose else []),
+                *(["recognition"] if recognition else []),
+            ],
         )
         app.prepare(ctx_id=0 if gpu else -1, det_size=(640, 640))
     if gpu:
