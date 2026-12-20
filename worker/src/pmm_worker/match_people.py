@@ -5,7 +5,8 @@ the merge candidates (`--what pairs`) and the outlier candidates (`--what outlie
 The reference, read once for both: every face (past the floor) of the files under each person's folders. A file
 belongs to the folder row nearest above it that is not a content folder; a `person` folder with a person gives the
 file to that person (merged persons count as the one they were merged into). Group folders are never a reference
-(#26).
+(#26). Faces are compared by the vectors of `meta.face_model` (read once, for both sides); a face without one is no
+reference and gets no candidate.
 
 `pre`, rebuilt whole each run:
 
@@ -51,7 +52,7 @@ import numpy as np
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.config import Settings
 from pmm_worker.people.cluster import condense_videos, group_faces, pick_reps
-from pmm_worker.people.faces import FaceSet, load_faces, open_store
+from pmm_worker.people.faces import FaceSet, face_kind, load_faces, open_store
 from pmm_worker.people.match import file_top_people
 from pmm_worker.people.outliers import Limits, find_outliers
 from pmm_worker.people.pairs import Unit, person_pairs
@@ -225,7 +226,7 @@ def match_people(
     emit.phase("read", "ファイルと顔を読む", None)
     files = _read_files(conn, settings)
     cancel.check()
-    with open_store(conn, data_dir) as store:
+    with open_store(conn, data_dir, face_kind(conn)) as store:
         ref = load_faces(conn, store, settings.faces, [f for f in files.ref_person if f in files.done])
         cancel.check()
         qry = (

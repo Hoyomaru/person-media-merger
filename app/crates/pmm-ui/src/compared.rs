@@ -8,7 +8,7 @@ use serde_json::Value;
 pub struct Compared {
     /// when it ended, to the minute
     pub at: String,
-    /// what is counted, the model used now, the new one
+    /// what is counted, the old model, the new one
     pub rows: Vec<[String; 3]>,
     pub notes: Vec<String>,
 }
@@ -104,7 +104,7 @@ fn notes(s: &Value) -> Vec<String> {
         ));
         let c = &s["changed"];
         out.push(format!(
-            "新旧で答えが変わった {} 件: 新しいほうが正しい {}・今のほうが正しい {}・どちらも違う {}",
+            "新旧で答えが変わった {} 件: 新しいほうが正しい {}・古いほうが正しい {}・どちらも違う {}",
             n(&c["files"]),
             n(&c["new_right"]),
             n(&c["old_right"]),
@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(got[6][2], "9 件（うち別の人物に似ている 4）");
         let notes = notes(&summary());
         assert!(
-            notes[1].contains("60 件: 新しいほうが正しい 56・今のほうが正しい 1・どちらも違う 3")
+            notes[1].contains("60 件: 新しいほうが正しい 56・古いほうが正しい 1・どちらも違う 3")
         );
         assert!(notes[2].contains("顔のないファイル: 30.0%") && notes[2].contains("届かない"));
         assert!(notes[3].ends_with("似ている度合い 0.812 以上なら 8 割が正しい（500 件）"));

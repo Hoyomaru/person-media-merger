@@ -640,6 +640,96 @@ fn the_process_screen_compares_the_models_and_shows_the_last_result() {
 }
 
 #[test]
+fn the_process_screen_switches_the_face_model_and_makes_the_candidates_again() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = process_on_fake(&mut app, "switch-model");
+    let db = t.data().join(pmm_db::DB_NAME);
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(
+        "UPDATE meta SET value = 'buffalo_l' WHERE key = 'face_model';
+         INSERT INTO frames (id, file_id, idx) VALUES (1, 1, 0);
+         INSERT INTO faces (id, file_id, frame_id) VALUES (1, 1, 1);
+         UPDATE persons SET cover_face_id = 1 WHERE id = 1;
+         UPDATE folders SET role_source = 'owner' WHERE rel_dir = '山田';
+         INSERT INTO verdicts (kind, a_person, file_id, decided_at) VALUES ('not_member', 1, 2, 't');
+         INSERT INTO worker_runs (command, args_json, started_at, status, data_version)
+             SELECT 'match-people', '{}', 't', 'done', value FROM meta WHERE key = 'data_version';",
+    )
+    .unwrap();
+    let owners = || -> Vec<String> {
+        [
+            "SELECT json_group_array(json_array(id, name, cover_face_id, merged_into)) FROM persons WHERE id = 1",
+            "SELECT json_group_array(json_array(rel_dir, role, person_id)) FROM folders WHERE role_source = 'owner'",
+            "SELECT json_group_array(json_array(kind, a_person, file_id, revoked_at)) FROM verdicts",
+        ]
+        .map(|sql| c.query_row(sql, [], |r| r.get(0)).unwrap())
+        .to_vec()
+    };
+    let before = owners();
+    let model = || pmm_db::sorting::meta(&c, "face_model").unwrap().unwrap();
+    let again = |win: &mut TestAppWindow<ProcessScreen>, app: &mut TestApp| {
+        app.update(|cx| s.update(cx, |s, cx| s.reload(cx)));
+        app.run_until_parked();
+        win.draw();
+        app.run_until_parked();
+        win.draw();
+    };
+    again(&mut win, &mut app);
+    assert!(win.read(|p, _| !p.switched));
+    assert_eq!(
+        win.read(|p, _| p.left.clone()).unwrap().unwrap().files,
+        1,
+        "what the question says"
+    );
+
+    // asked, and not wanted after all; an answer to no question does nothing
+    win.update(|p, _, cx| p.ask_switch(cx));
+    win.draw();
+    win.update(|p, _, cx| p.answer_switch(false, cx));
+    win.update(|p, _, cx| p.answer_switch(true, cx));
+    assert_eq!(model(), "buffalo_l");
+
+    // not while something that reads the face vectors runs or waits
+    app.update(|cx| s.update(cx, |s, cx| s.start(JobKind::MatchPeople, cx)));
+    win.update(|p, _, cx| p.ask_switch(cx));
+    win.update(|p, _, cx| p.answer_switch(true, cx));
+    assert_eq!(model(), "buffalo_l");
+    until(&mut app, "the job ends", |app| {
+        app.read(|cx| s.read(cx).jobs.iter().all(|j| j.over()))
+    });
+
+    win.update(|p, _, cx| p.ask_switch(cx));
+    win.draw();
+    win.update(|p, _, cx| p.answer_switch(true, cx));
+    assert_eq!(model(), "face_kprpe");
+    assert_eq!(
+        pmm_db::reads::candidates_behind(&c).unwrap(),
+        Some(1),
+        "stale until they are made again"
+    );
+    until(&mut app, "the chain ends", |app| {
+        app.read(|cx| !s.read(cx).chain.as_ref().unwrap().running())
+    });
+    assert_eq!(
+        test_support::fake_ran(&t),
+        ["match-people", "folder-stats", "match-people"]
+    );
+    let chain = app.read(|cx| s.read(cx).chain.clone().unwrap());
+    assert_eq!(chain.state, ChainState::Done);
+    let (line, _) = chain_line(&chain);
+    assert!(
+        line.starts_with("切り替えのあとの作り直し: 推定（済）"),
+        "{line}"
+    );
+    assert_eq!(owners(), before);
+    again(&mut win, &mut app);
+    assert!(win.read(|p, _| p.switched));
+    // no second switch
+    win.update(|p, _, cx| p.ask_switch(cx));
+    assert!(win.read(|p, _| !p.asking_switch));
+}
+
+#[test]
 fn the_process_screen_drafts_pmm_toml_from_the_old_config() {
     let mut app = TestApp::new();
     let (t, s) = session(&mut app, "process");

@@ -493,7 +493,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `analyze [--file-ids <JSON>\|-] [--limit N]` | `analysis_state='pending'` を解析（現行 `pmm analyze`） | files, NAS | files（解析の列）, frames, faces, frame_vecs, face_vecs, feature_shards, thumbs/ |
 | `reembed [--limit N]` | 解析済みのファイルを読み直し、新しいモデルの特徴だけを足す（`docs/rewrite-models-plan.md` 3.18）。`faces`・`frames` の行は変えない。顔やコマが合わないファイルは書かずに数える（`unmatched`） | files, frames, faces, NAS | frame_vecs, face_vecs, feature_shards, files.model_failures |
 | `compare-models [--cpu]` | 新旧の顔のモデルで人物の当て直し・候補作りを同じようにして、数字だけを並べる。場面のモデルの当て直しも測る（`docs/rewrite-models-plan.md` 3.20）。候補の表には書かない | files, folders, persons, verdicts, faces, face_vecs, frame_vecs | –（数字は `worker_runs.summary_json`） |
-| `folder-stats` | 人物別ルートのフォルダの統計と、役割の推定（下記） | files, faces, face シャード, folders | folders（統計と推定の列）, worker_runs |
+| `folder-stats` | 人物別ルートのフォルダの統計と、役割の推定（下記）。顔の特徴は `meta.face_model` のもの（`match-people` も同じ） | files, faces, face_vecs, 顔のシャード, folders | folders（統計と推定の列）, worker_runs |
 | `match-people [--what pre,pairs,outliers] [--scene]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`。`--scene` を付けると、比べられる顔のないファイルに場面の似ている人物も出す）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face シャード, folders, persons, verdicts | 上の 3 表, worker_runs |
 | `framegrab` | 切り抜きの粗探索＋精査（現行 `pmm framegrab`） | files, frames, dino シャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
 | `thumbs --file-ids <JSON>\|-` | 未解析のファイルのサムネだけを作る（CPU）。あるサムネは置き換えない（解析が作った動画の 3×3 は顔の切り抜きの元なので、ほかのコマで作り直さない） | NAS | thumbs/ |

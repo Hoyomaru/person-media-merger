@@ -1,4 +1,7 @@
-"""The faces good enough to compare, with unit-length features (the old pmm's people/source.py)."""
+"""The faces good enough to compare, with unit-length features (the old pmm's people/source.py).
+
+The one place that says whose vectors are compared: `face_kind` (meta.face_model). Vectors of two models are never in
+one FaceSet: `load_faces` reads the places of the store's own kind."""
 
 import sqlite3
 from collections.abc import Iterable
@@ -7,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from pmm_worker import db
 from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.config import Faces
 from pmm_worker.dims import FACE_DIM, KIND_DIMS
@@ -36,7 +40,12 @@ def empty_faceset() -> FaceSet:
     )
 
 
-def open_store(conn: sqlite3.Connection, data_dir: Path, kind: str = "face") -> FeatureStore:
+def face_kind(conn: sqlite3.Connection) -> str:
+    """The kind of the face vectors the candidates are made from now: those of meta.face_model."""
+    return {"buffalo_l": "face", "face_kprpe": "face_kprpe"}[db.face_model(conn)]
+
+
+def open_store(conn: sqlite3.Connection, data_dir: Path, kind: str) -> FeatureStore:
     """The feature store of `kind` (dims.KIND_DIMS), read only (no writer lock: analyze may be writing it)."""
     return FeatureStore(conn, Path(data_dir) / "features" / kind, kind, KIND_DIMS[kind], read_only=True)
 
@@ -55,15 +64,13 @@ _PLACES = {
 }
 
 
-def load_faces(
-    conn: sqlite3.Connection, store: FeatureStore, floor: Faces, file_ids: Iterable[int], kind: str = "face"
-) -> FaceSet:
-    """The faces of `file_ids` that pass the floor, ordered by face id, with the vectors of `kind` (`store` is of the
-    same kind). A face whose feature row is missing from the store (not made, not committed) is left out."""
+def load_faces(conn: sqlite3.Connection, store: FeatureStore, floor: Faces, file_ids: Iterable[int]) -> FaceSet:
+    """The faces of `file_ids` that pass the floor, ordered by face id, with the vectors of the store's kind. A face
+    whose feature row is missing from the store (not made, not committed) is left out."""
     wanted = set(file_ids)
     if not wanted:
         return empty_faceset()
-    columns, join = _PLACES[kind]
+    columns, join = _PLACES[store.kind]
     keep = [
         r
         for r in conn.execute(

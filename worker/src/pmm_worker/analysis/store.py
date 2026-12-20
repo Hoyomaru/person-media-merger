@@ -98,6 +98,10 @@ class FeatureStore:
             self.close()
             raise
 
+    @property
+    def kind(self) -> str:
+        return self._kind
+
     def close(self) -> None:
         """Release the writer lock (no-op for read-only stores)."""
         if self._lock is not None:

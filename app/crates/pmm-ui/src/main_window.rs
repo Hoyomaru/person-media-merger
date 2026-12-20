@@ -162,14 +162,7 @@ impl Render for MainWindow {
         let dry = s.dry_moves;
         let mut band: Vec<String> = s.running_jobs().map(|j| job_lines(j).join("　")).collect();
         if let Some(c) = s.chain.as_ref().filter(|c| c.running()) {
-            band.insert(
-                0,
-                format!(
-                    "全部まとめて {}/{}",
-                    c.at + 1,
-                    crate::session::ALL_STEPS.len()
-                ),
-            );
+            band.insert(0, format!("{} {}/{}", c.title, c.at + 1, c.steps.len()));
         }
         let n_waiting = s.jobs.iter().filter(|j| j.waiting()).count();
         if n_waiting > 0 {

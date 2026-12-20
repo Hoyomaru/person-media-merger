@@ -50,6 +50,7 @@ class Env:
             }
         )
         self.conn = db.open_db(data_dir)
+        db.set_made_face_model(self.conn, "buffalo_l")  # `analyse` writes faces.emb_*
         self.faces: dict[tuple[str, str], list[str]] = {}
         self.unanalysed: set[tuple[str, str]] = set()
 
