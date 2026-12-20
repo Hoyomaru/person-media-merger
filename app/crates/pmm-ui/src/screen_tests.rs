@@ -611,6 +611,32 @@ fn the_process_screen_counts_what_reembed_has_left_and_runs_it() {
 }
 
 #[test]
+fn the_process_screen_compares_the_models_and_shows_the_last_result() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = process_on_fake(&mut app, "compare-models");
+    assert!(win.read(|p, _| p.compared.is_none()));
+    {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute_batch(
+            "INSERT INTO worker_runs (command, args_json, started_at, finished_at, status, summary_json) VALUES
+                 ('compare-models', '{}', 't', '2026-12-20T21:05:06.123', 'done',
+                  '{\"files\": 10, \"old\": {\"right\": 8}, \"new\": {\"right\": 10}}'),
+                 ('compare-models', '{}', 't', '2026-12-21T00:00:00', 'cancelled', NULL);",
+        )
+        .unwrap();
+    }
+    app.update(|cx| s.update(cx, |s, cx| s.start(JobKind::CompareModels, cx)));
+    until(&mut app, "the job ends", |app| {
+        app.read(|cx| s.read(cx).jobs.iter().all(|j| j.over()))
+    });
+    assert_eq!(test_support::fake_ran(&t), ["compare-models"]);
+    win.draw();
+    let got = win.read(|p, _| p.compared.clone()).unwrap();
+    assert_eq!(got.at, "2026-12-20 21:05");
+    assert_eq!(got.rows[0][1..], ["80.0%（8 / 10）", "100.0%（10 / 10）"]);
+}
+
+#[test]
 fn the_process_screen_drafts_pmm_toml_from_the_old_config() {
     let mut app = TestApp::new();
     let (t, s) = session(&mut app, "process");

@@ -79,6 +79,7 @@ class Lookup:
     """How alike a file has to be to a person to be taken for that person's ([lookup])."""
 
     mid: float
+    high: float
 
 
 @dataclass(frozen=True)
@@ -203,7 +204,9 @@ def load(raw: dict[str, Any]) -> Settings:
             min_blur=_number(raw, "faces", "min_blur", 0.0, None),
         ),
         people=_people(raw),
-        lookup=Lookup(mid=_number(raw, "lookup", "mid", 0.0, 1.0)),
+        lookup=Lookup(
+            mid=_number(raw, "lookup", "mid", 0.0, 1.0), high=_number(raw, "lookup", "high", 0.0, 1.0)
+        ),
     )
 
 

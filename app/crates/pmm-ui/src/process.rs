@@ -3,7 +3,8 @@
 //! 「全部まとめて」 (all of them in turn, with the person sync before match-people; a step that does not end
 //! well stops the rest). The waiting jobs can be raised or taken off, and the running ones stopped, one by
 //! one. `reembed` (models plan 3.18) has its own buttons, with how many files are left and about how long they take:
-//! it is no part of 「全部まとめて」. It also runs the migration rehearsal (design doc 2.6): first a
+//! it is no part of 「全部まとめて」. Nor is `compare-models` (3.20), whose last result is shown as a table
+//! (`compared`). It also runs the migration rehearsal (design doc 2.6): first a
 //! pmm.toml drafted from the old config.toml (`config::draft_from_old`), for the owner to check, then
 //! `migrate --dry-run` (checks and counts only), then `migrate`. The old pmm's files are only read.
 
@@ -19,6 +20,7 @@ use pmm_core::config::draft_from_old;
 use pmm_db::reads::Run;
 use pmm_worker_client::{State, Status};
 
+use crate::compared::{self, Compared};
 use crate::session::{ALL_STEPS, Chain, ChainState, Job, JobKind, Session};
 use crate::text_input::TextInput;
 use crate::theme;
@@ -59,6 +61,8 @@ pub struct ProcessScreen {
     /// the database may have changed since `left` was counted
     left_old: bool,
     counting: Option<Task<()>>,
+    /// what the last `compare-models` found
+    pub compared: Option<Compared>,
     focus: FocusHandle,
     _sub: Subscription,
 }
@@ -90,6 +94,7 @@ impl ProcessScreen {
             left: None,
             left_old: true,
             counting: None,
+            compared: None,
             focus: cx.focus_handle(),
             _sub: sub,
         };
@@ -103,8 +108,12 @@ impl ProcessScreen {
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let ro = self.session.read(cx).ro();
-        if let Ok(r) = pmm_db::reads::runs(&ro.lock().unwrap(), RUNS) {
+        let conn = ro.lock().unwrap();
+        if let Ok(r) = pmm_db::reads::runs(&conn, RUNS) {
             self.runs = r;
+        }
+        if let Ok(c) = compared::last(&conn) {
+            self.compared = c;
         }
         self.left_old = true;
     }
@@ -392,6 +401,8 @@ pub fn job_lines(job: &Job) -> Vec<String> {
     if let Some(r) = &s.result {
         if job.kind == JobKind::Reembed {
             out.push(reembed_result(r));
+        } else if job.kind == JobKind::CompareModels {
+            out.push("結果は下の「新旧のモデルの比較」に出しました".into());
         } else {
             let parts = result_numbers(r);
             if !parts.is_empty() {
@@ -428,6 +439,37 @@ fn result_numbers(r: &serde_json::Map<String, serde_json::Value>) -> Vec<String>
     parts
 }
 
+/// What `compare-models` found: a table of the two face models, and the rest in lines below it.
+fn compared_table(c: Compared) -> impl IntoElement {
+    let line = |cells: [String; 3], head: bool| {
+        let [label, old, new] = cells;
+        div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .when(head, |d| d.text_color(theme::dim()))
+            .child(div().w(px(330.)).child(label))
+            .child(div().w(px(250.)).child(old))
+            .child(div().w(px(250.)).child(new))
+    };
+    let head = ["", "今のモデル", "新しいモデル"].map(str::to_owned);
+    div()
+        .p_1()
+        .bg(theme::panel())
+        .text_xs()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_color(theme::dim())
+                .child(format!("{} の結果", c.at)),
+        )
+        .when(!c.rows.is_empty(), |d| d.child(line(head, true)))
+        .children(c.rows.into_iter().map(|r| line(r, false)))
+        .children(c.notes.into_iter().map(|n| div().child(n)))
+}
+
 fn status_label(status: &str) -> &str {
     match status {
         "running" => "実行中",
@@ -452,6 +494,7 @@ impl Render for ProcessScreen {
         let can_reembed = !s.queued(JobKind::Reembed)
             && s.worker.is_some()
             && !matches!(self.left, Some(Ok(Left { files: 0, .. })));
+        let can_compare = !s.queued(JobKind::CompareModels) && s.worker.is_some();
         // something to stop: a job running or waiting
         let running =
             s.jobs.iter().any(|j| !j.over()) || s.chain.as_ref().is_some_and(Chain::running);
@@ -642,6 +685,20 @@ impl Render for ProcessScreen {
                                 }),
                             )),
                     )
+                    .child(section("新旧のモデルの比較"))
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        "今と新しいモデルで同じことをして、数字を並べます（候補も判断も変わりません）。新しい特徴がそろったファイルだけで比べるので、上の読み直しが終わってから流してください",
+                    ))
+                    .child(div().flex().flex_row().child(theme::button(
+                        "compare-models",
+                        "新旧を比べる",
+                        can_compare,
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |s, cx| s.start(JobKind::CompareModels, cx))
+                        }),
+                    )))
+                    .when_some(self.compared.clone(), |d, c| d.child(compared_table(c)))
                     .child(section("移行のリハーサル"))
                     .child(div().text_xs().text_color(theme::dim()).child(
                         "旧 pmm の DB と data_dir から新しい data_dir を作ります。旧には書きません。新しい data_dir は旧と同じドライブに作ってください（サムネをハードリンクで写すため）",

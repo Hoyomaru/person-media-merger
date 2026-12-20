@@ -200,7 +200,9 @@ def gpu_top_k(
     return sims, idx
 
 
-def cpu_top_k(queries: np.ndarray, targets: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+def cpu_top_k(
+    queries: np.ndarray, targets: np.ndarray, k: int, progress: Callable[[int, int], None] | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """gpu_top_k with numpy (same shape and order)."""
     q = np.ascontiguousarray(queries, np.float32)
     t = np.ascontiguousarray(targets, np.float32)
@@ -216,17 +218,25 @@ def cpu_top_k(queries: np.ndarray, targets: np.ndarray, k: int) -> tuple[np.ndar
         o = np.argsort(-vals, axis=1, kind="stable")
         idx[s : s + len(block), :kk] = np.take_along_axis(part, o, 1)
         sims[s : s + len(block), :kk] = np.take_along_axis(vals, o, 1)
+        if progress is not None:
+            progress(s + len(block), len(q))
     return sims, idx
 
 
 def top_k(
-    queries: np.ndarray, targets: np.ndarray, k: int, use_gpu: bool = True, rescore_on_gpu: bool = False
+    queries: np.ndarray,
+    targets: np.ndarray,
+    k: int,
+    use_gpu: bool = True,
+    rescore_on_gpu: bool = False,
+    progress: Callable[[int, int], None] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """The k most alike target rows per query row (inner product), best first: on the GPU when it can be used,
-    otherwise with numpy."""
+    otherwise with numpy. `progress(done, total)` is called after each batch of queries (from 0 again when the GPU
+    fails on the way)."""
     if use_gpu:
         try:
-            return gpu_top_k(queries, targets, k, rescore_on_gpu=rescore_on_gpu)
+            return gpu_top_k(queries, targets, k, progress, rescore_on_gpu=rescore_on_gpu)
         except GpuSearchUnavailable:
             pass
-    return cpu_top_k(queries, targets, k)
+    return cpu_top_k(queries, targets, k, progress)
