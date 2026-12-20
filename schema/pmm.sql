@@ -164,7 +164,8 @@ CREATE TABLE match_candidates (       -- the top 3 "maybe this person" for each 
                     'face',
                     'same_content',   -- a file with the same content is the person's
                     'scene')),        -- no face to compare: the place and clothes look like the person's files
-    q_face_id   INTEGER, ref_face_id INTEGER,          -- the most alike pair of faces (shown side by side)
+    q_face_id   INTEGER, ref_face_id INTEGER,          -- the most alike pair of faces (shown side by side);
+                                                       -- via 'scene': of pictures or frames, so frames.id
     run_id      INTEGER NOT NULL REFERENCES worker_runs(id),
     PRIMARY KEY (file_id, rank)
 );

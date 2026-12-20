@@ -244,6 +244,7 @@ def _match_people(ctx: Context) -> dict[str, Any]:
         ctx.run_id,
         what,
         use_gpu=not ctx.args.cpu,
+        scene=ctx.args.scene,
     ).summary()
 
 
@@ -322,6 +323,10 @@ def _parser() -> argparse.ArgumentParser:
         help="振り分け・統合・混入の候補を作り直す",
     )
     mp.add_argument("--what", default="pre,pairs,outliers", help="作るもの（pre,pairs,outliers。既定はすべて）")
+    # asked for by the app: one older than the 「場面」 mark would take these candidates for faces
+    mp.add_argument(
+        "--scene", action="store_true", help="顔のないファイルに、場面の似ている人物も候補に出す（pre と一緒に）"
+    )
     mp.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
     cm = sub.add_parser(
         "compare-models",

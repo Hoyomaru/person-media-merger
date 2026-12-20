@@ -426,7 +426,7 @@ junk_names = ["Thumbs.db", "desktop.ini", ".DS_Store"]
 [analysis]   # 現行と同じキー（frame_interval_s, max_frames_per_video, video_fp_points, video_fp_chunk_bytes, io_threads, decode_workers, gpu_threads, use_fp16）と models_dir（空なら data_dir/models）
 [faces]      # min_det_score, min_face_px, max_abs_yaw, min_blur（現行 [people] の足切り）
 [people]     # cluster_sim, multi_share, cluster_majority, min_faced_files（現行 [folder] から）, reps_per_person, knn_k, partners_per_person, propose_threshold, review_threshold（M3 3.1）
-[lookup]     # high, mid, folder_share
+[lookup]     # high, mid, folder_share, scene_min
 [framegrab]  # coarse_top_k, coarse_min_sim, fine_min_inliers, fine_min_ncc, not_grab_scale, gpu_search
 [scan]       # exclude_dirnames
 [media]      # image_exts, video_exts, sidecar_exts
@@ -494,7 +494,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `reembed [--limit N]` | 解析済みのファイルを読み直し、新しいモデルの特徴だけを足す（`docs/rewrite-models-plan.md` 3.18）。`faces`・`frames` の行は変えない。顔やコマが合わないファイルは書かずに数える（`unmatched`） | files, frames, faces, NAS | frame_vecs, face_vecs, feature_shards, files.model_failures |
 | `compare-models [--cpu]` | 新旧の顔のモデルで人物の当て直し・候補作りを同じようにして、数字だけを並べる。場面のモデルの当て直しも測る（`docs/rewrite-models-plan.md` 3.20）。候補の表には書かない | files, folders, persons, verdicts, faces, face_vecs, frame_vecs | –（数字は `worker_runs.summary_json`） |
 | `folder-stats` | 人物別ルートのフォルダの統計と、役割の推定（下記） | files, faces, face シャード, folders | folders（統計と推定の列）, worker_runs |
-| `match-people [--what pre,pairs,outliers]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face シャード, folders, persons, verdicts | 上の 3 表, worker_runs |
+| `match-people [--what pre,pairs,outliers] [--scene]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`。`--scene` を付けると、比べられる顔のないファイルに場面の似ている人物も出す）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face シャード, folders, persons, verdicts | 上の 3 表, worker_runs |
 | `framegrab` | 切り抜きの粗探索＋精査（現行 `pmm framegrab`） | files, frames, dino シャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
 | `thumbs --file-ids <JSON>\|-` | 未解析のファイルのサムネだけを作る（CPU）。あるサムネは置き換えない（解析が作った動画の 3×3 は顔の切り抜きの元なので、ほかのコマで作り直さない） | NAS | thumbs/ |
 | `crops --face-ids <JSON>\|- [--size 160]` | 顔の切り抜きを `data_dir/crops/<id//1000>/<id>_<size>.jpg` に作る（元のファイルから）。解析済みのファイルの顔だけ（変わったファイルの顔は位置がわからないので `failed`） | faces, NAS | crops/ |
@@ -524,6 +524,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
    - `skip` のファイルにも候補は作る（「候補あり」から外すのは画面の側）。同じ中身は解析の前のファイルにも出す
    - 候補は 1 つのトランザクションで丸ごと書き換え（取り消せば何も書かない）、走り始めに読んだ `meta.data_version` を `worker_runs.data_version` に残す
    - 近傍探索は GPU（`pmm_worker/knn.py`。旧 `dup/knn.py`）で、使えなければ numpy で同じ答えを出す。`--cpu` で GPU を使わない
+   - `--scene`: 解析済みで、足切りを通った顔が 1 つもないファイルに、場面（SigLIP2）の似ている人物を `via='scene'` で足す。人物のフォルダの写真と動画のコマを参照にし、`[lookup] scene_min` 以上の人物を、同じ中身の候補と合わせて 3 人まで。`not_member` は顔と同じく効く。`q_face_id`・`ref_face_id` には、一番似ていた組の `frames.id` を入れる。外れが多いので、画面では顔の候補に数えない。場面の印を知らない古いアプリが顔の候補と取り違えないように、アプリが頼んだときだけ作る
 3. `pairs`: 人物の代表顔どうしで `pair_proposals` の核。`review_threshold` 以上、`different` の組は除く
 4. `outliers`: 人物の各ファイルについて、自分の人物の代表顔との最高の似ている度合いと、他の人物との最高を比べる。別の人物のほうが `mid` 以上かつ自分より高い → `other_person`、まとまりの外 → `minority`。`member` 判断のあるファイルは出さない
    - 顔ごとに比べる。自分の人物の顔（別の人物のものでなく、自分の代表に `review_threshold` 以上似た顔）が 1 つでもあれば、ほかの人と写っていても出さない

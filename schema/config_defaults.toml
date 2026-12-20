@@ -47,6 +47,9 @@ review_threshold = 0.35     # this alike or more: 「要注意」; below, not sh
 high = 0.7          # this alike or more: 「高」
 mid = 0.6           # this alike or more: 「中」; below, the person is not a candidate
 folder_share = 0.3  # a folder has a candidate when its top person holds this share of its files
+# a file without a face to compare: its picture (or a frame) this alike or more to one of the person's (SigLIP2) is
+# shown as 「場面」. For now a guess: to be set by what compare-models finds (models plan 3.21)
+scene_min = 0.9
 
 [media]
 image_exts = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif", ".tif", ".tiff"]

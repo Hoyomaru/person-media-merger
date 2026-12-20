@@ -30,6 +30,7 @@ fn judge_matches() {
         high: lk["high"].as_f64().unwrap(),
         mid: lk["mid"].as_f64().unwrap(),
         folder_share: lk["folder_share"].as_f64().unwrap(),
+        scene_min: 1.0, // newer than the golden file, and judge does not read it
     };
     let cases = file["cases"].as_array().unwrap();
     assert!(cases.len() >= 20);

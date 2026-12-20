@@ -13,6 +13,9 @@ file to that person (merged persons count as the one they were merged into). Gro
   to check (`needs_check=0`: a folder still to be checked may be a group to keep, #26).
 - for each file to sort, the top 3 persons: first each person that has a file of the same content (`full_hash` or
   `fp`) as `via='same_content'` with score 1.0, then the persons its faces are nearest (`file_top_people`).
+- with `scene`, an analysed file without a face to compare gets, in the place of the latter, the persons one of whose
+  pictures or video frames is nearest any of its own (SigLIP2), as `via='scene'`: at least `[lookup] scene_min` alike.
+  Its q_face_id and ref_face_id are the most alike pair of `frames.id`. A hint only: wrong too often to count as a face.
 - a file the owner said is not a person (`not_member`, not revoked, and the file's content as when decided) never
   gets that person. A passed-over file (`skip`) keeps its candidates: the screens leave it out of "has candidates".
 
@@ -52,11 +55,13 @@ from pmm_worker.people.faces import FaceSet, load_faces, open_store
 from pmm_worker.people.match import file_top_people
 from pmm_worker.people.outliers import Limits, find_outliers
 from pmm_worker.people.pairs import Unit, person_pairs
+from pmm_worker.people.scenes import load_scenes
 from pmm_worker.protocol import Emitter
 
 WHAT = ("pre", "pairs", "outliers")
 TOP = 3  # candidates per file
 NEIGHBOURS = 64  # reference faces looked at per query face
+SCENE_NEIGHBOURS = 192  # reference pictures and frames looked at per picture or frame: one video has up to 120
 # the faces of one person that take part in grouping, best quality first (as folder-stats does for a folder)
 MAX_FACES_PER_PERSON = 3000
 # in each video, at most this many faces of each person seen in it (as folder-stats)
@@ -66,6 +71,7 @@ VIDEO_FACES_PER_PERSON = 5
 @dataclass
 class MatchReport:
     pre: dict[str, int] | None = None
+    scene: dict[str, int] | None = None
     reps: dict[str, int] | None = None
     pairs: dict[str, int] | None = None
     outliers: dict[str, int] | None = None
@@ -76,6 +82,7 @@ class MatchReport:
     def summary(self) -> dict[str, Any]:
         return {
             "pre": self.pre,
+            "scene": self.scene,
             "reps": self.reps,
             "pairs": self.pairs,
             "outliers": self.outliers,
@@ -206,6 +213,7 @@ def match_people(
     run_id: int,
     what: set[str],
     use_gpu: bool = True,
+    scene: bool = False,
 ) -> MatchReport:
     report = MatchReport()
     make_pre = "pre" in what
@@ -221,16 +229,17 @@ def match_people(
         ref = load_faces(conn, store, settings.faces, [f for f in files.ref_person if f in files.done])
         cancel.check()
         qry = (
-            load_faces(conn, store, settings.faces, [f for f in files.queries if f in files.done])
-            if make_pre
-            else None
+            load_faces(conn, store, settings.faces, [f for f in files.queries if f in files.done]) if make_pre else None
         )
     cancel.check()
     report.persons = len(set(files.ref_person.values()))
     report.ref_faces = len(ref)
     report.query_faces = 0 if qry is None else len(qry)
 
-    pre_rows = _pre(conn, files, ref, qry, emit, cancel, run_id, use_gpu, report) if qry is not None else None
+    pre_rows = None
+    if qry is not None:
+        scenes = _scenes(conn, data_dir, files, qry, settings, emit, cancel, use_gpu, report) if scene else None
+        pre_rows = _pre(conn, files, ref, qry, emit, cancel, run_id, use_gpu, report, scenes)
     reps_rows = pair_rows = outlier_rows = None
     if make_reps:
         reps = _reps(files, ref, settings, emit, cancel, run_id, report)
@@ -278,6 +287,77 @@ def match_people(
     return report
 
 
+def _same_content(files: _Files, not_member: set[tuple[int, int]]) -> dict[int, list[int]]:
+    """Each file to sort: the persons holding a file of the same fp or full_hash."""
+    same_of: dict[tuple[str, str], set[int]] = {}
+    for fid, person in files.ref_person.items():
+        for key in _content_keys(*files.content[fid]):
+            same_of.setdefault(key, set()).add(person)
+    same: dict[int, list[int]] = {}
+    for fid in files.queries:
+        holders = {p for key in _content_keys(*files.content[fid]) for p in same_of.get(key, ())}
+        holders = {p for p in holders if (fid, p) not in not_member}
+        if holders:
+            same[fid] = sorted(holders)
+    return same
+
+
+# file id -> (person, likeness, the file's frames.id, the person's frames.id), most alike first
+_Scenes = dict[int, list[tuple[int, float, int, int]]]
+
+
+def _scenes(
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    files: _Files,
+    qry: FaceSet,
+    settings: Settings,
+    emit: Emitter,
+    cancel: CancelWatch,
+    use_gpu: bool,
+    report: MatchReport,
+) -> _Scenes:
+    """The scene candidates of the analysed files to sort that have no face in `qry`."""
+    faceless = {f for f in files.queries if f in files.done} - set(qry.file_ids.tolist())
+    emit.phase("scene", "顔のないファイルの候補を探す", None)
+    out: _Scenes = {}
+    mine = load_scenes(conn, data_dir, faceless)
+    if len(mine):
+        theirs = load_scenes(conn, data_dir, files.ref_person.keys() & files.done)
+        cancel.check()
+        persons = sorted(set(files.ref_person.values()))
+        index = {p: i for i, p in enumerate(persons)}
+        not_member = _file_verdicts(conn, files.final, "not_member")
+        away = not_member | {(f, p) for f, ps in _same_content(files, not_member).items() for p in ps}
+
+        def progress(done: int, total: int) -> None:
+            cancel.check()
+            emit.progress("scene", done, total, force=done == total)
+
+        top = file_top_people(
+            mine.vecs,
+            mine.file_ids,
+            theirs.vecs,
+            np.array([index[files.ref_person[f]] for f in theirs.file_ids.tolist()], np.int64),
+            top=TOP,
+            k=SCENE_NEIGHBOURS,
+            use_gpu=use_gpu,
+            exclude={(f, index[p]) for f, p in away if p in index},
+            progress=progress,
+        )
+        for fid, found in top.items():
+            near = [
+                (persons[pi], score, int(mine.frame_ids[q]), int(theirs.frame_ids[r]))
+                for pi, score, q, r in found
+                if score >= settings.lookup.scene_min
+            ]
+            if near:
+                out[fid] = near
+    cancel.check()
+    report.scene = {"files": len(faceless), "files_with_rows": len(out)}
+    return out
+
+
 def _pre(
     conn: sqlite3.Connection,
     files: _Files,
@@ -288,20 +368,10 @@ def _pre(
     run_id: int,
     use_gpu: bool,
     report: MatchReport,
+    scenes: _Scenes | None = None,
 ) -> list[tuple[Any, ...]]:
-    # the same content: each person holding a file of the same fp or full_hash
-    same_of: dict[tuple[str, str], set[int]] = {}
-    for fid, person in files.ref_person.items():
-        for key in _content_keys(*files.content[fid]):
-            same_of.setdefault(key, set()).add(person)
     not_member = _file_verdicts(conn, files.final, "not_member")
-    same: dict[int, list[int]] = {}
-    for fid in files.queries:
-        holders = {p for key in _content_keys(*files.content[fid]) for p in same_of.get(key, ())}
-        holders = {p for p in holders if (fid, p) not in not_member}
-        if holders:
-            same[fid] = sorted(holders)
-
+    same = _same_content(files, not_member)
     persons = sorted(set(files.ref_person.values()))
     index = {p: i for i, p in enumerate(persons)}
     emit.phase("match", "候補を探す", len(qry))
@@ -327,8 +397,10 @@ def _pre(
         ]
         for pi, score, qi, ri in top.get(fid, []):
             ranked.append((persons[pi], score, "face", int(qry.face_ids[qi]), int(ref.face_ids[ri])))
-        for rank, (p, score, via, q_face, ref_face) in enumerate(ranked[:TOP], 1):
-            rows.append((fid, rank, p, float(score), via, q_face, ref_face, run_id))
+        if scenes is not None:
+            ranked += [(p, score, "scene", q, r) for p, score, q, r in scenes.get(fid, [])]
+        for rank, (p, score, via, q_id, ref_id) in enumerate(ranked[:TOP], 1):
+            rows.append((fid, rank, p, float(score), via, q_id, ref_id, run_id))
     report.pre = {"files": len(files.queries), "files_with_rows": len({r[0] for r in rows})}
     return rows
 

@@ -1,6 +1,7 @@
-"""Per file to sort, the persons its faces are nearest (the old pmm's lookup/match.py). Pure."""
+"""Per file to sort, the persons its faces are nearest (the old pmm's lookup/match.py). Pure. The same goes for whole
+pictures and frames (scene candidates): a "face" is then a picture or a frame."""
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 import numpy as np
 
@@ -16,6 +17,7 @@ def file_top_people(
     k: int = 64,
     use_gpu: bool = False,
     exclude: Collection[tuple[int, int]] = (),
+    progress: Callable[[int, int], None] | None = None,
 ) -> dict[int, list[tuple[int, float, int, int]]]:
     """File id -> (person index, likeness, query row, reference row), most alike first, at most `top`; the rows are
     those of the most alike pair of faces (row numbers of the arrays passed in). A person's likeness for a file: the
@@ -25,7 +27,7 @@ def file_top_people(
     likeness go by index."""
     if not len(ref_vecs) or not len(q_vecs):
         return {}
-    sims, idx = top_k(q_vecs, ref_vecs, min(k, len(ref_vecs)), use_gpu, rescore_on_gpu=True)
+    sims, idx = top_k(q_vecs, ref_vecs, min(k, len(ref_vecs)), use_gpu, rescore_on_gpu=True, progress=progress)
     ref_person = np.asarray(ref_person, np.int64)
     person = np.where(idx >= 0, ref_person[np.maximum(idx, 0)], -1)
     # each face's best neighbour per person: the row is best first, so the first column a person appears in

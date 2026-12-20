@@ -704,6 +704,7 @@ mod tests {
         high: 0.7,
         mid: 0.6,
         folder_share: 0.3,
+        scene_min: 0.9,
     };
 
     fn key(a: &str, b: &str) -> Key {
