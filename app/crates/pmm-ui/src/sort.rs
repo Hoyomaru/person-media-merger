@@ -5,6 +5,9 @@
 //!
 //! The screen shows a folder's own files (not those of the folders below it), as `J`/`K` judge them.
 //!
+//! A candidate marked 「場面」 comes from files without a face, by the place and the clothes (models plan 3.21),
+//! with the two pictures most alike. It is a hint: `J`/`K`, 「候補あり」 and 「残り」 go as if it were not there.
+//!
 //! Keys (the tree has the focus): the tree's (`↑` `↓` `←` `→` …), `1` `2` `3` move to that candidate,
 //! `J`/`K` the next / previous folder with a candidate, `S` passes the folder over (again: takes it back),
 //! `F` whether the files without a face go too, `L` 「残り」 (only what has no candidate), `Ctrl+Z` takes back
@@ -22,7 +25,7 @@ use gpui::{
     div, prelude::*, px,
 };
 
-use pmm_domain::lookup::Cand;
+use pmm_domain::lookup::{Cand, Level};
 use pmm_domain::sorting::{SortIndex, View, ViewKind};
 
 use crate::faces::FaceCache;
@@ -240,6 +243,11 @@ impl SortScreen {
         self.key.as_ref()
     }
 
+    /// The faces and pictures of the candidates.
+    pub fn faces(&self) -> &Entity<FaceCache> {
+        &self.faces
+    }
+
     pub fn shown(&self) -> &[i64] {
         &self.shown
     }
@@ -302,14 +310,8 @@ impl SortScreen {
         if self.shown.is_empty() {
             self.large = false;
         }
-        let wanted: Vec<i64> = self
-            .view
-            .cands
-            .iter()
-            .flat_map(|c| [c.pre_face, c.ref_face])
-            .flatten()
-            .collect();
-        self.faces.update(cx, |f, cx| f.want(wanted, cx));
+        let cands = self.view.cands.clone();
+        self.faces.update(cx, |f, cx| f.want_of(&cands, cx));
         cx.notify();
     }
 
@@ -334,6 +336,8 @@ impl SortScreen {
                     ("未解析", theme::dim())
                 } else if index.has_face(f) {
                     ("顔", theme::accent())
+                } else if index.has_scene(f) {
+                    ("顔なし・場面", theme::dim())
                 } else {
                     ("顔なし", theme::dim())
                 };
@@ -640,11 +644,6 @@ impl SortScreen {
         cx.stop_propagation();
     }
 
-    fn face(&self, id: Option<i64>, cx: &App) -> gpui::Div {
-        let image = id.and_then(|i| self.faces.read(cx).get(i));
-        crate::faces::face_box(image, FACE_SHOWN)
-    }
-
     fn cand_row(
         &self,
         i: usize,
@@ -658,8 +657,12 @@ impl SortScreen {
             None => (format!("人物 {}", c.person), false),
         };
         let mut detail = vec![format!("{} 件", c.n_files)];
-        if !c.level.label().is_empty() {
-            detail.insert(0, format!("似ている度合い {}", c.level.label()));
+        match c.level {
+            Level::High | Level::Mid => {
+                detail.insert(0, format!("似ている度合い {}", c.level.label()));
+            }
+            Level::Scene => detail.insert(0, "場面（参考）".to_owned()),
+            Level::None => {}
         }
         if c.n_same > 0 {
             detail.push("同じファイルあり".to_owned());
@@ -668,7 +671,7 @@ impl SortScreen {
             detail.push("移す先なし".to_owned());
         }
         let enabled = !busy && has_dest;
-        let (pre_face, ref_face) = (self.face(c.pre_face, cx), self.face(c.ref_face, cx));
+        let pair = crate::faces::pair_boxes(&self.faces, c, FACE_SHOWN, cx);
         div()
             .id(("sort-cand", i))
             .flex()
@@ -692,8 +695,7 @@ impl SortScreen {
                     })
                     .child((i + 1).to_string()),
             )
-            .child(pre_face)
-            .child(ref_face)
+            .children(pair)
             .child(
                 div()
                     .flex()
@@ -776,6 +778,8 @@ impl Render for SortScreen {
                 t.push('）');
                 if v.cands.is_empty() {
                     t.push_str(" 候補なし");
+                } else if v.cands.iter().all(|c| c.level == Level::Scene) {
+                    t.push_str(" 場面の候補だけ");
                 } else if !v.has_candidate {
                     t.push_str(" 決め手なし");
                 }

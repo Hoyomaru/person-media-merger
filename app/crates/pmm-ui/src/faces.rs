@@ -1,18 +1,21 @@
 //! Faces as the screens show them (design doc 6.4): the sharp crop from `crops/` when there is one, else cut from
 //! the file's thumbnail at once while `crops` is asked for it in the background; a grey square while there is
-//! neither.
+//! neither. The whole pictures and video frames of the scene candidates are read here too, from the thumbnails.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    Context, Div, Entity, ImageSource, ObjectFit, RenderImage, StyledImage, Subscription, Window,
-    div, img, prelude::*, px, rgb,
+    App, Context, Div, Entity, ImageSource, ObjectFit, RenderImage, StyledImage, Subscription,
+    Window, div, img, prelude::*, px, rgb,
 };
 use rusqlite::Connection;
 
-use pmm_media::face::{CROP_PX, FACE_PX, Face, Source, crop_path, face_from_thumb, thumb_path};
+use pmm_domain::lookup::Cand;
+use pmm_media::face::{
+    CROP_PX, FACE_PX, Face, Source, crop_path, face_from_thumb, frame_from_sheet, thumb_path,
+};
 use pmm_media::release::RELEASE_PER_FRAME;
 use pmm_media::thumb::decode_thumb;
 
@@ -72,6 +75,18 @@ pub fn load(ro: &Mutex<Connection>, data_dir: &Path, ids: Vec<i64>) -> Vec<Loade
         .collect()
 }
 
+/// Reads the picture or video frame `id` (`frames.id`) from its file's thumbnail. Slow, like [`load`].
+fn load_frame(ro: &Mutex<Connection>, data_dir: &Path, id: i64) -> Option<Arc<RenderImage>> {
+    let f = pmm_db::sorting::frame_spot(&ro.lock().unwrap(), id).ok()??;
+    let thumb = thumb_path(data_dir, f.file_id);
+    let (frame, _) = if f.kind == "video" {
+        frame_from_sheet(&thumb, f.idx, f.frames)?
+    } else {
+        decode_thumb(&thumb, CROP_PX)?
+    };
+    Some(Arc::new(RenderImage::new(vec![frame])))
+}
+
 /// The faces a screen has read. Faces without a crop are asked of `crops` through the session, and read
 /// again when such a job ended ([`Session::pictures`]). Screens observe it to draw what came in.
 pub struct FaceCache {
@@ -83,6 +98,8 @@ pub struct FaceCache {
     order: VecDeque<i64>,
     /// faces shown without a crop
     cut: HashSet<i64>,
+    /// the pictures and frames read (`None`: not yet, or no thumbnail)
+    frames: HashMap<i64, Option<Arc<RenderImage>>>,
     pictures: u64,
     _sub: Subscription,
 }
@@ -106,6 +123,7 @@ impl FaceCache {
             asked: HashSet::new(),
             order: VecDeque::new(),
             cut: HashSet::new(),
+            frames: HashMap::new(),
             _sub: sub,
         }
     }
@@ -127,6 +145,40 @@ impl FaceCache {
             self.order.extend(&new);
             self.load(new, cx);
         }
+    }
+
+    /// Reads what the candidates `cands` show: their faces, or the pictures they were found by.
+    pub fn want_of(&mut self, cands: &[Cand<i64>], cx: &mut Context<Self>) {
+        let faces = cands.iter().flat_map(|c| [c.pre_face, c.ref_face]);
+        self.want(faces.flatten(), cx);
+        for id in cands
+            .iter()
+            .filter_map(|c| c.frames)
+            .flat_map(|(a, b)| [a, b])
+        {
+            if self.frames.contains_key(&id) {
+                continue;
+            }
+            self.frames.insert(id, None);
+            let s = self.session.read(cx);
+            let (ro, data_dir) = (s.ro(), s.data_dir.clone());
+            let work = cx
+                .background_executor()
+                .spawn(async move { load_frame(&ro, &data_dir, id) });
+            cx.spawn(async move |this, cx| {
+                let got = work.await;
+                let _ = this.update(cx, |c, cx| {
+                    c.frames.insert(id, got);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// The picture or frame `id` as read (`None`: not yet, or nothing to show).
+    pub fn frame(&self, id: i64) -> Option<Arc<RenderImage>> {
+        self.frames.get(&id).cloned().flatten()
     }
 
     /// Forgets the faces asked for longest ago, but none of `shown`, until `limit` are left; they are read again
@@ -192,17 +244,26 @@ impl FaceCache {
     }
 }
 
+/// What tells a candidate, side by side: the file's and the person's face, or (by the scene) picture.
+pub fn pair_boxes(cache: &Entity<FaceCache>, c: &Cand<i64>, size: f32, cx: &App) -> [Div; 2] {
+    let cache = cache.read(cx);
+    match c.frames {
+        Some((a, b)) => [a, b].map(|i| image_box(cache.frame(i), size, ObjectFit::Contain)),
+        None => [c.pre_face, c.ref_face].map(|i| face_box(i.and_then(|i| cache.get(i)), size)),
+    }
+}
+
 /// A face `size` pixels square, or a grey square without one.
 pub fn face_box(image: Option<Arc<RenderImage>>, size: f32) -> Div {
+    image_box(image, size, ObjectFit::Cover)
+}
+
+fn image_box(image: Option<Arc<RenderImage>>, size: f32, fit: ObjectFit) -> Div {
     div()
         .size(px(size))
         .flex_none()
         .bg(rgb(0x3a3a3a))
         .when_some(image, |d, image| {
-            d.child(
-                img(ImageSource::Render(image))
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
+            d.child(img(ImageSource::Render(image)).size_full().object_fit(fit))
         })
 }

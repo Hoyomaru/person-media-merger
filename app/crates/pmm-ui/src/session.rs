@@ -708,6 +708,9 @@ impl Session {
         let mut args: Vec<OsString> = kind.command().into_iter().map(Into::into).collect();
         args.push("--data-dir".into());
         args.push(self.data_dir.clone().into());
+        if kind == JobKind::MatchPeople {
+            args.push("--scene".into()); // this app tells these candidates from the faces'
+        }
         args
     }
 

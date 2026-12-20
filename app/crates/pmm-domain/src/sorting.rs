@@ -14,7 +14,7 @@ use pmm_core::paths::join;
 use pmm_db::sorting::{self, Candidate};
 use pmm_fs::{Action, Item, Sidecar};
 
-use crate::lookup::{Cand, FaceRow, judge, next_candidate_folder, to_pre_rel};
+use crate::lookup::{Cand, FaceRow, Level, judge, next_candidate_folder, to_pre_rel};
 
 type Key = (String, String);
 
@@ -72,6 +72,18 @@ impl View {
     }
 }
 
+/// A person a file without a face may be of, by the scene.
+#[derive(Debug, Clone, PartialEq)]
+struct SceneRow {
+    person: i64,
+    score: f64,
+    /// the file's picture or frame and the person's it is most alike to (`frames.id`)
+    frames: Option<(i64, i64)>,
+}
+
+/// How many candidates a view shows.
+const SHOWN: usize = 3;
+
 /// The files to sort and their candidates, read once from the database.
 #[derive(Debug, Default)]
 pub struct SortIndex {
@@ -86,6 +98,8 @@ pub struct SortIndex {
     best: HashMap<i64, FaceRow<i64>>,
     rows: HashMap<i64, Vec<FaceRow<i64>>>,
     same: HashMap<i64, Vec<i64>>,
+    /// the scene candidates of the files without a face, most alike first: shown, never counted
+    scenes: HashMap<i64, Vec<SceneRow>>,
     under: HashMap<Key, Vec<i64>>,
     /// the folders holding files directly, in path order, and those whose own files make a candidate
     folders: Vec<Key>,
@@ -305,6 +319,14 @@ impl SortIndex {
                 ix.same.entry(c.file_id).or_default().push(c.person_id);
                 continue;
             }
+            if c.via == "scene" {
+                ix.scenes.entry(c.file_id).or_default().push(SceneRow {
+                    person: c.person_id,
+                    score: c.score,
+                    frames: c.q_face_id.zip(c.ref_face_id),
+                });
+                continue;
+            }
             let row = FaceRow {
                 person: c.person_id,
                 score: c.score,
@@ -404,6 +426,7 @@ impl SortIndex {
         }
         view.cands = judge(&view.files, &self.best, &self.same, &lookup).cands;
         view.has_candidate = self.candidate_folders.contains(key);
+        self.add_scenes(&mut view);
         view
     }
 
@@ -414,6 +437,11 @@ impl SortIndex {
     /// The file has a face that was matched against the persons.
     pub fn has_face(&self, file: i64) -> bool {
         self.best.contains_key(&file)
+    }
+
+    /// The file has no face, but a person by the scene.
+    pub fn has_scene(&self, file: i64) -> bool {
+        self.scenes.contains_key(&file)
     }
 
     pub fn is_skipped(&self, file: i64) -> bool {
@@ -568,7 +596,7 @@ impl SortIndex {
             for r in rows.iter().filter(|r| !same.contains(&r.person)) {
                 cands.push(one(r.person, Some(r), 0, &lookup));
             }
-            cands.truncate(3);
+            cands.truncate(SHOWN);
             view.has_candidate = !cands.is_empty();
             view.cands = cands;
         } else {
@@ -576,7 +604,44 @@ impl SortIndex {
             view.cands = j.cands;
             view.has_candidate = j.has_candidate;
         }
+        self.add_scenes(&mut view);
         view
+    }
+
+    /// Fills the places left after the view's candidates with the persons its files without a face point to by
+    /// the scene: those of the most files, then the most alike. A file points to its most alike person, a file
+    /// alone to each it has. Whether the view has a candidate stays as judged.
+    fn add_scenes(&self, view: &mut View) {
+        let each = if view.files.len() == 1 { SHOWN } else { 1 };
+        let mut found: HashMap<i64, (usize, &SceneRow)> = HashMap::new();
+        for f in &view.files {
+            for row in self.scenes.get(f).into_iter().flatten().take(each) {
+                let (n, best) = found.entry(row.person).or_insert((0, row));
+                *n += 1;
+                if row.score > best.score {
+                    *best = row;
+                }
+            }
+        }
+        found.retain(|p, _| view.cands.iter().all(|c| c.person != *p));
+        let mut found: Vec<(usize, &SceneRow)> = found.into_values().collect();
+        found.sort_by(|(an, a), (bn, b)| {
+            bn.cmp(an)
+                .then(b.score.total_cmp(&a.score))
+                .then(a.person.cmp(&b.person))
+        });
+        let left = SHOWN.saturating_sub(view.cands.len());
+        view.cands
+            .extend(found.into_iter().take(left).map(|(n_files, row)| Cand {
+                person: row.person,
+                level: Level::Scene,
+                n_files,
+                n_same: 0,
+                median: None,
+                pre_face: None,
+                ref_face: None,
+                frames: row.frames,
+            }));
     }
 
     /// The next folder (in path order, wrapping round) whose own files make a candidate, as an absolute path.
@@ -680,7 +745,6 @@ fn one(
     n_same: usize,
     lookup: &LookupSettings,
 ) -> Cand<i64> {
-    use crate::lookup::Level;
     Cand {
         person,
         level: match row {
@@ -693,6 +757,7 @@ fn one(
         median: row.map(|r| r.score),
         pre_face: row.and_then(|r| r.pre_face),
         ref_face: row.and_then(|r| r.ref_face),
+        frames: None,
     }
 }
 
@@ -726,6 +791,11 @@ mod tests {
     /// Pre\撮影 (1, 2, 3: person 1 twice, person 2 once), Pre\撮影\下 (4: no face), Pre\別 (5: a same file of
     /// person 2), Pre\未 (6: not analysed), and the sort folder 人物別\箱 (7: person 1).
     fn index() -> SortIndex {
+        index_with(Vec::new())
+    }
+
+    /// [`index`] with more candidates.
+    fn index_with(more: Vec<Candidate>) -> SortIndex {
         let f = |id: i64, root: &str, rel: &str, done: bool| {
             (id, root.to_owned(), rel.to_owned(), done)
         };
@@ -768,7 +838,10 @@ mod tests {
                 cand(3, 1, 2, 0.62, "face"),
                 cand(5, 1, 2, 1.0, "same_content"),
                 cand(7, 1, 1, 0.9, "face"),
-            ],
+            ]
+            .into_iter()
+            .chain(more)
+            .collect(),
             persons,
             LK,
         )
@@ -874,6 +947,63 @@ mod tests {
             ix.view(None, &["D:\\x.jpg".to_owned()]).kind,
             ViewKind::Outside
         );
+    }
+
+    #[test]
+    fn a_scene_candidate_is_shown_last_and_never_counts() {
+        let plain = index();
+        // 4 (撮影\\下, no face) looks like 2's place, then 1's
+        let ix = index_with(vec![
+            cand(4, 1, 2, 0.95, "scene"),
+            cand(4, 2, 1, 0.92, "scene"),
+        ]);
+        let below = key("Pre", "撮影\\下");
+        let v = ix.folder_view(&below, "下");
+        let got: Vec<(i64, &str, usize)> = v
+            .cands
+            .iter()
+            .map(|c| (c.person, c.level.label(), c.n_files))
+            .collect();
+        assert_eq!(got, [(2, "場面", 1), (1, "場面", 1)]);
+        assert_eq!(v.cands[0].frames, Some((40, 200)));
+        assert_eq!((v.cands[0].pre_face, v.cands[0].ref_face), (None, None));
+        assert!(!v.has_candidate && (v.n_face, v.n_faceless) == (0, 1));
+        assert!(ix.has_scene(4) && !ix.has_face(4) && !ix.file_has_candidate(4));
+        // which folders have a candidate, and the faces' candidates, are as without it
+        assert_eq!(ix.place_folders(), plain.place_folders());
+        assert_eq!(ix.next_folder(None), plain.next_folder(None));
+        let tree = |ix: &SortIndex| ix.view(Some("X:\\Pre\\撮影"), &[]);
+        assert_eq!(
+            tree(&ix),
+            tree(&plain),
+            "both persons are there by their faces"
+        );
+        // the one selected file says the same as its folder
+        let one = ix.view(None, &["X:\\Pre\\撮影\\下\\d.jpg".to_owned()]);
+        assert_eq!((one.cands, one.has_candidate), (v.cands, false));
+    }
+
+    #[test]
+    fn scene_candidates_go_by_files_and_fill_the_three_places() {
+        let mut more = vec![
+            cand(4, 1, 8, 0.91, "scene"),
+            cand(4, 2, 9, 0.9, "scene"),
+            cand(6, 1, 7, 0.99, "scene"),
+            cand(5, 2, 8, 0.93, "scene"),
+        ];
+        // the whole of Pre: 1 and 2 by face, then 8 (files 4 and 5), and no place left for 7
+        let v = index_with(more.clone()).view(Some("X:\\Pre"), &[]);
+        let who = |v: &View| v.cands.iter().map(|c| c.person).collect::<Vec<_>>();
+        assert_eq!(who(&v), [2, 1, 8]);
+        assert_eq!(
+            (v.cands[2].n_files, v.cands[2].frames),
+            (2, Some((50, 800)))
+        );
+        assert!(v.has_candidate);
+        // each file of several counts for its most alike only: 9 is not there
+        more.push(cand(99, 1, 3, 0.99, "scene")); // no longer to sort
+        let sel = ["下", "..\\未"].map(|d| format!("X:\\Pre\\撮影\\{d}"));
+        assert_eq!(who(&index_with(more).view(None, &sel[..1])), [8, 9]);
     }
 
     #[test]
