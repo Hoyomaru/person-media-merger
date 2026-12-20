@@ -36,7 +36,7 @@ import numpy as np
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.config import People, Settings
 from pmm_worker.people.cluster import condense_videos, group_faces, pick_reps
-from pmm_worker.people.faces import FaceSet, load_faces, open_store
+from pmm_worker.people.faces import FaceSet, face_kind, load_faces, open_store
 from pmm_worker.protocol import Emitter
 
 ROLES = ("category", "person", "content", "group", "sort", "unset")
@@ -212,7 +212,7 @@ def folder_stats(
     done = {f[0] for f in files if f[4] == "done" and f[0] in folder_of}
     videos = {f[0] for f in files if f[3] == "video"}
     cancel.check()
-    with open_store(conn, data_dir) as store:
+    with open_store(conn, data_dir, face_kind(conn)) as store:
         faces = load_faces(conn, store, settings.faces, done)
     faces = condense_videos(faces, videos, VIDEO_FACES_PER_PERSON, settings.people.cluster_sim)
     direct_rows: dict[int, list[int]] = {}

@@ -271,6 +271,22 @@ fn files_that_lack_a_new_vector_are_counted() {
     add("INSERT INTO frame_vecs VALUES (903, 'dinov3', 2, 2)", 0);
 }
 
+#[test]
+fn switching_the_face_model_makes_the_candidates_stale_once() {
+    use pmm_db::sorting::{meta, new_face_model, set_meta, switch_face_model};
+    let dir = TempDir::new();
+    make_db(&dir.db());
+    let mut rw = pmm_db::open(&dir.db()).unwrap();
+    set_meta(&rw, "face_model", "buffalo_l").unwrap();
+    assert!(!new_face_model(&rw).unwrap());
+    assert!(switch_face_model(&mut rw).unwrap());
+    assert!(new_face_model(&rw).unwrap());
+    assert_eq!(meta(&rw, "face_model").unwrap().unwrap(), "face_kprpe");
+    assert_eq!(pmm_db::data_version(&rw).unwrap(), 1);
+    assert!(!switch_face_model(&mut rw).unwrap(), "already");
+    assert_eq!(pmm_db::data_version(&rw).unwrap(), 1);
+}
+
 fn add_step(conn: &Connection, batch: i64, seq: i64, state: &str, reason: &str, at: &str) {
     conn.execute(
         "INSERT INTO move_log (batch, seq, action, src, dst, state, reason, created_at, updated_at) \

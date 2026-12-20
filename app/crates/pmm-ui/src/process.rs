@@ -4,7 +4,8 @@
 //! well stops the rest). The waiting jobs can be raised or taken off, and the running ones stopped, one by
 //! one. `reembed` (models plan 3.18) has its own buttons, with how many files are left and about how long they take:
 //! it is no part of 「全部まとめて」. Nor is `compare-models` (3.20), whose last result is shown as a table
-//! (`compared`). It also runs the migration rehearsal (design doc 2.6): first a
+//! (`compared`); under it the owner switches to the new face model (3.22), asked once more as there is no way back.
+//! It also runs the migration rehearsal (design doc 2.6): first a
 //! pmm.toml drafted from the old config.toml (`config::draft_from_old`), for the owner to check, then
 //! `migrate --dry-run` (checks and counts only), then `migrate`. The old pmm's files are only read.
 
@@ -21,7 +22,7 @@ use pmm_db::reads::Run;
 use pmm_worker_client::{State, Status};
 
 use crate::compared::{self, Compared};
-use crate::session::{ALL_STEPS, Chain, ChainState, Job, JobKind, Session};
+use crate::session::{Chain, ChainState, Job, JobKind, Session};
 use crate::text_input::TextInput;
 use crate::theme;
 use pmm_worker_client::JobId;
@@ -63,6 +64,10 @@ pub struct ProcessScreen {
     counting: Option<Task<()>>,
     /// what the last `compare-models` found
     pub compared: Option<Compared>,
+    /// the candidates are made from the new face model already
+    pub switched: bool,
+    /// 「新しいモデルに切り替える」 was pressed once: the question is on the screen
+    pub asking_switch: bool,
     focus: FocusHandle,
     _sub: Subscription,
 }
@@ -95,6 +100,8 @@ impl ProcessScreen {
             left_old: true,
             counting: None,
             compared: None,
+            switched: false,
+            asking_switch: false,
             focus: cx.focus_handle(),
             _sub: sub,
         };
@@ -115,7 +122,24 @@ impl ProcessScreen {
         if let Ok(c) = compared::last(&conn) {
             self.compared = c;
         }
+        if let Ok(new) = pmm_db::sorting::new_face_model(&conn) {
+            self.switched = new;
+        }
         self.left_old = true;
+    }
+
+    /// 「新しいモデルに切り替える」: asks, with how many files lack the new vectors.
+    pub fn ask_switch(&mut self, cx: &mut Context<Self>) {
+        self.asking_switch = !self.switched;
+        cx.notify();
+    }
+
+    /// The answer to it.
+    pub fn answer_switch(&mut self, yes: bool, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.asking_switch) && yes {
+            self.session.update(cx, |s, cx| s.switch_face_model(cx));
+        }
+        cx.notify();
     }
 
     /// Counts what `reembed` has left, unless that is known or being counted. Called while the screen is drawn, so
@@ -333,9 +357,23 @@ fn reembed_result(r: &serde_json::Map<String, serde_json::Value>) -> String {
     t
 }
 
-/// 「全部まとめて」 in one line: the steps done, running and left, and where it stopped. True: it stopped.
+/// What the owner is asked before the switch.
+pub fn switch_question(left: &Left) -> String {
+    let lacking = match left.files {
+        0 => "新しい特徴は全部そろっています。".to_owned(),
+        n => format!(
+            "新しい特徴がそろっていないファイルが {n} 件あります。切り替えると、足すまでその顔は候補作りに使われず、候補が減ります。"
+        ),
+    };
+    format!(
+        "{lacking}切り替えると、すぐに推定と候補作りをやり直します。古いモデルに戻すボタンはありません。切り替えますか？"
+    )
+}
+
+/// A run of several steps in one line: the steps done, running and left, and where it stopped. True: it stopped.
 pub fn chain_line(c: &Chain) -> (String, bool) {
-    let steps: Vec<String> = ALL_STEPS
+    let steps: Vec<String> = c
+        .steps
         .iter()
         .enumerate()
         .map(|(i, step)| {
@@ -353,7 +391,7 @@ pub fn chain_line(c: &Chain) -> (String, bool) {
             format!("{}（{mark}）", step.label())
         })
         .collect();
-    let mut line = format!("全部まとめて: {}", steps.join(" → "));
+    let mut line = format!("{}: {}", c.title, steps.join(" → "));
     if let Some(n) = c.persons_made.filter(|n| *n > 0) {
         line.push_str(&format!("。人物を {n} 人作りました"));
     }
@@ -452,7 +490,7 @@ fn compared_table(c: Compared) -> impl IntoElement {
             .child(div().w(px(250.)).child(old))
             .child(div().w(px(250.)).child(new))
     };
-    let head = ["", "今のモデル", "新しいモデル"].map(str::to_owned);
+    let head = ["", "古いモデル", "新しいモデル"].map(str::to_owned);
     div()
         .p_1()
         .bg(theme::panel())
@@ -495,6 +533,15 @@ impl Render for ProcessScreen {
             && s.worker.is_some()
             && !matches!(self.left, Some(Ok(Left { files: 0, .. })));
         let can_compare = !s.queued(JobKind::CompareModels) && s.worker.is_some();
+        let switched = self.switched;
+        let switch_blocked = s.switch_blocked();
+        // how many files it would leave out has to be known first
+        let left = self.left.clone().filter(|_| self.counting.is_none());
+        let can_switch = switch_blocked.is_none() && matches!(left, Some(Ok(_)));
+        let asking = match &left {
+            Some(Ok(l)) if self.asking_switch && !switched => Some(switch_question(l)),
+            _ => None,
+        };
         // something to stop: a job running or waiting
         let running =
             s.jobs.iter().any(|j| !j.over()) || s.chain.as_ref().is_some_and(Chain::running);
@@ -687,7 +734,7 @@ impl Render for ProcessScreen {
                     )
                     .child(section("新旧のモデルの比較"))
                     .child(div().text_xs().text_color(theme::dim()).child(
-                        "今と新しいモデルで同じことをして、数字を並べます（候補も判断も変わりません）。新しい特徴がそろったファイルだけで比べるので、上の読み直しが終わってから流してください",
+                        "古いモデルと新しいモデルで同じことをして、数字を並べます（候補も判断も変わりません）。新しい特徴がそろったファイルだけで比べるので、上の読み直しが終わってから流してください",
                     ))
                     .child(div().flex().flex_row().child(theme::button(
                         "compare-models",
@@ -699,6 +746,49 @@ impl Render for ProcessScreen {
                         }),
                     )))
                     .when_some(self.compared.clone(), |d, c| d.child(compared_table(c)))
+                    .child(section("顔のモデルの切り替え"))
+                    .child(div().text_sm().child(if switched {
+                        "今のモデル: 新しいモデル（KPRPE）。切り替え済みです"
+                    } else {
+                        "今のモデル: 古いモデル（buffalo_l）"
+                    }))
+                    .when(!switched, |d| {
+                        d.child(div().text_xs().text_color(theme::dim()).child(
+                            "候補・統合候補・混入候補を、新しいモデルの特徴で作るようにします。自分で決めた役割・判断・表紙は変わりません。上の比較の数字を見てから決めてください",
+                        ))
+                        .when_some(switch_blocked, |d, why| {
+                            d.child(div().text_xs().text_color(theme::warn()).child(why))
+                        })
+                        .when(asking.is_none(), |d| {
+                            d.child(div().flex().flex_row().child(theme::button(
+                                "switch-model",
+                                "新しいモデルに切り替える",
+                                can_switch,
+                                cx.listener(|this, _, _, cx| this.ask_switch(cx)),
+                            )))
+                        })
+                    })
+                    .when_some(asking, |d, question| {
+                        d.child(div().text_sm().text_color(theme::warn()).child(question))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(theme::button(
+                                        "switch-yes",
+                                        "切り替える",
+                                        can_switch,
+                                        cx.listener(|this, _, _, cx| this.answer_switch(true, cx)),
+                                    ))
+                                    .child(theme::button(
+                                        "switch-no",
+                                        "やめる",
+                                        true,
+                                        cx.listener(|this, _, _, cx| this.answer_switch(false, cx)),
+                                    )),
+                            )
+                    })
                     .child(section("移行のリハーサル"))
                     .child(div().text_xs().text_color(theme::dim()).child(
                         "旧 pmm の DB と data_dir から新しい data_dir を作ります。旧には書きません。新しい data_dir は旧と同じドライブに作ってください（サムネをハードリンクで写すため）",
@@ -774,7 +864,7 @@ impl Render for ProcessScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::{Left, about, left_line, reembed_result, result_numbers};
+    use super::{Left, about, left_line, reembed_result, result_numbers, switch_question};
 
     #[test]
     fn what_reembed_did_and_has_left_in_words() {
@@ -799,6 +889,8 @@ mod tests {
         assert!(line(3, None).starts_with("残り 3 件") && line(0, None).contains("そろって"));
         assert!(left_line(None).contains("数えています"));
         assert_eq!(about(20.), "1 分以内");
+        let ask = |files| switch_question(&Left { files, speed: None });
+        assert!(ask(12).contains("12 件") && ask(0).contains("全部そろって"));
     }
 
     #[test]

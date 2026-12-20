@@ -205,6 +205,13 @@ pub const ALL_STEPS: [Step; 5] = [
     Step::Job(JobKind::MatchPeople),
 ];
 
+/// After the face model was switched (models plan 3.22): all that is made from the face vectors, again.
+pub const SWITCH_STEPS: [Step; 3] = [
+    Step::Job(JobKind::FolderStats),
+    Step::SyncPersons,
+    Step::Job(JobKind::MatchPeople),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChainState {
     Running,
@@ -213,10 +220,12 @@ pub enum ChainState {
     Stopped(String),
 }
 
-/// A run of 「全部まとめて」.
+/// A run of several steps, one after another: 「全部まとめて」, or what follows the switch of the face model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chain {
-    /// the step running, or where it stopped (`ALL_STEPS.len()` once done)
+    pub title: &'static str,
+    pub steps: &'static [Step],
+    /// the step running, or where it stopped (`steps.len()` once done)
     pub at: usize,
     /// the queue's job of the step, when it is a job
     pub job: Option<JobId>,
@@ -380,7 +389,7 @@ pub struct Session {
     kinds: HashMap<JobId, JobKind>,
     /// the queue's jobs as last taken in: running, waiting (in order), then ended (newest first)
     pub jobs: Vec<Job>,
-    /// the last 「全部まとめて」
+    /// the last run of several steps
     pub chain: Option<Chain>,
     thumbs: Asks,
     crops: Asks,
@@ -603,6 +612,10 @@ impl Session {
 
     /// Starts 「全部まとめて」, unless it already runs.
     pub fn start_all(&mut self, cx: &mut Context<Self>) {
+        self.start_chain("全部まとめて", &ALL_STEPS, cx);
+    }
+
+    fn start_chain(&mut self, title: &'static str, steps: &'static [Step], cx: &mut Context<Self>) {
         if self.chain.as_ref().is_some_and(Chain::running) {
             return;
         }
@@ -611,6 +624,8 @@ impl Session {
             return;
         }
         self.chain = Some(Chain {
+            title,
+            steps,
             at: 0,
             job: None,
             state: ChainState::Running,
@@ -619,7 +634,46 @@ impl Session {
         self.run_step(cx);
     }
 
-    /// Moves 「全部まとめて」 on when its job ended: to the next step when it is done, else stops there.
+    /// Why the face model cannot be switched now: what reads or writes face vectors runs or waits, so it could
+    /// end up made from the old ones.
+    pub fn switch_blocked(&self) -> Option<String> {
+        if self.worker.is_none() {
+            return Some("pmm-worker が見つかりません".into());
+        }
+        if let Some(c) = self.chain.as_ref().filter(|c| c.running()) {
+            return Some(format!("「{}」が終わるまで切り替えられません", c.title));
+        }
+        let j = self
+            .jobs
+            .iter()
+            .find(|j| j.kind.slot() == Slot::Gpu && !j.over())?;
+        Some(format!("{}が終わるまで切り替えられません", j.kind.label()))
+    }
+
+    /// 「新しいモデルに切り替える」 (models plan 3.22): the candidates are made from the new face model's vectors from
+    /// now on, and made again at once. There is no way back on the screens.
+    pub fn switch_face_model(&mut self, cx: &mut Context<Self>) {
+        if let Some(why) = self.switch_blocked() {
+            self.say(why, true, cx);
+            return;
+        }
+        let switched = pmm_db::sorting::switch_face_model(&mut self.db.lock().unwrap());
+        match switched {
+            Ok(true) => {
+                self.say(
+                    "新しい顔のモデルに切り替えました。候補を作り直します".into(),
+                    false,
+                    cx,
+                );
+                self.reload(cx);
+                self.start_chain("切り替えのあとの作り直し", &SWITCH_STEPS, cx);
+            }
+            Ok(false) => self.say("もう新しい顔のモデルです".into(), false, cx),
+            Err(e) => self.say(format!("顔のモデルを切り替えられません: {e}"), true, cx),
+        }
+    }
+
+    /// Moves the chain on when its job ended: to the next step when it is done, else stops there.
     fn chain_on(&mut self, cx: &mut Context<Self>) {
         let Some(chain) = &mut self.chain else {
             return;
@@ -649,7 +703,7 @@ impl Session {
 
     fn stop_chain(&mut self, why: String) {
         if let Some(c) = self.chain.as_mut().filter(|c| c.running()) {
-            let label = ALL_STEPS.get(c.at).map_or("", |s| s.label());
+            let label = c.steps.get(c.at).map_or("", |s| s.label());
             c.state = ChainState::Stopped(format!("{label}で止まりました（{why}）"));
         }
     }
@@ -659,7 +713,7 @@ impl Session {
         let Some(chain) = self.chain.as_mut().filter(|c| c.running()) else {
             return;
         };
-        let Some(&step) = ALL_STEPS.get(chain.at) else {
+        let Some(&step) = chain.steps.get(chain.at) else {
             chain.state = ChainState::Done;
             cx.notify();
             return;

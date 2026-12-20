@@ -41,7 +41,7 @@ from pmm_worker.people.faces import FaceSet, load_faces, open_store
 from pmm_worker.people.scenes import load_scenes
 from pmm_worker.protocol import Emitter
 
-MODELS = (("old", "face", "今のモデル"), ("new", "face_kprpe", "新しいモデル"))  # (key, kind, label)
+MODELS = (("old", "face", "古いモデル"), ("new", "face_kprpe", "新しいモデル"))  # (key, kind, label)
 SCENE_RIGHT = 0.8  # the share of right answers the scene's likeness is looked up for
 # neighbours looked at per vector, until one of another content comes: a video has up to 120 frames of its own
 PASSES = (192, 1024)
@@ -203,7 +203,7 @@ def compare_models(
     sets: dict[str, FaceSet] = {}
     for key, kind, _ in MODELS:
         with open_store(conn, data_dir, kind) as store:
-            sets[key] = load_faces(conn, store, settings.faces, files.done, kind)
+            sets[key] = load_faces(conn, store, settings.faces, files.done)
         cancel.check()
     sets, drop = _same_faces(sets)
     files.done -= drop

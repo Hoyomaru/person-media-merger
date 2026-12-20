@@ -40,6 +40,7 @@ class Env:
         self.root, self.data_dir, self.out = root, data_dir, out
         self.settings = config.load({"roots": [{"name": ROOT, "path": str(root), "kind": "person"}]})
         self.conn = db.open_db(data_dir)
+        db.set_made_face_model(self.conn, "buffalo_l")  # `analyse` writes faces.emb_*
         self.conn.row_factory = sqlite3.Row
         self.faces: dict[str, list[tuple[str, float]]] = {}  # rel path -> (person, det_score)
 
