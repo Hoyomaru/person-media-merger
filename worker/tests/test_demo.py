@@ -114,7 +114,8 @@ def test_the_database_holds_together(made):
         # nothing is left to check, and the owner's group and sort folders are as set
         assert {r for r, v in roles.items() if v[2]} == set()
         assert roles[demo.GROUP][0] == "group" and roles[demo.MIXED][0] == roles[demo.SORT][0] == "sort"
-        # every face has its feature vector
+        # every face has its feature vector, in the place of the model the database names
+        assert conn.execute("SELECT value FROM meta WHERE key = 'face_model'").fetchone() == ("buffalo_l",)
         assert conn.execute("SELECT COUNT(*) FROM faces WHERE emb_shard IS NULL").fetchone() == (0,)
         # the sidecar was taken for one by scan
         (parent,) = conn.execute("SELECT parent_id FROM files WHERE kind = 'sidecar'").fetchone()

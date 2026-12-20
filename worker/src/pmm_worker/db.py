@@ -10,7 +10,7 @@ from typing import Any
 from pmm_worker.errors import ExitCode, WorkerError
 from pmm_worker.protocol import now_ts
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 # the files `analyze` works on (a WHERE clause on `files`)
 PENDING_MEDIA = "kind IN ('image','video') AND present=1 AND analysis_state='pending'"
 DB_NAME = "pmm.sqlite"
@@ -39,6 +39,12 @@ def create_db(path: Path) -> sqlite3.Connection:
     conn = connect(path, create=True)
     conn.executescript("BEGIN IMMEDIATE;\n" + schema_sql() + "\nCOMMIT;")
     return conn
+
+
+def set_made_face_model(conn: sqlite3.Connection, model: str) -> None:
+    """meta.face_model of a database this process is making (migrate, demo): the model of the vectors put into it. In an
+    existing database only the app changes it."""
+    conn.execute("UPDATE meta SET value = ? WHERE key = 'face_model'", (model,))
 
 
 def read_schema_version(conn: sqlite3.Connection) -> str | None:

@@ -1,5 +1,35 @@
 {
  "tables": {
+  "face_vecs": [
+   {
+    "name": "face_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "kind",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 2
+   },
+   {
+    "name": "shard",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "row",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   }
+  ],
   "faces": [
    {
     "name": "id",
@@ -410,6 +440,36 @@
     "name": "stats_at",
     "type": "TEXT",
     "notnull": false,
+    "default": null,
+    "pk": 0
+   }
+  ],
+  "frame_vecs": [
+   {
+    "name": "frame_id",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 1
+   },
+   {
+    "name": "kind",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 2
+   },
+   {
+    "name": "shard",
+    "type": "INTEGER",
+    "notnull": true,
+    "default": null,
+    "pk": 0
+   },
+   {
+    "name": "row",
+    "type": "INTEGER",
+    "notnull": true,
     "default": null,
     "pk": 0
    }
@@ -1232,6 +1292,16 @@
     "file_id"
    ]
   },
+  "sqlite_autoindex_face_vecs_1": {
+   "table": "face_vecs",
+   "unique": true,
+   "origin": "pk",
+   "partial": false,
+   "columns": [
+    "face_id",
+    "kind"
+   ]
+  },
   "sqlite_autoindex_files_1": {
    "table": "files",
    "unique": true,
@@ -1250,6 +1320,16 @@
    "columns": [
     "root",
     "rel_dir"
+   ]
+  },
+  "sqlite_autoindex_frame_vecs_1": {
+   "table": "frame_vecs",
+   "unique": true,
+   "origin": "pk",
+   "partial": false,
+   "columns": [
+    "frame_id",
+    "kind"
    ]
   },
   "sqlite_autoindex_frames_1": {
