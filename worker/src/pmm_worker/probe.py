@@ -2,7 +2,8 @@
 and memory and how long each model takes to load and to run once. Reads the models only; writes nothing.
 
 The model files are checked before anything heavy is imported, so a missing model is a quick exit code 4 (and
-InsightFace never gets the chance to download buffalo_l into models_dir).
+InsightFace never gets the chance to download buffalo_l into models_dir). The newer models' files may be missing: they
+are copied into models_dir later than the app is updated (models plan 3.19), so that is only a warning.
 """
 
 import subprocess
@@ -30,6 +31,22 @@ def model_files(models_dir: Path, use_fp16: bool) -> dict[str, list[Path]]:
         "face": [face_dir / name for name in FACE_FILES],
         "dino": [models_dir / "dinov2-small" / ("model_fp16.onnx" if use_fp16 else "model.onnx")],
     }
+
+
+def new_model_files(models_dir: Path) -> dict[str, list[Path]]:
+    """The files of the models plan's models (docs/rewrite-models-plan.md)."""
+    dinov3 = models_dir / "dinov3-base"
+    return {
+        "face_kprpe": [models_dir / "adaface-vitb-kprpe-wf12m" / "model.onnx"],
+        "siglip2": [models_dir / "siglip2-base" / "model.onnx"],
+        "dinov3": [dinov3 / "model.onnx", dinov3 / "model.onnx_data"],
+    }
+
+
+def missing_new_models(models_dir: Path) -> dict[str, list[Path]]:
+    """The newer models that cannot be loaded, each with its files that are not there."""
+    files = new_model_files(models_dir)
+    return {name: gone for name, paths in files.items() if (gone := [p for p in paths if not p.is_file()])}
 
 
 @dataclass(frozen=True)
@@ -77,13 +94,16 @@ def _gpu() -> dict[str, Any] | None:
 def _models(models_dir: Path, use_fp16: bool) -> dict[str, Model]:
     import numpy as np
 
-    from pmm_worker.analysis.models import load_dino, load_face_model
+    from pmm_worker.analysis.models import load_dino, load_dinov3, load_face_model, load_kprpe, load_siglip2
 
+    blank = np.zeros((224, 224, 3), dtype=np.uint8)
+    points = np.array([[80, 90], [144, 90], [112, 125], [86, 160], [138, 160]], dtype=np.float32)
     return {
         "face": Model(lambda: load_face_model(models_dir), lambda m: m.detect(np.zeros((640, 640, 3), dtype=np.uint8))),
-        "dino": Model(
-            lambda: load_dino(models_dir, use_fp16), lambda m: m.embed([np.zeros((224, 224, 3), dtype=np.uint8)])
-        ),
+        "dino": Model(lambda: load_dino(models_dir, use_fp16), lambda m: m.embed([blank])),
+        "face_kprpe": Model(lambda: load_kprpe(models_dir), lambda m: m.embed(blank, [points])),
+        "siglip2": Model(lambda: load_siglip2(models_dir), lambda m: m.embed([blank])),
+        "dinov3": Model(lambda: load_dinov3(models_dir), lambda m: m.embed([blank])),
     }
 
 
@@ -123,6 +143,10 @@ def probe(
     """Returns the `result` summary; a missing model is exit code 4, no CUDA exit code 2."""
     emit.phase("check", "モデルファイルと CUDA の確認", None)
     check_model_files(models_dir, use_fp16)
+    missing = missing_new_models(models_dir)
+    if missing:
+        names = "、".join(str(p.relative_to(models_dir)) for paths in missing.values() for p in paths)
+        emit.item("warn", f"新しいモデルのファイルがまだありません（{models_dir}）: {names}")
     pyav = _pyav(emit)
     cancel.check()
     providers = machine.providers()
@@ -134,7 +158,7 @@ def probe(
             f"available providers: {providers}",
         )
     gpu = machine.gpu()
-    models = machine.models(models_dir, use_fp16)
+    models = {name: m for name, m in machine.models(models_dir, use_fp16).items() if name not in missing}
     emit.phase("load_models", "モデルを読み込み中", len(models))
     timings: dict[str, dict[str, float]] = {}
     for done, (name, model) in enumerate(models.items(), start=1):
@@ -155,4 +179,5 @@ def probe(
         "gpu": gpu,
         "pyav": pyav,
         "models": timings,
+        "missing_models": sorted(missing),
     }
