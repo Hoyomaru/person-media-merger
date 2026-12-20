@@ -47,14 +47,14 @@ def test_kprpe_gets_rgb_faces_and_their_points_in_batches():
     session = Session(512)
     rgb = np.full((300, 300, 3), (255, 0, 51), np.uint8)
     kps = face_align.arcface_dst + 60
-    got = KprpeModel(session).embed(rgb, [kps] * 33)
+    got = KprpeModel(session).embed([(rgb, kps)] * 33)
     assert got.shape == (33, 512) and got.dtype == np.float32
     np.testing.assert_allclose(np.linalg.norm(got, axis=1), 1, atol=1e-6)
     assert [f["input"].shape for f in session.feeds] == [(32, 3, 112, 112), (1, 3, 112, 112)]
     first = session.feeds[0]
     np.testing.assert_allclose(first["input"][0, :, 56, 56], [1, -1, -0.6], atol=1e-6)
     np.testing.assert_allclose(first["keypoints"][0], face_align.arcface_dst / 112, atol=1e-4)
-    assert KprpeModel(session).embed(rgb, []).shape == (0, 512)
+    assert KprpeModel(session).embed([]).shape == (0, 512)
 
 
 def test_a_scene_model_gets_rgb_squares():
@@ -90,7 +90,7 @@ def models_dir() -> Path:
     models = os.environ.get("PMM_MODELS_DIR")
     if not models:
         pytest.skip("PMM_MODELS_DIR (a copy of the models folder) is not set")
-    if missing := probe.missing_new_models(Path(models)):
+    if missing := probe.missing_models(Path(models)):
         pytest.skip(f"PMM_MODELS_DIR lacks {sorted(missing)}")
     return Path(models)
 
@@ -128,7 +128,7 @@ def test_the_real_kprpe_model(models_dir):
     assert len(faces) >= 4
     kps = [f.kps for f in faces]
     model = load_kprpe(models_dir)
-    v = model.embed(rgb, kps)
+    v = model.embed([(rgb, k) for k in kps])
     assert v.shape == (len(faces), 512)
     np.testing.assert_allclose(np.linalg.norm(v, axis=1), 1, atol=1e-5)
 
@@ -142,7 +142,7 @@ def test_the_real_kprpe_model(models_dir):
 
     # the same people on a smaller copy are themselves, not each other
     half = cv2.resize(rgb, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-    sims = v @ model.embed(half, [k / 2 for k in kps]).T
+    sims = v @ model.embed([(half, k / 2) for k in kps]).T
     assert (sims.argmax(1) == np.arange(len(faces))).all() and sims.diagonal().min() > 0.6
 
     # the points matter, and so does which of them is which: left and right changed over gives another answer

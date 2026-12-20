@@ -1,7 +1,8 @@
-"""onnxruntime-gpu wrappers: InsightFace (buffalo_l), AdaFace ViT-B KPRPE, SigLIP2-base, DINOv3-base and DINOv2-small.
+"""onnxruntime-gpu wrappers: InsightFace (buffalo_l), AdaFace ViT-B KPRPE, SigLIP2-base and DINOv3-base.
 
-InsightFace and DINOv2 are carried over from the old pmm's pmm/analysis/models.py (design doc 4.1). The other three
-are the models plan's (docs/rewrite-models-plan.md): KPRPE takes over from buffalo_l's w600k_r50, DINOv3 from DINOv2.
+InsightFace is carried over from the old pmm's pmm/analysis/models.py (design doc 4.1). The other three are the models
+plan's (docs/rewrite-models-plan.md): KPRPE takes over from buffalo_l's recognition model (w600k_r50), while its
+detection and pose models stay in use.
 
 All sessions are created with the CUDA execution provider only. There is no CPU fallback:
 if CUDA is unavailable a ``RuntimeError("CUDA not available")`` is raised. The one exception is the face model
@@ -25,7 +26,6 @@ CUDA = "CUDAExecutionProvider"
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 _HALF = np.array([0.5, 0.5, 0.5], dtype=np.float32)
-_DINO_SIZE = 224
 FACE_SIDE = 112  # an aligned face
 SCENE_SIDE = 224
 FACE_BATCH = 32
@@ -64,7 +64,7 @@ def _make_session(path: Path) -> ort.InferenceSession:
 class RawFace:
     bbox: tuple[float, float, float, float]
     det_score: float
-    embedding: np.ndarray  # float32, 512, L2-normalized
+    embedding: np.ndarray | None  # buffalo_l's: float32, 512, L2-normalized; None without its recognition model
     pose: tuple[float, float, float]  # pitch, yaw, roll
     kps: np.ndarray  # float32, 5x2, picture pixels: the eye, the other eye, nose, mouth corners (left first as seen)
 
@@ -83,7 +83,7 @@ class FaceModel:
                 RawFace(
                     bbox=(x1, y1, x2, y2),
                     det_score=float(f.det_score),
-                    embedding=np.asarray(f.normed_embedding, dtype=np.float32),
+                    embedding=None if f.embedding is None else np.asarray(f.normed_embedding, dtype=np.float32),
                     pose=(pitch, yaw, roll),
                     kps=np.asarray(f.kps, dtype=np.float32),
                 )
@@ -94,8 +94,9 @@ class FaceModel:
 CPU = "CPUExecutionProvider"
 
 
-def load_face_model(models_dir: Path, gpu: bool = True) -> FaceModel:
-    """gpu=False (stage 1c-3 search, when the GPU is busy or missing): the same model on the CPU only."""
+def load_face_model(models_dir: Path, gpu: bool = True, recognition: bool = True) -> FaceModel:
+    """gpu=False (stage 1c-3 search, when the GPU is busy or missing): the same model on the CPU only.
+    recognition=False: only find the faces and their pose (w600k_r50.onnx need not be there)."""
     if gpu:
         _require_cuda_available()
     from insightface.app import FaceAnalysis
@@ -106,7 +107,7 @@ def load_face_model(models_dir: Path, gpu: bool = True) -> FaceModel:
             name="buffalo_l",
             root=str(Path(models_dir) / "insightface"),
             providers=[CUDA] if gpu else [CPU],
-            allowed_modules=["detection", "recognition", "landmark_3d_68"],
+            allowed_modules=["detection", "landmark_3d_68", *(["recognition"] if recognition else [])],
         )
         app.prepare(ctx_id=0 if gpu else -1, det_size=(640, 640))
     if gpu:
@@ -136,10 +137,10 @@ class KprpeModel:
     def __init__(self, session: ort.InferenceSession) -> None:
         self.session = session
 
-    def embed(self, rgb: np.ndarray, kps: list[np.ndarray]) -> np.ndarray:
-        """One row per face of the picture (kps: RawFace.kps), float32, L2-normalized."""
-        faces = [align_face(rgb, k) for k in kps]
-        return self.embed_aligned([c for c, _ in faces], [p for _, p in faces])
+    def embed(self, faces: list[tuple[np.ndarray, np.ndarray]]) -> np.ndarray:
+        """One row per face, given as its picture and its RawFace.kps there; float32, L2-normalized."""
+        aligned = [align_face(rgb, kps) for rgb, kps in faces]
+        return self.embed_aligned([c for c, _ in aligned], [p for _, p in aligned])
 
     def embed_aligned(self, crops: list[np.ndarray], points: list[np.ndarray]) -> np.ndarray:
         parts = [np.zeros((0, KPRPE_DIM), dtype=np.float32)]
@@ -189,43 +190,3 @@ def load_siglip2(models_dir: Path) -> SceneModel:
 def load_dinov3(models_dir: Path) -> SceneModel:
     session = _make_session(Path(models_dir) / "dinov3-base" / "model.onnx")
     return SceneModel(session, _IMAGENET_MEAN, _IMAGENET_STD, DINOV3_DIM)
-
-
-class DinoModel:
-    def __init__(self, session: ort.InferenceSession) -> None:
-        self.session = session
-        inp = session.get_inputs()[0]
-        self._input_name = inp.name
-        self._dtype = np.float16 if inp.type == "tensor(float16)" else np.float32
-        self._output_names = [o.name for o in session.get_outputs()]
-
-    @staticmethod
-    def _preprocess(rgb: np.ndarray) -> np.ndarray:
-        h, w = rgb.shape[:2]
-        scale = _DINO_SIZE / min(h, w)
-        nh = max(_DINO_SIZE, round(h * scale))
-        nw = max(_DINO_SIZE, round(w * scale))
-        img = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_AREA)
-        top = (nh - _DINO_SIZE) // 2
-        left = (nw - _DINO_SIZE) // 2
-        img = img[top : top + _DINO_SIZE, left : left + _DINO_SIZE]
-        x = (img.astype(np.float32) / 255.0 - _IMAGENET_MEAN) / _IMAGENET_STD
-        return x.transpose(2, 0, 1)
-
-    def embed(self, batch_rgb: list[np.ndarray]) -> np.ndarray:
-        if len(batch_rgb) == 0:
-            return np.zeros((0, 384), dtype=np.float32)
-        x = np.stack([self._preprocess(im) for im in batch_rgb]).astype(self._dtype)
-        outputs = dict(zip(self._output_names, self.session.run(None, {self._input_name: x}), strict=True))
-        if "pooler_output" in outputs:
-            emb = outputs["pooler_output"]
-        else:
-            emb = outputs["last_hidden_state"][:, 0, :]
-        emb = np.asarray(emb, dtype=np.float32)
-        norms = np.linalg.norm(emb, axis=1, keepdims=True)
-        return emb / np.maximum(norms, 1e-12)
-
-
-def load_dino(models_dir: Path, fp16: bool) -> DinoModel:
-    name = "model_fp16.onnx" if fp16 else "model.onnx"
-    return DinoModel(_make_session(Path(models_dir) / "dinov2-small" / name))

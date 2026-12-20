@@ -11,6 +11,7 @@ from pmm_worker.errors import ExitCode, WorkerError
 from pmm_worker.protocol import now_ts
 
 SCHEMA_VERSION = "3"
+FACE_MODELS = ("buffalo_l", "face_kprpe")
 # the files `analyze` works on (a WHERE clause on `files`)
 PENDING_MEDIA = "kind IN ('image','video') AND present=1 AND analysis_state='pending'"
 DB_NAME = "pmm.sqlite"
@@ -39,6 +40,15 @@ def create_db(path: Path) -> sqlite3.Connection:
     conn = connect(path, create=True)
     conn.executescript("BEGIN IMMEDIATE;\n" + schema_sql() + "\nCOMMIT;")
     return conn
+
+
+def face_model(conn: sqlite3.Connection) -> str:
+    """meta.face_model: whose face vectors the candidates are made from (schema/pmm.sql)."""
+    row = conn.execute("SELECT value FROM meta WHERE key = 'face_model'").fetchone()
+    value = None if row is None else row[0]
+    if value not in FACE_MODELS:
+        raise WorkerError(ExitCode.FAILED, "db", "DB の顔のモデルの記録が読めません", f"meta.face_model: {value!r}")
+    return value
 
 
 def set_made_face_model(conn: sqlite3.Connection, model: str) -> None:

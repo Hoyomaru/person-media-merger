@@ -31,7 +31,7 @@ class Models:
     """The model settings of [analysis]: all that `probe` needs (it runs before any root is set up)."""
 
     dir: str  # models_dir as written: empty means <data_dir>\models (design doc 12, Q12)
-    use_fp16: bool
+    use_fp16: bool  # was for DINOv2: nothing uses it any more (kept until M5 so that a written pmm.toml still loads)
 
     def path(self, data_dir: Path) -> Path:
         """Where the face and scene models are."""

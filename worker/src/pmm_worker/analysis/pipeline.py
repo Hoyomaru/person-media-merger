@@ -1,4 +1,4 @@
-"""Concurrent, resumable analysis: read every media file once, store hashes, DINOv2 vectors and faces.
+"""Concurrent, resumable analysis: read every media file once, store hashes, faces, and their and the frames' vectors.
 
 Stages, connected by bounded queues (so in-flight memory stays limited):
 
@@ -30,6 +30,8 @@ Carried over from the old pmm (design doc 4.1). What changed: progress goes out 
 `progress`, an `item` per error or retry) instead of callbacks; a cancel request stops the run between two files and
 keeps what was written; the timings go into the result instead of a bench report under data_dir/reports; a file whose
 row or size/mtime changed between being read and being written is left pending instead (design doc 5.3).
+The vectors are the models plan's (docs/rewrite-models-plan.md 3.17): `Models` says which are made. DINOv2's are not
+made any more (frames.dino_* stays NULL).
 """
 
 from __future__ import annotations
@@ -42,9 +44,10 @@ import queue
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import CancelledError, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -60,12 +63,12 @@ from pmm_worker import db
 from pmm_worker.analysis.features import face_quality, phash64_of_crop
 from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.analysis.thumbs import image_thumb_jpeg, video_grid_jpeg, write_thumb
-from pmm_worker.dims import DINO_DIM, FACE_DIM
+from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
 from pmm_worker.fs.fingerprint import image_fp_from_bytes, video_fp
 from pmm_worker.media.frames import iter_keyframes, probe_video, remove_letterbox, sample_times
 
 if TYPE_CHECKING:  # keep onnxruntime out of the spawned decode workers
-    from pmm_worker.analysis.models import DinoModel, FaceModel
+    from pmm_worker.analysis.models import FaceModel, KprpeModel, RawFace, SceneModel
     from pmm_worker.cancel import CancelWatch
     from pmm_worker.config import Settings
     from pmm_worker.protocol import Emitter
@@ -73,7 +76,7 @@ if TYPE_CHECKING:  # keep onnxruntime out of the spawned decode workers
 pillow_heif.register_heif_opener()
 
 MAX_SIDE = 1280  # decoded frames are downscaled to this long side before crossing processes
-DINO_BATCH = 32
+SCENE_BATCH = 32
 POLL_S = 0.2
 
 _TRANSIENT_ERRNOS = {
@@ -97,14 +100,31 @@ _TRANSIENT_ERRNOS = {
 }
 
 
-@dataclass
+@dataclass(frozen=True)
+class NewModels:
+    """The models plan's: they run together or not at all."""
+
+    kprpe: KprpeModel
+    siglip2: SceneModel
+    dinov3: SceneModel
+
+
+@dataclass(frozen=True)
 class Models:
-    face: FaceModel
-    dino: DinoModel
+    face: FaceModel  # finds the faces
+    old_face: bool  # keep its own (buffalo_l's) vectors too: until the switch, the candidates are made from them
+    new: NewModels | None  # None: their files are not in models_dir yet
+
+    @property
+    def kinds(self) -> tuple[str, ...]:
+        """The kinds of vectors every analyzed file gets."""
+        new = (*FACE_VEC_DIMS, *FRAME_VEC_DIMS) if self.new is not None else ()
+        return (("face",) if self.old_face else ()) + new
 
 
 MAX_MODEL_FAILURES = 3
 PROBE_SIZE = 224  # gray test image used to tell a broken GPU from a bad file
+PROBE_KPS = np.array([[80, 90], [144, 90], [112, 125], [86, 160], [138, 160]], np.float32)  # where a face could be
 
 
 class AnalysisAborted(RuntimeError):
@@ -286,14 +306,12 @@ class _FaceRes:
     pitch: float
     yaw: float
     roll: float
-    embedding: np.ndarray
 
 
 @dataclass
 class _FrameRes:
     pts: float | None
     phash: int
-    dino: np.ndarray
     faces: list[_FaceRes]
 
 
@@ -306,6 +324,8 @@ class _Result:
     full_hash: str | None = None
     decoded: DecodeOut | None = None
     frames: list[_FrameRes] = field(default_factory=list)
+    # by kind, a row per frame, or per face in the order of the frames
+    vecs: dict[str, np.ndarray] = field(default_factory=dict)
     thumb: bytes | None = None
     thumb_error: str = ""
 
@@ -330,8 +350,10 @@ class _Stats:
             "decode_frames": 0.0,
             "face_s": 0.0,
             "face_frames": 0.0,
-            "dino_s": 0.0,
-            "dino_frames": 0.0,
+            "kprpe_s": 0.0,
+            "kprpe_faces": 0.0,
+            "siglip2_s": 0.0,
+            "dinov3_s": 0.0,
         }
 
     def add(self, **kw: float) -> None:
@@ -541,7 +563,7 @@ class _Pipeline:
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
 
-    # -- stage 3: phash, DINOv2, faces, thumbnail
+    # -- stage 3: phash, faces, vectors, thumbnail
     def _gpu_step(self) -> bool:
         try:
             job, fp, fh, out = self.gpu_q.get(timeout=POLL_S)
@@ -568,10 +590,11 @@ class _Pipeline:
     def _analyze_frames(self, job: _Job, fp, fh, out: DecodeOut) -> _Result:
         frames: list[_FrameRes] = []
         crops: list[np.ndarray] = []
+        found: list[tuple[np.ndarray, RawFace]] = []  # every face with the frame it is in
         tf = 0.0
         for fr in out.frames:
             rgb = fr.rgb
-            crop = remove_letterbox(rgb)[0]  # DINOv2 and phash see the letterbox-free frame
+            crop = remove_letterbox(rgb)[0]  # the scene models and phash see the letterbox-free frame
             crops.append(crop)
             ph = phash64_of_crop(crop)
             t0 = time.perf_counter()
@@ -585,25 +608,11 @@ class _Pipeline:
                 px, blur = face_quality(rgb, f.bbox)
                 x1, y1, x2, y2 = (float(v) * fr.scale for v in f.bbox)
                 pitch, yaw, roll = f.pose
-                faces.append(
-                    _FaceRes((x1, y1, x2, y2), f.det_score, px * fr.scale, blur, pitch, yaw, roll, f.embedding)
-                )
-            frames.append(_FrameRes(fr.pts, ph, np.empty(0, np.float32), faces))
-        t0 = time.perf_counter()
-        try:
-            parts = [self.models.dino.embed(crops[i : i + DINO_BATCH]) for i in range(0, len(crops), DINO_BATCH)]
-        except Exception as e:
-            raise _ModelFailure(_reason("DINO model", e)) from e
-        vecs = np.concatenate(parts) if parts else np.zeros((0, DINO_DIM), np.float32)
-        td = time.perf_counter() - t0
-        if vecs.shape != (len(frames), DINO_DIM):
-            raise ValueError(f"DINO returned shape {vecs.shape}")
-        for f, v in zip(frames, vecs, strict=True):
-            f.dino = v
-            for face in f.faces:
-                if face.embedding.shape != (FACE_DIM,):
-                    raise ValueError(f"face embedding has shape {face.embedding.shape}")
-        self.stats.add(face_s=tf, face_frames=len(frames), dino_s=td, dino_frames=len(frames))
+                faces.append(_FaceRes((x1, y1, x2, y2), f.det_score, px * fr.scale, blur, pitch, yaw, roll))
+                found.append((rgb, f))
+            frames.append(_FrameRes(fr.pts, ph, faces))
+        self.stats.add(face_s=tf, face_frames=len(frames))
+        vecs = self._vectors(crops, found)
         thumb_error = ""
         try:
             thumb = (
@@ -614,7 +623,41 @@ class _Pipeline:
         except Exception as e:  # noqa: BLE001 - a missing thumbnail must not fail the analysis, but it is reported
             thumb = None
             thumb_error = _reason("thumbnail failed", e)
-        return _Result(job, "ok", fp=fp, full_hash=fh, decoded=out, frames=frames, thumb=thumb, thumb_error=thumb_error)
+        return _Result(
+            job, "ok", fp=fp, full_hash=fh, decoded=out, frames=frames, vecs=vecs, thumb=thumb, thumb_error=thumb_error
+        )
+
+    def _vectors(self, crops: list[np.ndarray], found: list[tuple[np.ndarray, RawFace]]) -> dict[str, np.ndarray]:
+        """The file's vectors by kind (Models.kinds): a row per frame, or per face."""
+        vecs: dict[str, np.ndarray] = {}
+        if self.models.old_face:
+            embs = [f.embedding for _, f in found]
+            vecs["face"] = np.stack(embs) if embs else np.zeros((0, KIND_DIMS["face"]), np.float32)
+        new = self.models.new
+        if new is not None:
+            faces = [(rgb, f.kps) for rgb, f in found]
+            vecs["face_kprpe"] = self._timed("kprpe", lambda: new.kprpe.embed(faces))
+            self.stats.add(kprpe_faces=len(faces))
+            for kind, model in (("siglip2", new.siglip2), ("dinov3", new.dinov3)):
+                vecs[kind] = self._timed(kind, lambda model=model: _in_batches(model, crops))
+        for kind, v in vecs.items():
+            want = (len(crops) if kind in FRAME_VEC_DIMS else len(found), KIND_DIMS[kind])
+            if v.shape != want:
+                raise ValueError(f"{kind} returned shape {v.shape}, not {want}")
+        return vecs
+
+    def _timed(self, name: str, run: Callable[[], np.ndarray]) -> np.ndarray:
+        t0 = time.perf_counter()
+        try:
+            out = run()
+        except Exception as e:
+            raise _ModelFailure(_reason(f"{name} model", e)) from e
+        self.stats.add(**{f"{name}_s": time.perf_counter() - t0})
+        return out
+
+
+def _in_batches(model: SceneModel, crops: list[np.ndarray]) -> np.ndarray:
+    return np.concatenate([model.embed(crops[i : i + SCENE_BATCH]) for i in range(0, len(crops), SCENE_BATCH)])
 
 
 # ---------------------------------------------------------------- writer (calling thread)
@@ -622,9 +665,9 @@ class _Pipeline:
 
 class _Writer:
     def __init__(
-        self, conn: sqlite3.Connection, data_dir: Path, emit: Emitter, dino: FeatureStore, face: FeatureStore
+        self, conn: sqlite3.Connection, data_dir: Path, emit: Emitter, stores: Mapping[str, FeatureStore]
     ) -> None:
-        self.conn, self.data_dir, self.emit, self.dino, self.face = conn, data_dir, emit, dino, face
+        self.conn, self.data_dir, self.emit, self.stores = conn, data_dir, emit, stores  # stores: by kind
 
     def _error(self, job: _Job, message: str) -> None:
         self.emit.item("error", message, file_id=job.id, path=job.path)
@@ -642,10 +685,9 @@ class _Writer:
         try:
             self.conn.rollback()
         finally:
-            try:
-                self.dino.discard()
-            finally:
-                self.face.discard()
+            with ExitStack() as stack:  # every store, even when one fails
+                for store in self.stores.values():
+                    stack.callback(store.discard)
 
     def _unchanged(self, job: _Job) -> bool:
         """Inside the write transaction (so a scan cannot slip in between): is this still the file that was read?
@@ -731,21 +773,22 @@ class _Writer:
         conn.execute("UPDATE files SET model_failures=0 WHERE id=?", (job.id,))  # it works now: forget old strikes
         conn.execute("DELETE FROM faces WHERE file_id=?", (job.id,))  # re-analysis: faces, then frames (FK order)
         conn.execute("DELETE FROM frames WHERE file_id=?", (job.id,))
-        dino_locs = self.dino.append(np.stack([f.dino for f in r.frames]))
-        embs = [face.embedding for f in r.frames for face in f.faces]
-        face_locs = self.face.append(np.stack(embs)) if embs else []
+        # the place of each vector: (shard, row) per frame or per face. A kind without a store is a bug: KeyError
+        locs = {kind: self.stores[kind].append(v) if len(v) else [] for kind, v in r.vecs.items()}
         k = 0
         for idx, f in enumerate(r.frames):
-            shard, row = dino_locs[idx]
             frame_id = conn.execute(
-                "INSERT INTO frames (file_id, idx, pts, phash, dino_shard, dino_row) VALUES (?,?,?,?,?,?)",
-                (job.id, idx, f.pts, f.phash, shard, row),
+                "INSERT INTO frames (file_id, idx, pts, phash) VALUES (?,?,?,?)", (job.id, idx, f.pts, f.phash)
             ).lastrowid
-            for face in f.faces:
-                eshard, erow = face_locs[k]
-                k += 1
-                x1, y1, x2, y2 = face.bbox
+            for kind in FRAME_VEC_DIMS.keys() & locs.keys():
                 conn.execute(
+                    "INSERT INTO frame_vecs (frame_id, kind, shard, row) VALUES (?,?,?,?)",
+                    (frame_id, kind, *locs[kind][idx]),
+                )
+            for face in f.faces:
+                eshard, erow = locs["face"][k] if "face" in locs else (None, None)
+                x1, y1, x2, y2 = face.bbox
+                face_id = conn.execute(
                     "INSERT INTO faces (file_id, frame_id, x1, y1, x2, y2, det_score, face_px, blur, yaw, pitch, roll,"
                     " emb_shard, emb_row) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
@@ -764,9 +807,15 @@ class _Writer:
                         eshard,
                         erow,
                     ),
-                )
-        self.dino.commit()
-        self.face.commit()
+                ).lastrowid
+                for kind in FACE_VEC_DIMS.keys() & locs.keys():
+                    conn.execute(
+                        "INSERT INTO face_vecs (face_id, kind, shard, row) VALUES (?,?,?,?)",
+                        (face_id, kind, *locs[kind][k]),
+                    )
+                k += 1
+        for store in self.stores.values():
+            store.commit()
         conn.execute(
             "UPDATE files SET fp=COALESCE(?, fp), full_hash=COALESCE(?, full_hash), width=?, height=?, duration=?,"
             " codec=?, keyframe_interval_s=?, frame_interval_s=?, audio_bps=?, analysis_state='done',"
@@ -825,7 +874,9 @@ def _final_timings(stats: _Stats, wall: float, files: int) -> dict[str, float]:
     v["read_mb_per_s"] = rate(v["read_mb"], v["read_s"])  # image bytes only; video fingerprints are fp_s
     v["decode_frames_per_s"] = rate(v["decode_frames"], v["decode_s"])
     v["face_frames_per_s"] = rate(v["face_frames"], v["face_s"])
-    v["dino_frames_per_s"] = rate(v["dino_frames"], v["dino_s"])
+    v["kprpe_faces_per_s"] = rate(v["kprpe_faces"], v["kprpe_s"])
+    v["siglip2_frames_per_s"] = rate(v["face_frames"], v["siglip2_s"])
+    v["dinov3_frames_per_s"] = rate(v["face_frames"], v["dinov3_s"])
     return v
 
 
@@ -859,12 +910,15 @@ def _raise_fatal(pipe: _Pipeline, writer: _Writer, report: AnalyzeReport) -> Non
 
 
 def _probe_models(models: Models) -> None:
-    """Run both models on a plain gray image before any file is touched. If they fail here the GPU
+    """Run every model on a plain gray image before any file is touched. If they fail here the GPU
     itself is broken, so the run stops without counting a model failure against any file."""
     probe = np.full((PROBE_SIZE, PROBE_SIZE, 3), 128, np.uint8)
     try:
         models.face.detect(probe)
-        models.dino.embed([probe])
+        if models.new is not None:
+            models.new.kprpe.embed([(probe, PROBE_KPS)])
+            models.new.siglip2.embed([probe])
+            models.new.dinov3.embed([probe])
     except Exception as e:
         raise AnalysisAborted(
             f"GPU inference failed on a plain test image (no file is blamed): {_reason('probe', e)}"
@@ -896,11 +950,9 @@ def analyze(
     stats = _Stats()
     t_start = time.perf_counter()
     feats = Path(data_dir) / "features"
-    with (
-        FeatureStore(conn, feats / "dino", "dino", DINO_DIM) as dino_store,
-        FeatureStore(conn, feats / "face", "face", FACE_DIM) as face_store,
-    ):
-        writer = _Writer(conn, Path(data_dir), emit, dino_store, face_store)
+    with ExitStack() as stack:
+        stores = {k: stack.enter_context(FeatureStore(conn, feats / k, k, KIND_DIMS[k])) for k in models.kinds}
+        writer = _Writer(conn, Path(data_dir), emit, stores)
         pipe = _Pipeline(settings, models, jobs, stats)
         try:
             pipe.start()

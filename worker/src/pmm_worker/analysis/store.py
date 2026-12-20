@@ -11,12 +11,12 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from typing import Literal
 from collections.abc import Iterator
 
 import numpy as np
 
 _SUFFIX = ".f16"
+KINDS = ("dino", "face", "face_kprpe", "siglip2", "dinov3")  # as in feature_shards' CHECK
 _LOCK_TRIES, _LOCK_WAIT_S = 10, 0.05  # a writer waits up to about half a second for a brief lock
 _LOCK_NAME = ".writer.lock"
 
@@ -54,12 +54,12 @@ class FeatureStore:
         self,
         conn: sqlite3.Connection,
         root_dir: Path,
-        kind: Literal["dino", "face"],
+        kind: str,
         dim: int,
         shard_rows: int = 262144,
         read_only: bool = False,
     ):
-        if kind not in ("dino", "face"):
+        if kind not in KINDS:
             raise ValueError(f"unknown kind {kind!r}")
         if not isinstance(dim, int) or dim <= 0:
             raise ValueError("dim must be a positive int")
