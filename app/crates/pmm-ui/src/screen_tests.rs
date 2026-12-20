@@ -512,6 +512,9 @@ fn all_at_once_runs_every_step_in_turn() {
         test_support::fake_ran(&t),
         ["scan", "analyze", "folder-stats", "match-people"]
     );
+    let args = test_support::fake_args(&t);
+    let scene: Vec<bool> = args.iter().map(|a| a.ends_with(" --scene")).collect();
+    assert_eq!(scene, [false, false, false, true], "{args:?}");
     let chain = app.read(|cx| s.read(cx).chain.clone().unwrap());
     assert_eq!(chain.state, ChainState::Done);
     assert_eq!(chain.persons_made, Some(1), "鈴木 got a person");
@@ -1047,6 +1050,56 @@ fn the_rest_shows_every_file_of_a_folder_without_a_decisive_candidate() {
         );
         assert_eq!(w.shown(), [6, 7], "both files, though each has a candidate");
     });
+}
+
+#[test]
+fn a_scene_candidate_is_marked_shown_with_its_pictures_and_never_counted() {
+    let mut app = TestApp::new();
+    let scene = |t: &Temp, parts: &mut crate::session::Parts| {
+        // c.jpg (5, no face; a.jpg's picture stands for its own, which is not written yet) looks like 山田's (8)
+        parts
+            .db
+            .execute_batch(
+                "INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES
+                     (8, '人物別', '山田\\place.jpg', 'image', 'done');
+                 INSERT INTO frames (id, file_id, idx) VALUES (500, 1, 0), (800, 8, 0);
+                 INSERT INTO match_candidates VALUES (5, 1, 1, 0.95, 'scene', 500, 800, 1);",
+            )
+            .unwrap();
+        for id in [1, 8] {
+            let thumb = pmm_media::face::thumb_path(&t.data(), id);
+            std::fs::create_dir_all(thumb.parent().unwrap()).unwrap();
+            image::RgbImage::from_pixel(64, 48, image::Rgb([200, 30, 30]))
+                .save_with_format(&thumb, image::ImageFormat::Jpeg)
+                .unwrap();
+        }
+    };
+    let (t, s, mut win) = sort_screen_with(&mut app, "scene", scene);
+    // J still goes round the folders with a face only
+    for want in ["別", "撮影", "別"] {
+        win.simulate_keystrokes("j");
+        assert_eq!(sort_folder(&win).as_deref(), Some(want));
+    }
+    // 「残り」 keeps it, as it has no real candidate
+    win.simulate_keystrokes("l");
+    win.update(|w, _, cx| w.open_folder(&("Pre".to_owned(), "残り".to_owned()), cx));
+    app.run_until_parked();
+    win.draw();
+    win.read(|w, cx| {
+        assert!(w.rest());
+        assert_eq!(w.shown(), [5]);
+        let v = w.view();
+        assert!(!v.has_candidate && v.cands.len() == 1);
+        assert_eq!(v.cands[0].level.label(), "場面");
+        let faces = w.faces().read(cx);
+        assert!(faces.frame(500).is_some() && faces.frame(800).is_some());
+    });
+    // and it can be moved there by its number
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(t.nas().join("人物別").join("山田").join("c.jpg").is_file());
+    let text = app.read(|cx| s.read(cx).note.as_ref().unwrap().text.clone());
+    assert!(text.contains("1 件移しました"), "{text}");
 }
 
 fn labels(p: &Entity<Picker>, cx: &gpui::App) -> Vec<String> {

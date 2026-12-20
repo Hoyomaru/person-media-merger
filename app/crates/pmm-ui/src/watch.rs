@@ -138,14 +138,8 @@ impl WatchWindow {
             Some(r) => index.view(r.folder.as_deref(), &r.selected),
             None => outside_view(),
         };
-        let wanted: Vec<i64> = self
-            .view
-            .cands
-            .iter()
-            .flat_map(|c| [c.pre_face, c.ref_face])
-            .flatten()
-            .collect();
-        self.faces.update(cx, |f, cx| f.want(wanted, cx));
+        let cands = self.view.cands.clone();
+        self.faces.update(cx, |f, cx| f.want_of(&cands, cx));
         cx.notify();
     }
 
@@ -211,11 +205,6 @@ impl WatchWindow {
         cx.stop_propagation();
     }
 
-    fn face(&self, id: Option<i64>, cx: &App) -> impl IntoElement {
-        let image = id.and_then(|i| self.faces.read(cx).get(i));
-        crate::faces::face_box(image, FACE_SHOWN)
-    }
-
     fn cand_row(
         &self,
         i: usize,
@@ -239,7 +228,7 @@ impl WatchWindow {
             detail.push("移す先なし".to_owned());
         }
         let enabled = !busy && has_dest;
-        let (pre_face, ref_face) = (self.face(c.pre_face, cx), self.face(c.ref_face, cx));
+        let pair = crate::faces::pair_boxes(&self.faces, c, FACE_SHOWN, cx);
         div()
             .id(("cand", i))
             .flex()
@@ -263,8 +252,7 @@ impl WatchWindow {
                     })
                     .child((i + 1).to_string()),
             )
-            .child(pre_face)
-            .child(ref_face)
+            .children(pair)
             .child(
                 div()
                     .flex()

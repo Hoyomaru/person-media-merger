@@ -132,6 +132,30 @@ pub fn face_from_thumb(thumb: &Path, face: &Face, size: u32) -> Option<(Frame, u
     Some((Frame::new(pixels), len))
 }
 
+/// Frame `idx` of a video with `frames` frames from its contact sheet at `thumb`, as a frame ready for the GPU
+/// (BGRA) and its size in bytes; one that is not on the sheet gives the nearest that is. `None` when the sheet is
+/// missing or unreadable.
+pub fn frame_from_sheet(thumb: &Path, idx: i64, frames: i64) -> Option<(Frame, usize)> {
+    let bytes = std::fs::read(thumb).ok()?;
+    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+        .ok()?
+        .to_rgb8();
+    let (w, h) = (img.width() / GRID_COLS, img.height() / GRID_COLS);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    // the cells hold the first and the last frame, so one is found within the video's length
+    let (col, row) = (0..=frames.max(1))
+        .find_map(|d| sheet_cell(idx - d, frames).or(sheet_cell(idx + d, frames)))?;
+    let cell = image::imageops::crop_imm(&img, col * w, row * h, w, h).to_image();
+    let mut pixels: RgbaImage = image::DynamicImage::ImageRgb8(cell).to_rgba8();
+    for p in pixels.pixels_mut() {
+        p.0.swap(0, 2);
+    }
+    let len = pixels.as_raw().len();
+    Some((Frame::new(pixels), len))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +282,29 @@ mod tests {
         assert!(face_from_thumb(&path, &off, 64).is_none());
         let unknown = Face { width: 0, ..face };
         assert!(face_from_thumb(&path, &unknown, 64).is_none());
+    }
+
+    #[test]
+    fn a_frame_from_a_video_contact_sheet() {
+        let tmp = TempDir::new("sheet");
+        let mut sheet = RgbImage::from_pixel(480, 270, GREY);
+        // 20 frames: frame 10 is the cell in the middle, 12 the one right of it
+        paint(&mut sheet, (160, 90, 320, 180), Rgb([30, 200, 40]));
+        let path = tmp.0.join("3.jpg");
+        sheet
+            .save_with_format(&path, image::ImageFormat::Jpeg)
+            .unwrap();
+        let mid = |idx: i64, frames: i64| {
+            let (f, bytes) = frame_from_sheet(&path, idx, frames).unwrap();
+            assert_eq!((f.buffer().width(), f.buffer().height()), (160, 90));
+            assert_eq!(bytes, 160 * 90 * 4);
+            rgb_at(&f, 80, 45)
+        };
+        assert!(near(mid(10, 20), [30, 200, 40]));
+        assert!(near(mid(9, 20), [30, 200, 40]), "not on the sheet: 10");
+        assert!(near(mid(12, 20), [70, 70, 70]));
+        assert!(near(mid(0, 1), [70, 70, 70]));
+        assert!(frame_from_sheet(&tmp.0.join("無い.jpg"), 0, 1).is_none());
     }
 
     #[test]

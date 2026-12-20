@@ -74,6 +74,7 @@ pub struct Candidate {
     pub score: f64,
     /// `face`, `same_content` or `scene`
     pub via: String,
+    /// the most alike pair of faces; by `scene`, of pictures or video frames (`frames.id`)
     pub q_face_id: Option<i64>,
     pub ref_face_id: Option<i64>,
 }
@@ -158,6 +159,34 @@ pub fn face_spot(conn: &Connection, face_id: i64) -> rusqlite::Result<Option<Fac
                 bbox: [r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?],
                 frame_idx: r.get(9)?,
                 frames: r.get(10)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// A picture or a video frame, with what it takes to find it on its file's thumbnail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameSpot {
+    pub file_id: i64,
+    /// `image` or `video`
+    pub kind: String,
+    /// `frames.idx`, and how many frames the file has
+    pub idx: i64,
+    pub frames: i64,
+}
+
+pub fn frame_spot(conn: &Connection, frame_id: i64) -> rusqlite::Result<Option<FrameSpot>> {
+    conn.query_row(
+        "SELECT r.file_id, f.kind, r.idx, (SELECT COUNT(*) FROM frames n WHERE n.file_id = r.file_id)
+         FROM frames r JOIN files f ON f.id = r.file_id WHERE r.id = ?1",
+        [frame_id],
+        |r| {
+            Ok(FrameSpot {
+                file_id: r.get(0)?,
+                kind: r.get(1)?,
+                idx: r.get(2)?,
+                frames: r.get(3)?,
             })
         },
     )
@@ -281,6 +310,12 @@ mod tests {
             (6, 0, 1, [1.0, 2.0, 3.0, 4.0])
         );
         assert_eq!(face_spot(&c, 11).unwrap(), None);
+        let r = frame_spot(&c, 100).unwrap().unwrap();
+        assert_eq!(
+            (r.file_id, r.kind.as_str(), r.idx, r.frames),
+            (6, "image", 0, 1)
+        );
+        assert_eq!(frame_spot(&c, 101).unwrap(), None);
         assert_eq!(
             sidecars(&c, &[1, 3]).unwrap(),
             [(1, 2, "Pre".to_owned(), "x\\1.jpg.xmp".to_owned())]

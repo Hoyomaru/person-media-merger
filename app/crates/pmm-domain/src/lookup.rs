@@ -28,6 +28,9 @@ pub enum Level {
     Mid,
     /// no face of the files is this person's (only files with the same content are)
     None,
+    /// files without a face look as if taken where the person's were: a hint, wrong too often to count
+    /// (never from [`judge`]; `SortIndex` adds these after its candidates)
+    Scene,
 }
 
 impl Level {
@@ -36,6 +39,7 @@ impl Level {
             Level::High => "高",
             Level::Mid => "中",
             Level::None => "",
+            Level::Scene => "場面",
         }
     }
 }
@@ -54,6 +58,8 @@ pub struct Cand<P> {
     /// the most alike pair of faces among this person's files
     pub pre_face: Option<i64>,
     pub ref_face: Option<i64>,
+    /// `Level::Scene`: the most alike pictures or video frames (`frames.id`), the file's and the person's
+    pub frames: Option<(i64, i64)>,
 }
 
 /// What [`judge`] says of a set of files.
@@ -150,6 +156,7 @@ pub fn judge<P: Ord + Hash + Clone>(
                 median,
                 pre_face,
                 ref_face,
+                frames: None,
             }
         })
         .collect();
