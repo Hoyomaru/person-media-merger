@@ -37,7 +37,8 @@ from pmm_worker.match_people import (
     _read_files,
     _reps,
 )
-from pmm_worker.people.faces import FaceSet, load_faces, open_store, unit_rows
+from pmm_worker.people.faces import FaceSet, load_faces, open_store
+from pmm_worker.people.scenes import load_scenes
 from pmm_worker.protocol import Emitter
 
 MODELS = (("old", "face", "今のモデル"), ("new", "face_kprpe", "新しいモデル"))  # (key, kind, label)
@@ -178,21 +179,6 @@ def changed(old: Answers, new: Answers, person_of: dict[int, int]) -> dict[str, 
     return out
 
 
-def _load_scenes(conn: sqlite3.Connection, data_dir: Path, wanted: set[int]) -> tuple[np.ndarray, np.ndarray]:
-    """SigLIP2's vectors (unit rows) of the pictures and frames of these files, and each one's file id."""
-    keep = [
-        r
-        for r in conn.execute(
-            "SELECT p.file_id, v.shard, v.row FROM frame_vecs v JOIN frames p ON p.id = v.frame_id"
-            " WHERE v.kind = 'siglip2' ORDER BY p.id"
-        )
-        if r[0] in wanted
-    ]
-    with open_store(conn, data_dir, "siglip2") as store:
-        vecs, found = store.gather((r[1], r[2]) for r in keep)
-    return unit_rows(vecs[found]), np.array([r[0] for r in keep], np.int64)[found]
-
-
 def _same_faces(sets: dict[str, FaceSet]) -> tuple[dict[str, FaceSet], set[int]]:
     """The face sets without the files that miss a face in either, and those files."""
     old, new = sets["old"], sets["new"]
@@ -306,7 +292,8 @@ def _scene(
     use_gpu: bool,
 ) -> dict[str, Any]:
     emit.phase("scene", "場面のモデル: 人物を当て直す", None)
-    vecs, ids = _load_scenes(conn, data_dir, files.done & files.ref_person.keys())
+    scenes = load_scenes(conn, data_dir, files.done & files.ref_person.keys())
+    vecs, ids = scenes.vecs, scenes.file_ids
     ask = askable(ids.tolist(), files.ref_person, group_of, refused)
     answers = reguess(vecs, ids, files.ref_person, group_of, ask, use_gpu, _asking(emit, cancel, "scene"))
     cancel.check()

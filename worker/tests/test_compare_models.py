@@ -13,7 +13,8 @@ from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.dims import KIND_DIMS
 from pmm_worker.errors import Cancelled
-from test_match_people import PERSON_ROOT, PRE, Env, different, env, face_of, verdict  # noqa: F401 - env is a fixture
+from test_match_people import PEOPLE, PERSON_ROOT, PRE, Env, different, env, face_of, verdict  # noqa: F401 - a fixture
+from test_match_people import RNG as FACE_RNG
 
 RNG = np.random.default_rng(5)
 SCENES: dict[str, np.ndarray] = {}
@@ -60,6 +61,11 @@ def add_new(e: Env, seen: dict[str, list[str]], scenes: dict[str, str], skip: se
 
 def build(e: Env) -> dict[str, int]:
     """A and B, 5 files each and one without a face each; the old model takes a3, a4 for B and p1 for a stranger."""
+    # some of A's look like B's (and the other way round): whom the others are then nearest hangs on the noise, so it is
+    # always the same noise, whatever tests ran before
+    for rng, seed, made in ((RNG, 5, SCENES), (FACE_RNG, 11, PEOPLE)):
+        rng.bit_generator.state = np.random.default_rng(seed).bit_generator.state
+        made.clear()
     for i in range(5):
         e.file(PERSON_ROOT, f"A\\a{i}.jpg", "B" if i >= 3 else "A")
         e.file(PERSON_ROOT, f"B\\b{i}.jpg", "B")

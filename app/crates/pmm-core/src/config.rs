@@ -142,6 +142,9 @@ pub struct LookupSettings {
     pub mid: f64,
     /// a folder has a candidate when its top person holds this share of its files with a face or a same file
     pub folder_share: f64,
+    /// a file without a face to compare: a person whose pictures are this alike or more is shown as 「場面」
+    /// (read by the worker)
+    pub scene_min: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -379,6 +382,12 @@ impl Settings {
             )));
         }
         let l = &self.lookup;
+        if !(0.0..=1.0).contains(&l.scene_min) {
+            return Err(ConfigError::Invalid(format!(
+                "設定の lookup.scene_min は 0〜1 の数にしてください: {}",
+                l.scene_min
+            )));
+        }
         if !(0.0 < l.mid && l.mid <= l.high && 0.0 < l.folder_share && l.folder_share <= 1.0) {
             return Err(invalid(format!(
                 "設定の [lookup] は 0 < mid <= high、0 < folder_share <= 1 にしてください: mid={}、high={}、folder_share={}",
@@ -767,6 +776,7 @@ mod tests {
             "[media]\nvideo_exts = [\"mp4\"]",
             "[lookup]\nmid = 0.8\nhigh = 0.7",
             "[lookup]\nfolder_share = 0",
+            "[lookup]\nscene_min = 1.5",
             "[faces]\nmin_det_score = 1.5",
             "[faces]\nmin_face_px = -1",
             "[faces]\nmax_abs_yaw = nan",

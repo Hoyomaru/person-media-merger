@@ -80,6 +80,7 @@ class Lookup:
 
     mid: float
     high: float
+    scene_min: float  # of whole pictures and frames: this alike or more, a file without a face gets the person
 
 
 @dataclass(frozen=True)
@@ -205,7 +206,9 @@ def load(raw: dict[str, Any]) -> Settings:
         ),
         people=_people(raw),
         lookup=Lookup(
-            mid=_number(raw, "lookup", "mid", 0.0, 1.0), high=_number(raw, "lookup", "high", 0.0, 1.0)
+            mid=_number(raw, "lookup", "mid", 0.0, 1.0),
+            high=_number(raw, "lookup", "high", 0.0, 1.0),
+            scene_min=_number(raw, "lookup", "scene_min", 0.0, 1.0),
         ),
     )
 
