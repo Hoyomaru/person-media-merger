@@ -124,6 +124,8 @@ pub enum JobKind {
     MatchPeople,
     /// the old and the new models side by side, numbers only (models plan 3.20)
     CompareModels,
+    /// how low the frame-grab search's coarse threshold has to be, numbers only (M4 plan 4.2)
+    MeasureFramegrab,
     MigrateCheck,
     Migrate,
     /// thumbnails of files not analysed yet, asked by the screens (design doc 6.4)
@@ -141,6 +143,7 @@ impl JobKind {
             JobKind::FolderStats => "推定",
             JobKind::MatchPeople => "候補作り",
             JobKind::CompareModels => "新旧の比較",
+            JobKind::MeasureFramegrab => "切り抜き探しのしきい値を測る",
             JobKind::MigrateCheck => "移行の検査（--dry-run）",
             JobKind::Migrate => "移行",
             JobKind::Thumbs => "サムネ作り",
@@ -157,7 +160,8 @@ impl JobKind {
             | JobKind::Reembed
             | JobKind::FolderStats
             | JobKind::MatchPeople
-            | JobKind::CompareModels => Slot::Gpu,
+            | JobKind::CompareModels
+            | JobKind::MeasureFramegrab => Slot::Gpu,
             JobKind::Thumbs | JobKind::Crops => Slot::Cpu,
         }
     }
@@ -172,6 +176,7 @@ impl JobKind {
             JobKind::FolderStats => Some("folder-stats"),
             JobKind::MatchPeople => Some("match-people"),
             JobKind::CompareModels => Some("compare-models"),
+            JobKind::MeasureFramegrab => Some("framegrab"),
             JobKind::Thumbs => Some("thumbs"),
             JobKind::Crops => Some("crops"),
             JobKind::MigrateCheck | JobKind::Migrate => None,
@@ -764,6 +769,9 @@ impl Session {
         args.push(self.data_dir.clone().into());
         if kind == JobKind::MatchPeople {
             args.push("--scene".into()); // this app tells these candidates from the faces'
+        }
+        if kind == JobKind::MeasureFramegrab {
+            args.push("--measure".into()); // counts only: no frame grab is looked for
         }
         args
     }

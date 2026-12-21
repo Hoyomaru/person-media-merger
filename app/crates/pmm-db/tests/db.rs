@@ -241,6 +241,38 @@ fn runs_and_how_stale_the_candidates_are() {
 }
 
 #[test]
+fn the_last_run_given_a_switch() {
+    let dir = TempDir::new();
+    make_db(&dir.db());
+    let rw = pmm_db::open(&dir.db()).unwrap();
+    let add = |args: &str, status: &str| {
+        rw.execute(
+            "INSERT INTO worker_runs (command, args_json, started_at, status) \
+             VALUES ('framegrab', ?1, '2026-12-21T10:00:00', ?2)",
+            [args, status],
+        )
+        .unwrap();
+        rw.last_insert_rowid()
+    };
+    let last = |flag: &str| {
+        reads::last_done_run_with(&rw, "framegrab", flag)
+            .unwrap()
+            .map(|r| r.id)
+    };
+    assert_eq!(last("measure"), None);
+    let measured = add(r#"{"measure": true, "cpu": false}"#, "done");
+    add(r#"{"measure": true}"#, "failed");
+    add(r#"{"measure": false}"#, "done");
+    add("not json", "done");
+    assert_eq!(last("measure"), Some(measured));
+    assert_eq!(last("cpu"), None);
+    assert_eq!(
+        reads::last_done_run(&rw, "framegrab").unwrap().unwrap().id,
+        measured + 3
+    );
+}
+
+#[test]
 fn files_that_lack_a_new_vector_are_counted() {
     let dir = TempDir::new();
     make_db(&dir.db());

@@ -54,6 +54,25 @@ pub fn last_done_run(conn: &Connection, command: &str) -> rusqlite::Result<Optio
     .optional()
 }
 
+/// The latest finished run of `command` that was given the switch `--flag` (the worker keeps its arguments in
+/// `args_json`, a switch as `true`): one command can do two things, as `framegrab` and `framegrab --measure`.
+pub fn last_done_run_with(
+    conn: &Connection,
+    command: &str,
+    flag: &str,
+) -> rusqlite::Result<Option<Run>> {
+    conn.query_row(
+        &format!(
+            "SELECT {RUN_COLUMNS} FROM worker_runs WHERE command = ?1 AND status = 'done' \
+             AND CASE WHEN json_valid(args_json) THEN json_extract(args_json, '$.' || ?2) END = 1 \
+             ORDER BY id DESC LIMIT 1"
+        ),
+        [command, flag],
+        run,
+    )
+    .optional()
+}
+
 /// How many changes the candidates are behind (design doc 5.3: 「候補が古い（N 回変わったあと）」):
 /// `meta.data_version` minus the one the last finished `match-people` used. `None` when there are no
 /// candidates yet.
