@@ -1,0 +1,440 @@
+//! The 「切り抜き」 screen (design doc 6.3; M4 plan 4.6): an image that may be only a frame cut out of a video, a
+//! match at a time. The image is at the left, the video's frame it matched at the right, and between them how well
+//! they match, with a warning when the image is larger than the frame (probably not a frame grab).
+//!
+//! The matches come grouped by video and in the video's order (`pmm_db::framegrab::open`). One decided about
+//! leaves, and the next one takes its place.
+//!
+//! Keys: `←` `→` `Home` `End` go from match to match. `R` retreats the image (or, unless moves are for real, only
+//! says what would move), `D` says it is not a frame grab, `O` opens the video and says where the frame is (the
+//! owner's player cannot be told to start there), `Ctrl+Z` takes the last of `R` `D` back.
+
+use std::path::PathBuf;
+
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ObjectFit, StyledImage,
+    Subscription, Window, div, img, prelude::*, px,
+};
+
+use pmm_core::paths::join;
+use pmm_db::framegrab::{Match, Side};
+
+use crate::session::{Session, Written};
+use crate::theme;
+
+/// The width of the numbers between the two pictures.
+const MIDDLE: f32 = 200.;
+
+pub struct GrabsScreen {
+    session: Entity<Session>,
+    matches: Vec<Match>,
+    /// the match shown (its id)
+    selected: Option<i64>,
+    error: Option<String>,
+    generation: u64,
+    focus: FocusHandle,
+    /// what `O` opened last
+    pub opened: Option<PathBuf>,
+    _sub: Subscription,
+}
+
+/// `75.4` seconds as `1:15`, an hour and more as `1:02:03`.
+pub fn clock(seconds: f64) -> String {
+    let s = seconds.max(0.).floor() as u64;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+fn size_line(s: &Side) -> String {
+    let mut out = Vec::new();
+    if let (Some(w), Some(h)) = (s.width, s.height) {
+        out.push(format!("{w}×{h}"));
+    }
+    if let Some(b) = s.size {
+        out.push(if b >= 1 << 20 {
+            format!("{:.1} MB", b as f64 / f64::from(1 << 20))
+        } else {
+            format!("{} KB", b.max(0).unsigned_abs().div_ceil(1024))
+        });
+    }
+    out.join("　")
+}
+
+impl GrabsScreen {
+    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+        let sub = cx.observe(&session, |this: &mut Self, s, cx| {
+            let g = s.read(cx).generation;
+            if g != this.generation {
+                this.generation = g;
+                this.reload(cx);
+            }
+            cx.notify();
+        });
+        let mut g = GrabsScreen {
+            generation: session.read(cx).generation,
+            session,
+            matches: Vec::new(),
+            selected: None,
+            error: None,
+            focus: cx.focus_handle(),
+            opened: None,
+            _sub: sub,
+        };
+        g.reload(cx);
+        g
+    }
+
+    /// Reads the matches again: the one shown stays, or the one now in its place is shown.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let at = self.at().unwrap_or(0);
+        let ro = self.session.read(cx).ro();
+        let got = pmm_db::framegrab::open(&ro.lock().unwrap());
+        match got {
+            Ok(m) => {
+                self.matches = m;
+                self.error = None;
+            }
+            Err(e) => self.error = Some(format!("切り抜きを読めません: {e}")),
+        }
+        if self.at().is_none() {
+            let last = self.matches.len().saturating_sub(1);
+            self.selected = self.matches.get(at.min(last)).map(|m| m.id);
+        }
+    }
+
+    /// The screen is shown again: read afresh.
+    pub fn opened(&mut self, cx: &mut Context<Self>) {
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// The matches to go through.
+    pub fn matches(&self) -> &[Match] {
+        &self.matches
+    }
+
+    /// The shown match's place in the list.
+    pub fn at(&self) -> Option<usize> {
+        let id = self.selected?;
+        self.matches.iter().position(|m| m.id == id)
+    }
+
+    /// The match shown.
+    pub fn shown(&self) -> Option<&Match> {
+        self.matches.get(self.at()?)
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(last) = self.matches.len().checked_sub(1) {
+            let at = self.at().unwrap_or(0).saturating_add_signed(by).min(last);
+            self.selected = Some(self.matches[at].id);
+            cx.notify();
+        }
+    }
+
+    /// `R`: the image goes to the retreat folder.
+    pub fn retreat(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        if let Some(why) = self.session.read(cx).moves_blocked() {
+            self.session.update(cx, |s, cx| s.say(why, true, cx));
+            return;
+        }
+        self.session
+            .update(cx, |s, cx| s.retreat_grabs(vec![id], cx));
+    }
+
+    /// `D`: it is not a frame grab.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected {
+            let d = Written::NotGrab { id };
+            self.session.update(cx, |s, cx| s.decide(d, cx));
+        }
+    }
+
+    pub fn undo_last(&mut self, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, cx| s.undo_last(cx));
+    }
+
+    /// The full path of `side`, when its root is in the settings.
+    fn path(&self, side: &Side, cx: &App) -> Option<PathBuf> {
+        let s = self.session.read(cx);
+        let base = &s.settings.root(&side.root)?.path;
+        Some(PathBuf::from(join(base, &side.rel_path)))
+    }
+
+    /// `O`: the video in the owner's player, and where the frame is on the note.
+    pub fn open_video(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = self.shown() else {
+            return;
+        };
+        let Some(path) = self.path(&m.video, cx) else {
+            let why = format!("最上位フォルダ {} が設定にありません", m.video.root);
+            self.session.update(cx, |s, cx| s.say(why, true, cx));
+            return;
+        };
+        let at = m.pts.map_or("–".to_owned(), clock);
+        cx.open_with_system(&path);
+        self.opened = Some(path);
+        let text = format!("動画を開きました。{at} のところです");
+        self.session.update(cx, |s, cx| s.say(text, false, cx));
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        if k.modifiers.alt {
+            return;
+        }
+        match (k.modifiers.control, k.key.as_str()) {
+            (true, "z") => self.undo_last(cx),
+            (true, _) => return,
+            (_, "left") => self.step(-1, cx),
+            (_, "right") => self.step(1, cx),
+            (_, "home") => self.step(isize::MIN, cx),
+            (_, "end") => self.step(isize::MAX, cx),
+            (_, "r") => self.retreat(cx),
+            (_, "d") => self.dismiss(cx),
+            (_, "o") => self.open_video(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// One of the two pictures, with what it is under it.
+    fn picture(
+        &self,
+        title: &str,
+        source: Option<PathBuf>,
+        fallback: Option<PathBuf>,
+        missing: &str,
+        lines: [String; 2],
+    ) -> gpui::Div {
+        let fit = |p: PathBuf| {
+            img(p)
+                .size_full()
+                // else a portrait one is laid out by its own shape, higher than the box
+                .max_h_full()
+                .object_fit(ObjectFit::Contain)
+        };
+        let missing = missing.to_owned();
+        let picture = match source {
+            Some(src) => fit(src)
+                .with_fallback(move || match &fallback {
+                    Some(t) => fit(t.clone()).into_any_element(),
+                    None => div()
+                        .text_sm()
+                        .text_color(theme::dim())
+                        .child(missing.clone())
+                        .into_any_element(),
+                })
+                .into_any_element(),
+            None => div()
+                .text_sm()
+                .text_color(theme::dim())
+                .child(missing)
+                .into_any_element(),
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .child(div().text_sm().child(title.to_owned()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .flex()
+                    .justify_center()
+                    .child(picture),
+            )
+            .children(lines.map(|l| div().text_xs().truncate().text_color(theme::dim()).child(l)))
+    }
+
+    fn numbers(m: &Match) -> gpui::Div {
+        let f = |v: Option<f64>, d: usize| v.map_or("–".to_owned(), |v| format!("{v:.d$}"));
+        let rows = [
+            ("NCC", f(m.ncc, 3)),
+            (
+                "一致点",
+                m.inliers.map_or("–".to_owned(), |n| format!("{n} 個")),
+            ),
+            ("倍率", f(m.scale, 2)),
+            ("粗い似ている度合い", f(m.coarse_sim, 2)),
+        ];
+        div()
+            .w(px(MIDDLE))
+            .flex_none()
+            .h_full()
+            .p_2()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap_2()
+            .border_x_1()
+            .border_color(theme::line())
+            .children(rows.map(|(k, v)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_xs().text_color(theme::dim()).child(k))
+                    .child(div().text_sm().child(v))
+            }))
+            .when(m.not_grab, |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme::warn())
+                        .child("切り抜きではなさそう（画像のほうがコマより大きい）"),
+                )
+            })
+    }
+}
+
+impl Focusable for GrabsScreen {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for GrabsScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.session.read(cx);
+        let free = s.moves_blocked().is_none();
+        let data_dir = s.data_dir.clone();
+        let on = self.shown().is_some();
+        let place = self.at().map_or("0 組".to_owned(), |at| {
+            format!("{} / {} 組", at + 1, self.matches.len())
+        });
+        let nobody = (self.matches.is_empty() && self.error.is_none())
+            .then_some("切り抜きの候補はありません。候補は「処理」の「切り抜き探し」で探します");
+        let body = self.shown().map(|m| {
+            let at = m.pts.map_or("–".to_owned(), clock);
+            let length = m
+                .duration
+                .map_or(String::new(), |d| format!(" / {}", clock(d)));
+            let image = self.picture(
+                "画像",
+                self.path(&m.image, cx),
+                Some(pmm_media::face::thumb_path(&data_dir, m.image.id)),
+                "画像を読めません",
+                [m.image.rel_path.clone(), size_line(&m.image)],
+            );
+            let frame = self.picture(
+                &format!("動画の {at}{length} のコマ"),
+                m.frame_thumb.as_ref().map(|t| data_dir.join(t)),
+                None,
+                "コマの画像はありません",
+                [m.video.rel_path.clone(), size_line(&m.video)],
+            );
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_row()
+                .child(image)
+                .child(Self::numbers(m))
+                .child(frame)
+        });
+        let buttons = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .px_2()
+            .pb_1()
+            .child(theme::button(
+                "grab-retreat",
+                "画像を退避 (R)",
+                free && on,
+                cx.listener(|g, _, _, cx| g.retreat(cx)),
+            ))
+            .child(theme::button(
+                "grab-dismiss",
+                "違う (D)",
+                free && on,
+                cx.listener(|g, _, _, cx| g.dismiss(cx)),
+            ))
+            .child(theme::button(
+                "grab-open",
+                "動画を開く (O)",
+                on,
+                cx.listener(|g, _, _, cx| g.open_video(cx)),
+            ))
+            .child(theme::button(
+                "grab-undo",
+                "元に戻す (Ctrl+Z)",
+                free,
+                cx.listener(|g, _, _, cx| g.undo_last(cx)),
+            ));
+        div()
+            .id("grabs")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .text_sm()
+                    .child(theme::button(
+                        "grab-before",
+                        "←",
+                        self.at().is_some_and(|at| at > 0),
+                        cx.listener(|g, _, _, cx| g.step(-1, cx)),
+                    ))
+                    .child(place)
+                    .child(theme::button(
+                        "grab-after",
+                        "→",
+                        self.at().is_some_and(|at| at + 1 < self.matches.len()),
+                        cx.listener(|g, _, _, cx| g.step(1, cx)),
+                    )),
+            )
+            .when_some(self.error.clone(), |d, e| {
+                d.child(div().p_2().text_sm().text_color(theme::bad()).child(e))
+            })
+            .when(on, |d| d.child(buttons))
+            .when_some(nobody, |d, t| {
+                d.child(div().p_2().text_sm().text_color(theme::dim()).child(t))
+            })
+            .map(|d| match body {
+                Some(b) => d.child(b),
+                None => d.child(div().flex_1()),
+            })
+            .child(theme::key_hints(&[
+                ("←→", "前後の組"),
+                ("R", "画像を退避"),
+                ("D", "違う（切り抜きではない）"),
+                ("O", "動画を開く"),
+                ("Ctrl+Z", "元に戻す"),
+            ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clock;
+
+    #[test]
+    fn times_on_the_clock() {
+        assert_eq!(clock(0.), "0:00");
+        assert_eq!(clock(75.9), "1:15");
+        assert_eq!(clock(3723.), "1:02:03");
+        assert_eq!(clock(-1.), "0:00");
+    }
+}

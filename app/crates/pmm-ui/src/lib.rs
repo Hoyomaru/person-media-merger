@@ -4,6 +4,7 @@ pub mod compared;
 pub mod everyone;
 pub mod explorer_feed;
 pub mod faces;
+pub mod grabs;
 pub mod headless;
 pub mod large;
 pub mod main_window;
