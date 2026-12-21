@@ -52,6 +52,17 @@ folder_share = 0.3  # a folder has a candidate when its top person holds this sh
 # was right 8 times in 10 (models plan 3.20)
 scene_min = 0.95
 
+[framegrab]
+# an image that is a frame of a video: first the video frames nearest it (DINOv3), then each checked by its geometry
+coarse_top_k = 5         # nearest video frames kept for each image
+# at least this alike (DINOv3, cosine) to be checked. For now a guess: the old pmm's 0.5 was for DINOv2's vectors,
+# which were not normalized. To be set by what framegrab --measure finds (M4 plan 4.2)
+coarse_min_sim = 0.5
+fine_min_inliers = 30    # matched points the similarity transform must agree with
+fine_min_ncc = 0.9       # the image and the transformed frame must be this alike (normalized cross-correlation)
+not_grab_scale = 1.25    # the image this many times larger than the frame or more: 「切り抜きではなさそう」
+gpu_search = true        # the nearest frames on the GPU (the CPU when it cannot be used); false: always the CPU
+
 [media]
 image_exts = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif", ".tif", ".tiff"]
 video_exts = [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".flv", ".ts", ".m2ts", ".mpg", ".mpeg", ".3gp"]

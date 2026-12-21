@@ -147,6 +147,25 @@ pub struct LookupSettings {
     pub scene_min: f64,
 }
 
+/// How an image that is a frame of a video is found (`framegrab`, read by the worker): the nearest video frames
+/// (DINOv3), then each checked by its geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FramegrabSettings {
+    /// nearest video frames kept for each image
+    pub coarse_top_k: i64,
+    /// at least this alike (cosine) to be checked
+    pub coarse_min_sim: f64,
+    /// matched points the similarity transform must agree with
+    pub fine_min_inliers: i64,
+    /// the image and the transformed frame must be this alike (normalized cross-correlation)
+    pub fine_min_ncc: f64,
+    /// the image this many times larger than the frame or more: 「切り抜きではなさそう」
+    pub not_grab_scale: f64,
+    /// the nearest frames on the GPU (the CPU when it cannot be used)
+    pub gpu_search: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -162,6 +181,7 @@ pub struct Settings {
     pub faces: FacesSettings,
     pub people: PeopleSettings,
     pub lookup: LookupSettings,
+    pub framegrab: FramegrabSettings,
 }
 
 /// Why pmm.toml could not be used. `Display` is the message shown on screen (Japanese).
@@ -350,6 +370,24 @@ impl Settings {
             ("people.cluster_majority", p.cluster_majority, 0.0, 1.0),
             ("people.propose_threshold", p.propose_threshold, -1.0, 1.0),
             ("people.review_threshold", p.review_threshold, -1.0, 1.0),
+            (
+                "framegrab.coarse_min_sim",
+                self.framegrab.coarse_min_sim,
+                -1.0,
+                1.0,
+            ),
+            (
+                "framegrab.fine_min_ncc",
+                self.framegrab.fine_min_ncc,
+                -1.0,
+                1.0,
+            ),
+            (
+                "framegrab.not_grab_scale",
+                self.framegrab.not_grab_scale,
+                1.0,
+                f64::INFINITY,
+            ),
         ] {
             if !(low <= v && v <= high) {
                 let span = if high.is_finite() {
@@ -371,6 +409,17 @@ impl Settings {
             if v < 1 {
                 return Err(invalid(format!(
                     "設定の people.{key} は 1 以上にしてください: {v}"
+                )));
+            }
+        }
+        // a similarity transform needs 2 points; fewer than 4 agreeing says nothing
+        for (key, v, low) in [
+            ("coarse_top_k", self.framegrab.coarse_top_k, 1),
+            ("fine_min_inliers", self.framegrab.fine_min_inliers, 4),
+        ] {
+            if v < low {
+                return Err(invalid(format!(
+                    "設定の framegrab.{key} は {low} 以上にしてください: {v}"
                 )));
             }
         }
@@ -703,13 +752,31 @@ mod tests {
             (8, 50, 10)
         );
         assert_eq!((p.propose_threshold, p.review_threshold), (0.50, 0.35));
+        assert_eq!(
+            s.framegrab,
+            FramegrabSettings {
+                coarse_top_k: 5,
+                coarse_min_sim: 0.5,
+                fine_min_inliers: 30,
+                fine_min_ncc: 0.9,
+                not_grab_scale: 1.25,
+                gpu_search: true,
+            }
+        );
         // every section of the type is in the defaults, and nothing else is
         let mut sections: Vec<_> = d.keys().cloned().collect();
         sections.sort();
         assert_eq!(
             sections,
             [
-                "analysis", "faces", "lookup", "media", "move", "people", "scan"
+                "analysis",
+                "faces",
+                "framegrab",
+                "lookup",
+                "media",
+                "move",
+                "people",
+                "scan"
             ]
             .map(String::from)
         );
@@ -777,6 +844,11 @@ mod tests {
             "[lookup]\nmid = 0.8\nhigh = 0.7",
             "[lookup]\nfolder_share = 0",
             "[lookup]\nscene_min = 1.5",
+            "[framegrab]\ncoarse_top_k = 0",
+            "[framegrab]\ncoarse_min_sim = 1.5",
+            "[framegrab]\nfine_min_inliers = 3",
+            "[framegrab]\nfine_min_ncc = nan",
+            "[framegrab]\nnot_grab_scale = 0.9",
             "[faces]\nmin_det_score = 1.5",
             "[faces]\nmin_face_px = -1",
             "[faces]\nmax_abs_yaw = nan",
@@ -807,6 +879,11 @@ mod tests {
                 load(bad)
             );
         }
+        assert!(matches!(
+            load("[framegrab]\ngpu_search = 1"),
+            Err(ConfigError::Type(_))
+        ));
+        assert!(load("[framegrab]\ncoarse_min_sim = 0.7\nnot_grab_scale = 1").is_ok());
         assert!(load("[move]\nretreat_dir = 'x:\\media\\_退避'").is_ok());
         assert!(load("[analysis]\nmodels_dir = 'D:\\models'").is_ok());
         assert!(load("[move]\ntakeout_dir = '見直し'").is_ok());

@@ -5,7 +5,7 @@
 - M3 の計画: [rewrite-m3-plan.md](rewrite-m3-plan.md)（3.13 の本物での確かめだけが残る。M4 と並べて進めてよい）
 - モデルの計画: [rewrite-models-plan.md](rewrite-models-plan.md)（済み。2026-12-21 に新しい顔のモデルに切り替えた。DINOv3 の特徴は全部のファイルにそろっている）
 - 期間の目安: 4〜6 週（見込み。切り抜きのワーカーで 1 週、切り抜きの画面で 1〜2 週、検索で 2 週、本物での確かめで数日）
-- 状態: 3 章の ★ は 2026-12-21 に持ち主が決めた（すべて案のとおり）。4.1 の DB の版の上げは済み。次は 4.1 の設定
+- 状態: 3 章の ★ は 2026-12-21 に持ち主が決めた（すべて案のとおり）。4.1 は済み。次は 4.2
 
 ## 1. 何を作るか
 
@@ -52,7 +52,7 @@ M1〜M3 の 2 章をそのまま守る（旧 pmm は変えない・作り物の�
 
 | # | 何を | 確かめ方 |
 |---|---|---|
-| 4.1 | schema の版を 4 に上げる（`framegrab_checked.kind`。今の行は `dino`）。`[framegrab]` の設定を足す（Rust と Python の両方） | 作り物の版 3 の DB が上がり、行の数が変わらない。設定のテスト（範囲の外はエラー）。版の上げは済み: 表を作り直して行を写し、今の行は `dino`。`migrate` も旧 pmm の行を `dino` で写す。確かめは `app/crates/pmm-db/tests/schema.rs` |
+| 4.1 | schema の版を 4 に上げる（`framegrab_checked.kind`。今の行は `dino`）。`[framegrab]` の設定を足す（Rust と Python の両方） | 作り物の版 3 の DB が上がり、行の数が変わらない。設定のテスト（範囲の外はエラー）。版の上げは済み: 表を作り直して行を写し、今の行は `dino`。`migrate` も旧 pmm の行を `dino` で写す。確かめは `app/crates/pmm-db/tests/schema.rs`。設定も済み: `[framegrab]` を足した（`coarse_min_sim` は 4.2 まで仮の 0.5）。範囲は旧 pmm と同じで、`fine_min_inliers` は 4 以上、`not_grab_scale` は 1 以上。旧 pmm の設定からの写し（`draft_from_old`）には足さない（切り替えは済んでいる）。確かめは `pmm-core` の設定のテストと `worker/tests/test_config.py` |
 | 4.2 | `pmm-worker framegrab --measure`（DB には書かない）: 引き継いだ一致（`framegrab_matches`）を正解にし、DINOv3 で画像に一番近い動画のコマを探す。正解の動画が上位 `coarse_top_k` に入った割合を、似ている度合いのしきい値ごとに出す。調べ直す画像の数と、候補になる画像の数、精査の見込み時間も出す。「処理」の画面に表で出す（名前とパスは出さない） | 作り物のベクトルで、正解の組が上位に入る割合が正しく数えられる。DB に何も書かない |
 | 4.3 | `pmm-worker framegrab`: 粗い絞り込み（DINOv3、`knn.py` の GPU、使えなければ numpy）→ 精査（旧 `fine.py` を移す）。1 画像 1 トランザクションで `framegrab_matches`・`thumbs/framegrab/<id>.jpg`・`framegrab_checked`（`kind='dinov3'`）を書く。読めなかった画像は書かず、次に回す。取り消しに応じる | 旧 `tests/test_framegrab_coarse.py`・`test_framegrab_fine.py` を移す。作り物の動画から切り出した画像が見つかり、別の画像は見つからない。2 回目は何もしない。中身の変わった画像は調べ直す |
 
