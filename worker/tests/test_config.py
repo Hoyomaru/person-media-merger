@@ -51,6 +51,13 @@ def test_faces_and_people_default_to_config_defaults():
     assert (s.people.knn_k, s.people.propose_threshold, s.people.review_threshold) == (5, 0.4, 0.4)
 
 
+def test_framegrab_defaults_to_config_defaults():
+    s = config.load({"roots": [ROOT]})
+    assert s.framegrab == config.Framegrab(5, 0.5, 30, 0.9, 1.25, True)
+    s = config.load({"roots": [ROOT], "framegrab": {"coarse_min_sim": 0.7, "gpu_search": False, "not_grab_scale": 1}})
+    assert (s.framegrab.coarse_min_sim, s.framegrab.gpu_search, s.framegrab.not_grab_scale) == (0.7, False, 1.0)
+
+
 def test_values_given_override_the_defaults():
     s = config.load(
         {
@@ -104,6 +111,13 @@ def test_values_given_override_the_defaults():
         {"roots": [ROOT], "people": {"propose_threshold": 1.5}},
         {"roots": [ROOT], "people": {"review_threshold": float("nan")}},
         {"roots": [ROOT], "people": {"propose_threshold": 0.3, "review_threshold": 0.4}},
+        {"roots": [ROOT], "framegrab": {"coarse_top_k": 0}},
+        {"roots": [ROOT], "framegrab": {"coarse_min_sim": 1.5}},
+        {"roots": [ROOT], "framegrab": {"fine_min_inliers": 3}},
+        {"roots": [ROOT], "framegrab": {"fine_min_ncc": float("nan")}},
+        {"roots": [ROOT], "framegrab": {"not_grab_scale": 0.9}},
+        {"roots": [ROOT], "framegrab": {"gpu_search": 1}},
+        {"roots": [ROOT], "framegrab": "x"},
     ],
 )
 def test_wrong_settings_are_exit_code_4(raw):

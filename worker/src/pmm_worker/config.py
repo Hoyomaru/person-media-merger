@@ -84,6 +84,18 @@ class Lookup:
 
 
 @dataclass(frozen=True)
+class Framegrab:
+    """How an image that is a frame of a video is found ([framegrab]): the nearest video frames, then their geometry."""
+
+    coarse_top_k: int  # nearest video frames kept for each image
+    coarse_min_sim: float  # at least this alike (DINOv3, cosine) to be checked
+    fine_min_inliers: int  # matched points the similarity transform must agree with
+    fine_min_ncc: float  # the image and the transformed frame must be this alike
+    not_grab_scale: float  # the image this many times larger than the frame or more: probably not a frame grab
+    gpu_search: bool  # the nearest frames on the GPU (the CPU when it cannot be used)
+
+
+@dataclass(frozen=True)
 class Settings:
     roots: tuple[Root, ...]
     image_exts: frozenset[str]
@@ -97,6 +109,7 @@ class Settings:
     faces: Faces
     people: People
     lookup: Lookup
+    framegrab: Framegrab
 
 
 def _bad(message: str, detail: str) -> WorkerError:
@@ -210,6 +223,24 @@ def load(raw: dict[str, Any]) -> Settings:
             high=_number(raw, "lookup", "high", 0.0, 1.0),
             scene_min=_number(raw, "lookup", "scene_min", 0.0, 1.0),
         ),
+        framegrab=_framegrab(raw),
+    )
+
+
+def _framegrab(raw: dict[str, Any]) -> Framegrab:
+    gpu_search = _value(raw, "framegrab", "gpu_search")
+    if not isinstance(gpu_search, bool):
+        raise _bad(
+            "設定の framegrab.gpu_search は true か false にしてください", f"framegrab.gpu_search: {gpu_search!r}"
+        )
+    return Framegrab(
+        coarse_top_k=_int_in(raw, "framegrab", "coarse_top_k", 1),
+        coarse_min_sim=_number(raw, "framegrab", "coarse_min_sim", -1.0, 1.0),
+        # a similarity transform needs 2 points; fewer than 4 agreeing says nothing
+        fine_min_inliers=_int_in(raw, "framegrab", "fine_min_inliers", 4),
+        fine_min_ncc=_number(raw, "framegrab", "fine_min_ncc", -1.0, 1.0),
+        not_grab_scale=_number(raw, "framegrab", "not_grab_scale", 1.0, None),
+        gpu_search=gpu_search,
     )
 
 
