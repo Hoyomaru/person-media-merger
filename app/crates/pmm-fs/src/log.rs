@@ -176,11 +176,26 @@ pub(crate) fn after_done(
         Action::Retreat => {
             if let Some(id) = step.file_id {
                 file_gone(conn, id)?;
+                grab_state(conn, id, "open", "retreated")?;
             }
         }
         Action::Mkdir => folder_present(conn, settings, &step.dst, true)?,
         Action::Rmdir => folder_present(conn, settings, &step.src, false)?,
     }
+    Ok(())
+}
+
+/// A retreated image's frame-grab matches go from `open` to `retreated`, and back on undo (M4 plan 4.5): in the
+/// step's own transaction, so the 「切り抜き」 screen and the disk never disagree. A dismissed match stays dismissed.
+fn grab_state(conn: &Connection, image_id: i64, from: &str, to: &str) -> rusqlite::Result<()> {
+    let decided = if to == "open" { "NULL" } else { NOW };
+    conn.execute(
+        &format!(
+            "UPDATE framegrab_matches SET status = ?3, decided_at = {decided} \
+             WHERE image_id = ?1 AND status = ?2"
+        ),
+        params![image_id, from, to],
+    )?;
     Ok(())
 }
 
@@ -194,9 +209,15 @@ pub(crate) fn after_undone(
         Action::MoveDir | Action::RenameDir => {
             folder::now_at(conn, settings, &step.dst, &step.src)?;
         }
-        Action::Move | Action::Retreat => {
+        Action::Move => {
             if let Some(id) = step.file_id {
                 file_now_at(conn, settings, id, &step.src)?;
+            }
+        }
+        Action::Retreat => {
+            if let Some(id) = step.file_id {
+                file_now_at(conn, settings, id, &step.src)?;
+                grab_state(conn, id, "retreated", "open")?;
             }
         }
         Action::Mkdir => folder_present(conn, settings, &step.dst, false)?,

@@ -13,6 +13,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 pub mod backup;
 pub mod folders;
+pub mod framegrab;
 pub mod people;
 pub mod reads;
 pub mod sorting;
