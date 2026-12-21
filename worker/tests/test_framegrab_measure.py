@@ -208,9 +208,6 @@ def test_the_command_writes_only_its_run(protocol, made):
     assert rows() == before
     (summary,) = made.conn.execute("SELECT summary_json FROM worker_runs WHERE command='framegrab'").fetchone()
     assert json.loads(summary)["known"] == result["known"]
-    # the search itself is not there yet
-    code, lines, _ = run_worker(protocol, "framegrab", "--data-dir", made.data_dir)
-    assert code == 4 and [x["kind"] for x in lines if x["t"] == "error"] == ["config"]
 
 
 def test_nothing_known_and_nothing_to_check(data_dir, out):
