@@ -228,6 +228,63 @@ fn a_version_2_database_keeps_its_vectors_and_candidates() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_version_3_database_keeps_its_frame_grab_checks_as_the_old_pmms() {
+    let dir = std::env::temp_dir().join(format!("pmm-db-upgrade-v3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(pmm_db::DB_NAME);
+    const ROWS: &str = "SELECT json_array(image_id, fp, checked_at, matched) FROM framegrab_checked
+                            ORDER BY image_id";
+    let before = {
+        let conn = Connection::open(&path).unwrap();
+        pmm_db::apply_pragmas(&conn).unwrap();
+        conn.execute_batch(include_str!("fixtures/schema_v3.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO files (id, root, rel_path, kind) VALUES (1, 'r', 'a.jpg', 'image'), (2, 'r', 'b.jpg', 'image');
+             INSERT INTO framegrab_checked VALUES (1, 'b2:x', 't1', 1), (2, NULL, 't2', 0);",
+        )
+        .unwrap();
+        strings(&conn, ROWS)
+    };
+    assert_eq!(before.len(), 2);
+    {
+        let conn = pmm_db::open(&path).unwrap();
+        assert_eq!(strings(&conn, ROWS), before);
+        assert_eq!(
+            strings(&conn, "SELECT DISTINCT kind FROM framegrab_checked"),
+            ["dino"]
+        );
+        assert_eq!(schema_objects(&conn), golden());
+        assert_eq!(statements(&conn), statements(&new_db()));
+        assert!(strings(&conn, "PRAGMA foreign_key_check").is_empty());
+        // the worker's checks from now on, and nothing else
+        conn.execute(
+            "UPDATE framegrab_checked SET kind = 'dinov3' WHERE image_id = 2",
+            [],
+        )
+        .unwrap();
+        let err = conn
+            .execute(
+                "UPDATE framegrab_checked SET kind = 'siglip2' WHERE image_id = 1",
+                [],
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("CHECK"), "{err}");
+    }
+    let backups: Vec<_> = std::fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let kept = Connection::open(&backups[0]).unwrap();
+    assert_eq!(pmm_db::schema_version(&kept).unwrap().as_deref(), Some("3"));
+    assert_eq!(strings(&kept, ROWS), before);
+    drop(kept);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn face_model(conn: &Connection) -> String {
     pmm_db::sorting::meta(conn, "face_model").unwrap().unwrap()
 }
@@ -270,7 +327,7 @@ fn the_new_vectors_go_away_with_their_face_and_frame() {
 #[test]
 fn new_db_has_the_version_and_passes_checks() {
     let conn = new_db();
-    assert_eq!(pmm_db::SCHEMA_VERSION, "3");
+    assert_eq!(pmm_db::SCHEMA_VERSION, "4");
     assert_eq!(
         pmm_db::schema_version(&conn).unwrap().as_deref(),
         Some(pmm_db::SCHEMA_VERSION)

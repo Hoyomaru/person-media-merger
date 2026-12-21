@@ -22,7 +22,7 @@ pub mod verdicts;
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/pmm.sql");
 
 /// `meta.schema_version` of a database made from [`SCHEMA_SQL`].
-pub const SCHEMA_VERSION: &str = "3";
+pub const SCHEMA_VERSION: &str = "4";
 
 /// The database's file name in data_dir.
 pub const DB_NAME: &str = "pmm.sqlite";
@@ -100,6 +100,21 @@ pub const UPGRADES: &[Upgrade] = &[
               CREATE INDEX idx_match_person ON match_candidates(person_id);
 
               INSERT INTO meta (key, value) VALUES ('face_model', 'buffalo_l');",
+    },
+    // 4: which vectors an image's frame-grab check used (M4 plan 4.1), so the images the old pmm checked with DINOv2
+    // can be checked again with DINOv3. Made anew with its rows (no table refers to it): a NOT NULL column without
+    // a default cannot be added in place, and every row so far is the old pmm's.
+    Upgrade {
+        from: 3,
+        sql: "ALTER TABLE framegrab_checked RENAME TO framegrab_checked_v3;
+              CREATE TABLE framegrab_checked (
+                  image_id INTEGER PRIMARY KEY REFERENCES files(id),
+                  fp TEXT, checked_at TEXT, matched INTEGER,
+                  kind TEXT NOT NULL CHECK (kind IN ('dino','dinov3'))
+              );
+              INSERT INTO framegrab_checked (image_id, fp, checked_at, matched, kind)
+                  SELECT image_id, fp, checked_at, matched, 'dino' FROM framegrab_checked_v3;
+              DROP TABLE framegrab_checked_v3;",
     },
 ];
 

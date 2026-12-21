@@ -284,7 +284,11 @@ def _copy_rows(conn: sqlite3.Connection, emit: Emitter, cancel: CancelWatch) -> 
             " SELECT id, image_id, video_id, pts, coarse_sim, ncc, inliers, scale, not_grab, frame_thumb, 'open'"
             " FROM old.framegrab_matches m WHERE NOT " + _RETREATED.format(s="old")
         ),
-        lambda: _copy_table(conn, "framegrab_checked"),
+        # the old pmm checked with DINOv2: kept as such, so framegrab checks them again with DINOv3 (M4 plan)
+        lambda: conn.execute(
+            "INSERT INTO main.framegrab_checked (image_id, fp, checked_at, matched, kind)"
+            " SELECT image_id, fp, checked_at, matched, 'dino' FROM old.framegrab_checked"
+        ),
     ]
     for done, step in enumerate(steps, 1):
         cancel.check()

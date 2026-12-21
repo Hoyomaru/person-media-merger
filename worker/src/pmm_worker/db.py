@@ -11,7 +11,7 @@ from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS
 from pmm_worker.errors import ExitCode, WorkerError
 from pmm_worker.protocol import now_ts
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 FACE_MODELS = ("buffalo_l", "face_kprpe")
 # the files `analyze` works on (a WHERE clause on `files`)
 PENDING_MEDIA = "kind IN ('image','video') AND present=1 AND analysis_state='pending'"

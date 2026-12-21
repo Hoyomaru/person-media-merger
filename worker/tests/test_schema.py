@@ -21,7 +21,7 @@ def test_python_makes_the_golden_tables_and_indexes(tmp_path):
 
 def test_new_db_has_the_version_and_passes_checks(tmp_path):
     conn = db.create_db(tmp_path / "pmm.sqlite")
-    assert db.read_schema_version(conn) == db.SCHEMA_VERSION == "3"
+    assert db.read_schema_version(conn) == db.SCHEMA_VERSION == "4"
     assert conn.execute("SELECT value FROM meta WHERE key = 'face_model'").fetchone() == ("face_kprpe",)
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1

@@ -11,7 +11,7 @@ CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
--- keys: schema_version='3' (2: person_reps, 3: face_vecs and frame_vecs), migrated_from_v25 (JSON: the old DB's path, size, mtime and row counts per table),
+-- keys: schema_version='4' (2: person_reps, 3: face_vecs and frame_vecs, 4: framegrab_checked.kind), migrated_from_v25 (JSON: the old DB's path, size, mtime and row counts per table),
 --       real_moves_confirmed (seconds since 1970: the owner pressed 「実際に動かす」 on the migrated DB),
 --       data_version (a number: +1 on every change that makes the candidates stale; design doc 6.4),
 --       video_fp_settings (JSON: the [analysis] settings the video fingerprints were taken with; written by scan),
@@ -212,9 +212,10 @@ CREATE INDEX idx_fgm_image  ON framegrab_matches(image_id);
 CREATE INDEX idx_fgm_video  ON framegrab_matches(video_id);
 CREATE INDEX idx_fgm_status ON framegrab_matches(status);
 
-CREATE TABLE framegrab_checked (      -- as in the old pmm
+CREATE TABLE framegrab_checked (      -- as in the old pmm, and which vectors the coarse search used
     image_id INTEGER PRIMARY KEY REFERENCES files(id),
-    fp TEXT, checked_at TEXT, matched INTEGER
+    fp TEXT, checked_at TEXT, matched INTEGER,
+    kind TEXT NOT NULL CHECK (kind IN ('dino','dinov3'))  -- 'dino': the old pmm's DINOv2; 'dinov3': this worker's
 );
 
 -- ===== the record =====
@@ -254,4 +255,4 @@ CREATE TABLE worker_runs (
     summary_json TEXT NULL
 );
 
-INSERT INTO meta (key, value) VALUES ('schema_version', '3'), ('data_version', '0'), ('face_model', 'face_kprpe');
+INSERT INTO meta (key, value) VALUES ('schema_version', '4'), ('data_version', '0'), ('face_model', 'face_kprpe');

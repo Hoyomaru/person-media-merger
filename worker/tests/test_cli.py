@@ -24,7 +24,7 @@ def test_ping_runs_from_hello_to_bye(protocol, data_dir):
     assert code == 0
     assert [x["t"] for x in lines] == ["hello", "phase", "progress", "progress", "result", "bye"]
     hello = lines[0]
-    assert hello["cmd"] == "ping" and hello["schema_version"] == "3" and hello["worker_version"] == "2.0.0"
+    assert hello["cmd"] == "ping" and hello["schema_version"] == "4" and hello["worker_version"] == "2.0.0"
     # steps 2-3 fall within 200 ms of the first; the last one is forced
     assert [lines[2]["done"], lines[3]["done"]] == [1, 4]
     assert lines[-2]["steps"] == 4

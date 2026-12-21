@@ -502,6 +502,13 @@
     "notnull": false,
     "default": null,
     "pk": 0
+   },
+   {
+    "name": "kind",
+    "type": "TEXT",
+    "notnull": true,
+    "default": null,
+    "pk": 0
    }
   ],
   "framegrab_matches": [

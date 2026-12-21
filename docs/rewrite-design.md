@@ -262,9 +262,10 @@ CREATE INDEX idx_fgm_image  ON framegrab_matches(image_id);
 CREATE INDEX idx_fgm_video  ON framegrab_matches(video_id);
 CREATE INDEX idx_fgm_status ON framegrab_matches(status);
 
-CREATE TABLE framegrab_checked (      -- 現行と同じ
+CREATE TABLE framegrab_checked (      -- 現行と同じ。kind は版 4 で足した（M4 計画 4.1）
     image_id INTEGER PRIMARY KEY REFERENCES files(id),
-    fp TEXT, checked_at TEXT, matched INTEGER
+    fp TEXT, checked_at TEXT, matched INTEGER,
+    kind TEXT NOT NULL CHECK (kind IN ('dino','dinov3'))  -- 'dino' は旧 pmm（DINOv2）が調べたもの
 );
 
 -- ===== 記録 =====
