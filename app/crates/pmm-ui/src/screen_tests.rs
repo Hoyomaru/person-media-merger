@@ -640,6 +640,41 @@ fn the_process_screen_compares_the_models_and_shows_the_last_result() {
 }
 
 #[test]
+fn the_process_screen_measures_the_frame_grab_threshold_and_shows_the_last_result() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = process_on_fake(&mut app, "measure-framegrab");
+    assert!(win.read(|p, _| p.measured.is_none()));
+    {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute_batch(
+            "INSERT INTO worker_runs (command, args_json, started_at, finished_at, status, summary_json) VALUES
+                 ('framegrab', '{\"measure\": true}', 't', '2026-12-21T10:30:00', 'done',
+                  '{\"k\": 5, \"wide\": 20, \"current\": 0.5, \"thresholds\": [0.3, 0.5],
+                    \"known\": {\"pairs\": 4, \"excluded\": 0, \"found\": [4, 3], \"found_wide\": [4, 4],
+                                \"lowest\": {\"0.99\": 0.31, \"0.95\": 0.31}},
+                    \"to_check\": {\"images\": 9, \"videos\": 2, \"with_candidates\": [5, 1], \"pairs\": [7, 1]}}'),
+                 ('framegrab', '{\"measure\": false}', 't', '2026-12-21T11:00:00', 'done', '{}');",
+        )
+        .unwrap();
+    }
+    app.update(|cx| s.update(cx, |s, cx| s.start(JobKind::MeasureFramegrab, cx)));
+    until(&mut app, "the job ends", |app| {
+        app.read(|cx| s.read(cx).jobs.iter().all(|j| j.over()))
+    });
+    let args = test_support::fake_args(&t);
+    assert!(
+        args[0].starts_with("framegrab --data-dir") && args[0].ends_with("--measure"),
+        "{args:?}"
+    );
+    win.draw();
+    // the search's own run (no --measure) is not what is shown
+    let got = win.read(|p, _| p.measured.clone()).unwrap();
+    assert_eq!(got.at, "2026-12-21 10:30");
+    assert_eq!(got.rows[1][1..3], ["75.0%（3 / 4）", "100.0%（4 / 4）"]);
+    assert_eq!(got.current, Some(1));
+}
+
+#[test]
 fn the_process_screen_switches_the_face_model_and_makes_the_candidates_again() {
     let mut app = TestApp::new();
     let (t, s, mut win) = process_on_fake(&mut app, "switch-model");

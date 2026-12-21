@@ -5,6 +5,7 @@
 //! one. `reembed` (models plan 3.18) has its own buttons, with how many files are left and about how long they take:
 //! it is no part of 「全部まとめて」. Nor is `compare-models` (3.20), whose last result is shown as a table
 //! (`compared`); under it the owner switches to the new face model (3.22), asked once more as there is no way back.
+//! `framegrab --measure` (M4 plan 4.2) is run from its own button too, its last result shown as a table (`measured`).
 //! It also runs the migration rehearsal (design doc 2.6): first a
 //! pmm.toml drafted from the old config.toml (`config::draft_from_old`), for the owner to check, then
 //! `migrate --dry-run` (checks and counts only), then `migrate`. The old pmm's files are only read.
@@ -22,6 +23,7 @@ use pmm_db::reads::Run;
 use pmm_worker_client::{State, Status};
 
 use crate::compared::{self, Compared};
+use crate::measured::{self, Measured};
 use crate::session::{Chain, ChainState, Job, JobKind, Session};
 use crate::text_input::TextInput;
 use crate::theme;
@@ -64,6 +66,8 @@ pub struct ProcessScreen {
     counting: Option<Task<()>>,
     /// what the last `compare-models` found
     pub compared: Option<Compared>,
+    /// what the last `framegrab --measure` found
+    pub measured: Option<Measured>,
     /// the candidates are made from the new face model already
     pub switched: bool,
     /// 「新しいモデルに切り替える」 was pressed once: the question is on the screen
@@ -100,6 +104,7 @@ impl ProcessScreen {
             left_old: true,
             counting: None,
             compared: None,
+            measured: None,
             switched: false,
             asking_switch: false,
             focus: cx.focus_handle(),
@@ -121,6 +126,9 @@ impl ProcessScreen {
         }
         if let Ok(c) = compared::last(&conn) {
             self.compared = c;
+        }
+        if let Ok(m) = measured::last(&conn) {
+            self.measured = m;
         }
         if let Ok(new) = pmm_db::sorting::new_face_model(&conn) {
             self.switched = new;
@@ -441,6 +449,8 @@ pub fn job_lines(job: &Job) -> Vec<String> {
             out.push(reembed_result(r));
         } else if job.kind == JobKind::CompareModels {
             out.push("結果は下の「新旧のモデルの比較」に出しました".into());
+        } else if job.kind == JobKind::MeasureFramegrab {
+            out.push("結果は下の「切り抜き探しのしきい値」に出しました".into());
         } else {
             let parts = result_numbers(r);
             if !parts.is_empty() {
@@ -508,6 +518,47 @@ fn compared_table(c: Compared) -> impl IntoElement {
         .children(c.notes.into_iter().map(|n| div().child(n)))
 }
 
+/// What `framegrab --measure` found: a row per threshold (the one set now marked), and the rest in lines below.
+fn measured_table(m: Measured) -> impl IntoElement {
+    const WIDTHS: [f32; 5] = [70., 190., 190., 130., 130.];
+    let line = |cells: Vec<String>, dim: bool, mark: bool| {
+        div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .when(dim, |d| d.text_color(theme::dim()))
+            .when(mark, |d| d.text_color(theme::accent()))
+            .children(
+                cells
+                    .into_iter()
+                    .zip(WIDTHS)
+                    .map(|(c, w)| div().w(px(w)).child(c)),
+            )
+            .when(mark, |d| d.child("← 今の設定"))
+    };
+    let current = m.current;
+    div()
+        .p_1()
+        .bg(theme::panel())
+        .text_xs()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_color(theme::dim())
+                .child(format!("{} の結果", m.at)),
+        )
+        .child(line(m.head, true, false))
+        .children(
+            m.rows
+                .into_iter()
+                .enumerate()
+                .map(move |(i, r)| line(r, false, current == Some(i))),
+        )
+        .children(m.notes.into_iter().map(|n| div().child(n)))
+}
+
 fn status_label(status: &str) -> &str {
     match status {
         "running" => "実行中",
@@ -533,6 +584,7 @@ impl Render for ProcessScreen {
             && s.worker.is_some()
             && !matches!(self.left, Some(Ok(Left { files: 0, .. })));
         let can_compare = !s.queued(JobKind::CompareModels) && s.worker.is_some();
+        let can_measure = !s.queued(JobKind::MeasureFramegrab) && s.worker.is_some();
         let switched = self.switched;
         let switch_blocked = s.switch_blocked();
         // how many files it would leave out has to be known first
@@ -746,6 +798,20 @@ impl Render for ProcessScreen {
                         }),
                     )))
                     .when_some(self.compared.clone(), |d, c| d.child(compared_table(c)))
+                    .child(section("切り抜き探しのしきい値"))
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        "見つかっている切り抜きを正解にして、粗い絞り込み（DINOv3）のしきい値ごとに、どれだけ見つかるかと、精査で読む量を数えます（何も書きません。ファイルも読みません）",
+                    ))
+                    .child(div().flex().flex_row().child(theme::button(
+                        "measure-framegrab",
+                        "しきい値を測る",
+                        can_measure,
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |s, cx| s.start(JobKind::MeasureFramegrab, cx))
+                        }),
+                    )))
+                    .when_some(self.measured.clone(), |d, m| d.child(measured_table(m)))
                     .child(section("顔のモデルの切り替え"))
                     .child(div().text_sm().child(if switched {
                         "今のモデル: 新しいモデル（KPRPE）。切り替え済みです"

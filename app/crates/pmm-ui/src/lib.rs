@@ -7,6 +7,7 @@ pub mod faces;
 pub mod headless;
 pub mod large;
 pub mod main_window;
+pub mod measured;
 pub mod merge_box;
 pub mod outliers;
 pub mod pairs;
