@@ -1462,8 +1462,10 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.simulate_keystrokes("ctrl-8");
     win.read(|m, _| assert_eq!(m.screen, Screen::Record));
     // a screen not made yet does nothing
-    win.simulate_keystrokes("ctrl-6");
+    win.simulate_keystrokes("ctrl-7");
     win.read(|m, _| assert_eq!(m.screen, Screen::Record));
+    win.simulate_keystrokes("ctrl-6");
+    win.read(|m, _| assert_eq!(m.screen, Screen::Grabs));
     win.simulate_keystrokes("ctrl-4");
     win.read(|m, _| assert_eq!(m.screen, Screen::Pairs));
     win.simulate_keystrokes("ctrl-1");
@@ -2303,6 +2305,137 @@ fn three_thousand_persons_do_not_hold_the_people_screen_up() {
     for t in [opened, end_of_files, paged / 100, narrowed] {
         assert!(t < std::time::Duration::from_secs(3), "{t:?}");
     }
+}
+
+/// The main window on its 切り抜き screen (`ctrl-6`): a.jpg (with a.jpg.xmp) cut out of 撮影\v.mp4 at 75.4 s
+/// (match 1, its frame drawn), b.jpg at 10 s and larger than the frame (match 2, no frame drawn), and a retreat
+/// folder outside the roots.
+fn grabs(
+    app: &mut TestApp,
+    name: &str,
+    dry_moves: bool,
+) -> (Temp, Entity<Session>, TestAppWindow<MainWindow>) {
+    let (t, parts) = test_support::make(name);
+    parts
+        .db
+        .execute_batch(
+            "INSERT INTO files (id, root, rel_path, kind, width, height, size, duration, present) VALUES
+                 (20, 'Pre', '撮影\\v.mp4', 'video', 1280, 720, 5000000, 90.0, 1);
+             INSERT INTO framegrab_matches
+                 (id, image_id, video_id, pts, coarse_sim, ncc, inliers, scale, not_grab, frame_thumb, status) VALUES
+                 (1, 1, 20, 75.4, 0.91, 0.953, 40, 1.0, 0, 'thumbs/framegrab/1.jpg', 'open'),
+                 (2, 2, 20, 10.0, 0.62, 0.711, 12, 1.8, 1, NULL, 'open');",
+        )
+        .unwrap();
+    drop(parts);
+    std::fs::write(t.nas().join("Pre").join("撮影").join("v.mp4"), "v").unwrap();
+    test_support::write_jpeg(&t.data().join("thumbs/framegrab/1.jpg"), 32);
+    let retreat = t.0.join("retreat");
+    std::fs::create_dir_all(&retreat).unwrap();
+    let toml = t.data().join("pmm.toml");
+    let text = std::fs::read_to_string(&toml).unwrap()
+        + &format!(
+            "\n[move]\nretreat_dir = '{}'\nretreat_framegrab_dirname = '_grabs'\n",
+            retreat.display()
+        );
+    std::fs::write(&toml, text).unwrap();
+    let parts = crate::session::open(&t.data(), dry_moves, None).unwrap();
+    app.update(bind_keys);
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| MainWindow::new(s2, window, cx));
+    win.draw();
+    press(app, &mut win, "ctrl-6");
+    (t, s, win)
+}
+
+/// The matches listed, and the one shown.
+fn grabs_listed(win: &TestAppWindow<MainWindow>) -> (Vec<i64>, Option<i64>) {
+    win.read(|m, cx| {
+        let g = m.grabs.read(cx);
+        let ids = g.matches().iter().map(|m| m.id).collect();
+        (ids, g.shown().map(|m| m.id))
+    })
+}
+
+fn grab_status(app: &TestApp, s: &Entity<Session>) -> Vec<String> {
+    let ro = app.read(|cx| s.read(cx).ro());
+    let conn = ro.lock().unwrap();
+    let mut stmt = conn
+        .prepare("SELECT status FROM framegrab_matches ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn r_retreats_a_frame_grab_d_says_it_is_none_and_ctrl_z_takes_them_back_in_turn() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = grabs(&mut app, "grabs", false);
+    let shoot = t.nas().join("Pre").join("撮影");
+    let away = t.0.join("retreat").join("_grabs").join("Pre").join("撮影");
+    assert_eq!(
+        grabs_listed(&win),
+        (vec![2, 1], Some(2)),
+        "in the video's order"
+    );
+    let warned = win.read(|m, cx| m.grabs.read(cx).shown().map(|m| m.not_grab));
+    assert_eq!(warned, Some(true));
+    press(&mut app, &mut win, "right right");
+    assert_eq!(grabs_listed(&win).1, Some(1));
+    press(&mut app, &mut win, "home");
+    assert_eq!(grabs_listed(&win).1, Some(2));
+
+    // O: the video, and where the frame is
+    press(&mut app, &mut win, "o");
+    let opened = win.read(|m, cx| m.grabs.read(cx).opened.clone());
+    assert_eq!(opened, Some(shoot.join("v.mp4")));
+    assert_eq!(note(&app, &s), "動画を開きました。0:10 のところです");
+
+    // D: written, and the next one takes its place
+    press(&mut app, &mut win, "d");
+    assert_eq!(grab_status(&app, &s), ["open", "dismissed"]);
+    assert_eq!(
+        note(&app, &s),
+        "「切り抜きではない」にしました（Ctrl+Z で戻せます）"
+    );
+    assert_eq!(grabs_listed(&win), (vec![1], Some(1)));
+
+    // R: the image goes with its sidecar; the video stays
+    press(&mut app, &mut win, "r");
+    assert!(away.join("a.jpg").is_file() && away.join("a.jpg.xmp").is_file());
+    assert!(!shoot.join("a.jpg").exists() && shoot.join("v.mp4").is_file());
+    assert_eq!(grab_status(&app, &s), ["retreated", "dismissed"]);
+    assert_eq!(note(&app, &s), "切り抜きの退避先 へ 1 件移しました");
+    assert_eq!(grabs_listed(&win), (vec![], None));
+
+    // Ctrl+Z: the retreat first, then D, and then there is nothing
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(shoot.join("a.jpg").is_file() && shoot.join("a.jpg.xmp").is_file());
+    assert_eq!(grab_status(&app, &s), ["open", "dismissed"]);
+    assert_eq!(grabs_listed(&win).0, [1]);
+    press(&mut app, &mut win, "ctrl-z");
+    assert_eq!(grab_status(&app, &s), ["open", "open"]);
+    assert_eq!(note(&app, &s), "「切り抜きではない」を取り消しました");
+    assert_eq!(grabs_listed(&win).0, [2, 1]);
+    press(&mut app, &mut win, "ctrl-z");
+    assert_eq!(note(&app, &s), "戻すものがありません");
+}
+
+#[test]
+fn dry_moves_only_plan_the_retreat_of_a_frame_grab() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = grabs(&mut app, "grabs-dry", true);
+    press(&mut app, &mut win, "right r");
+    assert_eq!(
+        note(&app, &s),
+        "切り抜きの退避先 へ 1 件を移す予定です（動かしていません）"
+    );
+    assert!(t.nas().join("Pre").join("撮影").join("a.jpg").is_file());
+    assert_eq!(grab_status(&app, &s), ["open", "open"]);
+    assert_eq!(grabs_listed(&win), (vec![2, 1], Some(1)));
 }
 
 #[test]

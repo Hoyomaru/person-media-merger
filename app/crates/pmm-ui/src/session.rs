@@ -321,6 +321,8 @@ pub enum Written {
     Different { a: Named, b: Named },
     /// `away` was merged into `into` (`on`) while nothing of theirs moved, or that was taken back
     Merged { away: Named, into: Named, on: bool },
+    /// `D` on 切り抜き: the match is not a frame grab
+    NotGrab { id: i64 },
 }
 
 /// A person, and what the notes call them.
@@ -370,6 +372,16 @@ impl Written {
                 } else {
                     people::unmerge(conn, settings, away.id)?;
                     format!("「{}」と「{}」の統合をやめました", away.name, into.name)
+                }
+            }
+            Written::NotGrab { id } => {
+                if !pmm_db::framegrab::set_dismissed(conn, *id, on).map_err(db)? {
+                    return Err("その組の判断は、もう変わっています".into());
+                }
+                if on {
+                    "「切り抜きではない」にしました（Ctrl+Z で戻せます）".into()
+                } else {
+                    "「切り抜きではない」を取り消しました".into()
                 }
             }
         })
@@ -1035,6 +1047,44 @@ impl Session {
                 match got {
                     Ok(m) => {
                         let (text, batch, error) = move_note(&name, &m);
+                        s.set_note(text, batch, error);
+                    }
+                    Err(e) => s.set_note(e, None, true),
+                }
+                s.reload(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `R` on 切り抜き (M4 plan 4.6): the images of the frame grabs `matches` go to the retreat folder (design doc
+    /// 6.5), or, when moves are not for real, only says what would move.
+    pub fn retreat_grabs(&mut self, matches: Vec<i64>, cx: &mut Context<Self>) {
+        if self.busy || matches.is_empty() {
+            return;
+        }
+        let Some(hold) = self.hold_files(cx) else {
+            return;
+        };
+        self.busy = true;
+        cx.notify();
+        let db = self.db.clone();
+        let settings = self.settings.clone();
+        let real = self.moves_for_real();
+        let work = cx.background_executor().spawn(async move {
+            let _hold = hold;
+            let mut conn = db.lock().unwrap();
+            let plan = pmm_domain::framegrab::plan_retreat(&conn, &settings, &matches)?;
+            let reason = pmm_domain::framegrab::RETREAT;
+            run_files(&mut conn, &settings, &plan, reason, real, None)
+        });
+        cx.spawn(async move |this, cx| {
+            let got = work.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match got {
+                    Ok(m) => {
+                        let (text, batch, error) = move_note("切り抜きの退避先", &m);
                         s.set_note(text, batch, error);
                     }
                     Err(e) => s.set_note(e, None, true),

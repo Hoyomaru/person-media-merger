@@ -1,6 +1,6 @@
 //! The main window's frame (design doc 6.3, M1 plan 1.16): the screens on a narrow strip at the left, the
 //! chosen screen on the right, and a thin band at the bottom with the worker's progress and the last move.
-//! 「切り抜き」 and 「検索」 come later and are shown dimmed.
+//! 「検索」 comes later and is shown dimmed.
 //!
 //! Keys: `Ctrl+1` … `Ctrl+9` choose a screen (in the strip's order).
 
@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::everyone::Everyone;
+use crate::grabs::GrabsScreen;
 use crate::outliers::OutliersScreen;
 use crate::pairs::PairsScreen;
 use crate::people::PeopleScreen;
@@ -31,6 +32,7 @@ pub enum Screen {
     Roles,
     Pairs,
     Outliers,
+    Grabs,
     Record,
     Process,
 }
@@ -42,7 +44,7 @@ const STRIP: [(&str, Result<Screen, &str>); 9] = [
     ("フォルダの役割", Ok(Screen::Roles)),
     ("統合候補", Ok(Screen::Pairs)),
     ("混入候補", Ok(Screen::Outliers)),
-    ("切り抜き", Err("M4")),
+    ("切り抜き", Ok(Screen::Grabs)),
     ("検索", Err("M4")),
     ("記録", Ok(Screen::Record)),
     ("処理", Ok(Screen::Process)),
@@ -57,6 +59,7 @@ pub struct MainWindow {
     pub roles: Entity<RolesScreen>,
     pub pairs: Entity<PairsScreen>,
     pub outliers: Entity<OutliersScreen>,
+    pub grabs: Entity<GrabsScreen>,
     pub record: Entity<RecordScreen>,
     pub process: Entity<ProcessScreen>,
     focus: FocusHandle,
@@ -70,6 +73,7 @@ impl MainWindow {
         let people = cx.new(|cx| PeopleScreen::new(session.clone(), everyone.clone(), window, cx));
         let pairs = cx.new(|cx| PairsScreen::new(session.clone(), everyone.clone(), cx));
         let outliers = cx.new(|cx| OutliersScreen::new(session.clone(), everyone.clone(), cx));
+        let grabs = cx.new(|cx| GrabsScreen::new(session.clone(), cx));
         let roles = cx.new(|cx| RolesScreen::new(session.clone(), cx));
         let record = cx.new(|cx| RecordScreen::new(session.clone(), cx));
         let process = cx.new(|cx| ProcessScreen::new(session.clone(), cx));
@@ -94,6 +98,7 @@ impl MainWindow {
             roles,
             pairs,
             outliers,
+            grabs,
             record,
             process,
             focus: cx.focus_handle(),
@@ -123,6 +128,10 @@ impl MainWindow {
             Screen::Outliers => {
                 self.outliers.update(cx, |o, cx| o.opened(cx));
                 self.outliers.focus_handle(cx)
+            }
+            Screen::Grabs => {
+                self.grabs.update(cx, |g, cx| g.opened(cx));
+                self.grabs.focus_handle(cx)
             }
             Screen::Record => {
                 self.record.update(cx, |r, cx| r.opened(cx));
@@ -264,6 +273,7 @@ impl Render for MainWindow {
                         Screen::Roles => d.child(self.roles.clone()),
                         Screen::Pairs => d.child(self.pairs.clone()),
                         Screen::Outliers => d.child(self.outliers.clone()),
+                        Screen::Grabs => d.child(self.grabs.clone()),
                         Screen::Record => d.child(self.record.clone()),
                         Screen::Process => d.child(self.process.clone()),
                     })),
