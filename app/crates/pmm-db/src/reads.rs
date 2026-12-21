@@ -73,7 +73,26 @@ pub fn last_done_run_with(
     .optional()
 }
 
-/// How many changes the candidates are behind (design doc 5.3: 「候補が古い（N 回変わったあと）」):
+/// The latest finished run of `command` that was not given the switch `--flag` (its `args_json` holds it as
+/// `false`, or not at all): `framegrab` without `--measure`.
+pub fn last_done_run_without(
+    conn: &Connection,
+    command: &str,
+    flag: &str,
+) -> rusqlite::Result<Option<Run>> {
+    conn.query_row(
+        &format!(
+            "SELECT {RUN_COLUMNS} FROM worker_runs WHERE command = ?1 AND status = 'done' \
+             AND CASE WHEN json_valid(args_json) THEN coalesce(json_extract(args_json, '$.' || ?2), 0) END = 0 \
+             ORDER BY id DESC LIMIT 1"
+        ),
+        [command, flag],
+        run,
+    )
+    .optional()
+}
+
+/// How manychanges the candidates are behind (design doc 5.3: 「候補が古い（N 回変わったあと）」):
 /// `meta.data_version` minus the one the last finished `match-people` used. `None` when there are no
 /// candidates yet.
 pub fn candidates_behind(conn: &Connection) -> rusqlite::Result<Option<i64>> {

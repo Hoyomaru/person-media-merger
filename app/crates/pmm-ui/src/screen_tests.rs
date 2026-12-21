@@ -672,6 +672,56 @@ fn the_process_screen_measures_the_frame_grab_threshold_and_shows_the_last_resul
     assert_eq!(got.at, "2026-12-21 10:30");
     assert_eq!(got.rows[1][1..3], ["75.0%（3 / 4）", "100.0%（4 / 4）"]);
     assert_eq!(got.current, Some(1));
+    assert_eq!(got.head.len(), 5, "that run checked no pair: no speed yet");
+}
+
+#[test]
+fn the_process_screen_times_the_frame_grab_search_on_a_few_images() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = process_on_fake(&mut app, "time-framegrab");
+    {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute_batch(
+            "INSERT INTO worker_runs (command, args_json, started_at, finished_at, status, summary_json) VALUES
+                 ('framegrab', '{\"measure\": true}', 't', '2026-12-21T10:30:00', 'done',
+                  '{\"k\": 5, \"wide\": 20, \"current\": 0.5, \"thresholds\": [0.3, 0.5],
+                    \"known\": {\"pairs\": 4, \"excluded\": 0, \"found\": [4, 3], \"found_wide\": [4, 4],
+                                \"lowest\": {\"0.99\": 0.31, \"0.95\": 0.31}},
+                    \"to_check\": {\"images\": 9, \"videos\": 2, \"with_candidates\": [5, 1], \"pairs\": [7000, 100]}}'),
+                 ('framegrab', '{\"measure\": false, \"limit\": 200}', 't', '2026-12-21T11:00:00', 'done',
+                  '{\"processed\": 200, \"processed_pairs\": 600, \"fine_s\": 1200.0, \"s_per_pair\": 2.0,
+                    \"matched\": 3, \"not_grab\": 0, \"errors\": 0, \"timings\": {\"read\": 1.0, \"coarse\": 2.0}}'),
+                 ('framegrab', '{\"measure\": false}', 't', '2026-12-21T12:00:00', 'cancelled', NULL);",
+        )
+        .unwrap();
+    }
+    app.update(|cx| {
+        s.update(cx, |s, cx| {
+            s.start_framegrab(Some(crate::process::FRAMEGRAB_TRIAL), cx)
+        })
+    });
+    until(&mut app, "the job ends", |app| {
+        app.read(|cx| s.read(cx).jobs.iter().all(|j| j.over()))
+    });
+    let args = test_support::fake_args(&t);
+    assert!(
+        args[0].starts_with("framegrab --data-dir") && args[0].ends_with("--limit 200"),
+        "{args:?}"
+    );
+    assert!(!args[0].contains("--measure"), "{args:?}");
+    win.draw();
+    let got = win.read(|p, _| p.measured.clone()).unwrap();
+    assert_eq!(got.head[5], "精査の見込み時間");
+    // 7000 and 100 pairs at 2 s each, from the run that ended well
+    assert_eq!(got.rows[0][5], "約 3.9 時間");
+    assert_eq!(got.rows[1][5], "約 3 分");
+    assert!(
+        got.notes
+            .iter()
+            .any(|n| n.starts_with("精査の速さ: 1 組 2.00 秒（2026-12-21 11:00 に 200 枚・600 組")),
+        "{:?}",
+        got.notes
+    );
 }
 
 #[test]
