@@ -1,5 +1,5 @@
 ﻿# Runs the app's 「全部まとめて」 unattended: pmm.exe --data-dir DIR --run-all (scan → analysis → roles → persons →
-# candidates; nothing is moved). The nightly task made by scripts\register_nightly_app.ps1 calls this.
+# candidates → frame-grab search; nothing is moved). The nightly task made by scripts\register_nightly_app.ps1 calls this.
 #   powershell -ExecutionPolicy Bypass -File scripts\nightly_app.ps1 -DataDir D:\Tools\pmm-data
 # - What it did is in DIR\logs\run-all.log (the workers' own log in DIR\logs\worker.log).
 # - It does not start while the app is open (the owner may be moving files; a scan meanwhile could cross a move).

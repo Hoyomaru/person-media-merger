@@ -597,6 +597,7 @@ impl Render for ProcessScreen {
             && !matches!(self.left, Some(Ok(Left { files: 0, .. })));
         let can_compare = !s.queued(JobKind::CompareModels) && s.worker.is_some();
         let can_measure = !s.queued(JobKind::MeasureFramegrab) && s.worker.is_some();
+        // the trial and the whole search share a kind: one at a time
         let can_time = !s.queued(JobKind::Framegrab) && s.worker.is_some();
         let switched = self.switched;
         let switch_blocked = s.switch_blocked();
@@ -816,7 +817,7 @@ impl Render for ProcessScreen {
                         "見つかっている切り抜きを正解にして、粗い絞り込み（DINOv3）のしきい値ごとに、どれだけ見つかるかと、精査で読む量を数えます（何も書きません。ファイルも読みません）",
                     ))
                     .child(div().text_xs().text_color(theme::dim()).child(format!(
-                        "「少しだけ流して速さを測る」は、今のしきい値で似ている順に {FRAMEGRAB_TRIAL} 枚だけ本当に精査し（NAS から読みます。見つかったものは記録され、あとで確かめられます）、1 組あたりの秒数から、しきい値ごとの見込み時間を表に足します"
+                        "「少しだけ流して速さを測る」は、今のしきい値で似ている順に {FRAMEGRAB_TRIAL} 枚だけ本当に精査し（NAS から読みます。見つかったものは記録され、あとで確かめられます）、1 組あたりの秒数から、しきい値ごとの見込み時間を表に足します。「残り全部を探す」は、まだ調べていない画像を全部精査します（途中で止めても、次は続きから。「全部まとめて」と毎晩の取り込みでも、候補作りのあとに流れます）"
                     )))
                     .child(
                         div()
@@ -840,6 +841,15 @@ impl Render for ProcessScreen {
                                     this.session.update(cx, |s, cx| {
                                         s.start_framegrab(Some(FRAMEGRAB_TRIAL), cx)
                                     })
+                                }),
+                            ))
+                            .child(theme::button(
+                                "framegrab",
+                                "残り全部を探す",
+                                can_time,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session
+                                        .update(cx, |s, cx| s.start_framegrab(None, cx))
                                 }),
                             )),
                     )

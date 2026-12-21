@@ -90,7 +90,7 @@ powershell -ExecutionPolicy Bypass -File scripts\register_nightly_app.ps1 -DataD
 ```
 
 - デスクトップに「pmm」ができます。開くと、新しいアプリがその data_dir で開きます（黒い窓も一緒に開きますが、閉じるとアプリも閉じます）。
-- 毎晩、「全部まとめて」（走査 → 解析 → 推定 → 人物の同期 → 候補作り）が窓を出さずに流れます。ファイルは動きません。記録は `<data_dir>\logs\run-all.log`、最後の結果は `<data_dir>\logs\nightly.json` に残ります。止まったときは、画面にメッセージが出ます。
+- 毎晩、「全部まとめて」（走査 → 解析 → 推定 → 人物の同期 → 候補作り → 切り抜き探し）が窓を出さずに流れます。ファイルは動きません。記録は `<data_dir>\logs\run-all.log`、最後の結果は `<data_dir>\logs\nightly.json` に残ります。止まったときは、画面にメッセージが出ます。
 - アプリが開いているときは始めません（ファイルを動かしている最中の走査を避けるため）。その夜は飛ばし、次の夜に流れます。
 - 外すときは `scripts\register_nightly_app.ps1 -Remove` です。
 

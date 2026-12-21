@@ -206,13 +206,30 @@ impl Step {
 }
 
 /// 「全部まとめて」 (design doc 5.4, M2 plan 2.9): each step starts when the one before it is done.
-pub const ALL_STEPS: [Step; 5] = [
+pub const ALL_STEPS: [Step; 6] = [
     Step::Job(JobKind::Scan),
     Step::Job(JobKind::Analyze),
     Step::Job(JobKind::FolderStats),
     Step::SyncPersons,
     Step::Job(JobKind::MatchPeople),
+    // the images analysed since the last run (M4 plan 4.7)
+    Step::Job(JobKind::Framegrab),
 ];
+
+/// `<command> --data-dir <data_dir>` of `kind`, with what this app always gives it: the same from the window and
+/// from `--run-all`.
+pub fn job_args(kind: JobKind, data_dir: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = kind.command().into_iter().map(Into::into).collect();
+    args.push("--data-dir".into());
+    args.push(data_dir.into());
+    if kind == JobKind::MatchPeople {
+        args.push("--scene".into()); // this app tells these candidates from the faces'
+    }
+    if kind == JobKind::MeasureFramegrab {
+        args.push("--measure".into()); // counts only: no frame grab is looked for
+    }
+    args
+}
 
 /// After the face model was switched (models plan 3.22): all that is made from the face vectors, again.
 pub const SWITCH_STEPS: [Step; 3] = [
@@ -768,16 +785,7 @@ impl Session {
 
     /// `<command> --data-dir <data_dir>` of `kind`.
     fn data_dir_args(&self, kind: JobKind) -> Vec<OsString> {
-        let mut args: Vec<OsString> = kind.command().into_iter().map(Into::into).collect();
-        args.push("--data-dir".into());
-        args.push(self.data_dir.clone().into());
-        if kind == JobKind::MatchPeople {
-            args.push("--scene".into()); // this app tells these candidates from the faces'
-        }
-        if kind == JobKind::MeasureFramegrab {
-            args.push("--measure".into()); // counts only: no frame grab is looked for
-        }
-        args
+        job_args(kind, &self.data_dir)
     }
 
     fn no_worker(&mut self, cx: &mut Context<Self>) {

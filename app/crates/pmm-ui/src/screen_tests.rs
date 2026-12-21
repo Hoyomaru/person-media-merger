@@ -154,11 +154,21 @@ fn run_all_without_a_window_runs_every_step_and_logs_them() {
     assert_eq!(got.exit_code(), 0);
     assert_eq!(
         test_support::fake_ran(&t),
-        ["scan", "analyze", "folder-stats", "match-people"]
+        [
+            "scan",
+            "analyze",
+            "folder-stats",
+            "match-people",
+            "framegrab"
+        ]
     );
     let data = t.data().display().to_string();
+    // as from the window: the scene candidates too (they would be dropped otherwise), and the search itself
+    let args = test_support::fake_args(&t);
+    assert_eq!(args[3], format!("match-people --data-dir {data} --scene"));
+    assert_eq!(args[4], format!("framegrab --data-dir {data}"));
     assert!(
-        test_support::fake_args(&t)
+        args[..3]
             .iter()
             .all(|a| a.ends_with(&format!("--data-dir {data}")))
     );
@@ -510,11 +520,21 @@ fn all_at_once_runs_every_step_in_turn() {
     });
     assert_eq!(
         test_support::fake_ran(&t),
-        ["scan", "analyze", "folder-stats", "match-people"]
+        [
+            "scan",
+            "analyze",
+            "folder-stats",
+            "match-people",
+            "framegrab"
+        ]
     );
     let args = test_support::fake_args(&t);
     let scene: Vec<bool> = args.iter().map(|a| a.ends_with(" --scene")).collect();
-    assert_eq!(scene, [false, false, false, true], "{args:?}");
+    assert_eq!(scene, [false, false, false, true, false], "{args:?}");
+    assert!(
+        !args[4].contains("--limit") && !args[4].contains("--measure"),
+        "the whole search: {args:?}"
+    );
     let chain = app.read(|cx| s.read(cx).chain.clone().unwrap());
     assert_eq!(chain.state, ChainState::Done);
     assert_eq!(chain.persons_made, Some(1), "鈴木 got a person");
@@ -525,6 +545,7 @@ fn all_at_once_runs_every_step_in_turn() {
     assert_eq!(
         kinds,
         [
+            JobKind::Framegrab,
             JobKind::MatchPeople,
             JobKind::FolderStats,
             JobKind::Analyze,
@@ -709,6 +730,16 @@ fn the_process_screen_times_the_frame_grab_search_on_a_few_images() {
         "{args:?}"
     );
     assert!(!args[0].contains("--measure"), "{args:?}");
+    // 「残り全部を探す」
+    app.update(|cx| s.update(cx, |s, cx| s.start_framegrab(None, cx)));
+    until(&mut app, "the job ends", |app| {
+        app.read(|cx| s.read(cx).jobs.iter().all(|j| j.over()))
+    });
+    let args = test_support::fake_args(&t);
+    assert_eq!(
+        args[1],
+        format!("framegrab --data-dir {}", t.data().display())
+    );
     win.draw();
     let got = win.read(|p, _| p.measured.clone()).unwrap();
     assert_eq!(got.head[5], "精査の見込み時間");
