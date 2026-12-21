@@ -1,6 +1,7 @@
-//! The M3 run-through (M3 plan 3.12 and chapter 5) on the demo `pmm-worker demo` makes: the real worker makes the
-//! candidates, the keys decide about them on the main window's screens, everything is undone newest first, and the
-//! folder tree and the database are as they were. Made-up data only, in a temporary folder.
+//! The M3 run-through (M3 plan 3.12 and chapter 5, with 切り抜き of M4 plan 4.8) on the demo `pmm-worker demo`
+//! makes: the real worker makes the candidates, the keys decide about them on the main window's screens, everything
+//! is undone newest first, and the folder tree and the database are as they were. Made-up data only, in a temporary
+//! folder.
 //!
 //! It needs `worker\.venv` (scripts\setup_env.ps1), as scripts\check.ps1 does. No GPU and no models.
 
@@ -81,6 +82,7 @@ fn state(c: &Connection) -> Vec<(&'static str, Vec<String>)> {
         "SELECT person_id, rank, face_id FROM person_reps ORDER BY person_id, rank",
         "SELECT a_person, b_person, round(score, 5) FROM person_pairs ORDER BY a_person, b_person",
         "SELECT file_id, person_id, best_other_person, reason FROM member_outliers ORDER BY file_id",
+        "SELECT id, image_id, video_id, status, decided_at FROM framegrab_matches ORDER BY id",
     ]
     .into_iter()
     .map(|sql| (sql, rows(c, sql)))
@@ -177,6 +179,28 @@ fn the_demo_is_decided_by_keys_and_undone_to_what_it_was() {
         "with its sidecar"
     );
 
+    // 切り抜き: D on the one larger than the frame, R on the one cut out as it is
+    let genre = t.nas().join("ジャンル別\\風景");
+    let grabs = |win: &TestAppWindow<MainWindow>| -> Vec<(i64, bool)> {
+        win.read(|m, cx| {
+            let g = m.grabs.read(cx);
+            g.matches().iter().map(|m| (m.id, m.not_grab)).collect()
+        })
+    };
+    press(&mut app, &mut win, "ctrl-6");
+    assert_eq!(grabs(&win), [(1, false), (2, true)], "in the video's order");
+    press(&mut app, &mut win, "right d");
+    assert_eq!(grabs(&win), [(1, false)]);
+    press(&mut app, &mut win, "r");
+    assert!(
+        note(&app, &s).contains("へ 1 件移しました"),
+        "{}",
+        note(&app, &s)
+    );
+    assert!(!genre.join("海_0002 のコマ.jpg").exists());
+    assert!(genre.join("海_0002.mp4").is_file() && genre.join("海_0003.jpg").is_file());
+    assert!(grabs(&win).is_empty());
+
     // what was decided does not come again; the one left alone does
     candidates();
     let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
@@ -193,7 +217,10 @@ fn the_demo_is_decided_by_keys_and_undone_to_what_it_was() {
         let r = m.record.read(cx);
         r.batches().iter().map(|b| b.reason.clone()).collect()
     });
-    assert_eq!(reasons, ["split", "category", "rename", "merge", "split"]);
+    assert_eq!(
+        reasons,
+        ["framegrab", "split", "category", "rename", "merge", "split"]
+    );
     for _ in &reasons {
         press(&mut app, &mut win, "u down");
     }
@@ -205,6 +232,11 @@ fn the_demo_is_decided_by_keys_and_undone_to_what_it_was() {
             left.batches()
         );
     });
+    assert!(genre.join("海_0002 のコマ.jpg").is_file());
+    press(&mut app, &mut win, "ctrl-6");
+    assert_eq!(grabs(&win), [(1, false)], "retreated no more");
+    press(&mut app, &mut win, "ctrl-z");
+    assert_eq!(grabs(&win), [(1, false), (2, true)]);
     press(&mut app, &mut win, "ctrl-4 ctrl-z");
     assert_eq!(two(&win).0.len(), 0, "the candidates are old still");
     press(&mut app, &mut win, "ctrl-z");

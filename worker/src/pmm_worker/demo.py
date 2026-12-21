@@ -10,7 +10,8 @@ The files are written first and then scanned with the worker's own scan, so `fil
 scan makes (scanning the demo again changes nothing). On top of that it writes what analysis would (the pictures have
 no real faces, so `analyze` is not run): sizes, frames, thumbnails, and faces with made-up feature vectors, each
 person's near its own direction. Each made-up person also has a face colour of its own, so a crop shows whose face it
-is. Then the real code makes the rest, as the app's "do everything" would (M2 plan 3): `folder-stats` estimates the
+is. It also writes what `framegrab` would find (it needs DINOv3): two images cut out of a video in the genre root, one
+larger than the frame (M4 4.8). Then the real code makes the rest, as the app's "do everything" would (M2 plan 3): `folder-stats` estimates the
 roles (two rows are the owner's: OWNER_ROLES), the persons are made for the person folders (the app's person sync,
 done here in Python), and `match-people` makes the candidates of the files to sort (`match_candidates`), the pairs
 that may be one person (`person_pairs`) and the files that do not look like their person (`member_outliers`): M3 3.12.
@@ -35,6 +36,7 @@ from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.dims import FACE_DIM
 from pmm_worker.errors import Cancelled, ExitCode, WorkerError
+from pmm_worker.framegrab import run as framegrab_run
 from pmm_worker.fs.fingerprint import image_fp_from_bytes
 from pmm_worker.protocol import Emitter, now_ts
 
@@ -74,6 +76,8 @@ SORT = "振り分け待ち"
 OWNER_ROLES = ((SOLO, "category"), (SORT, "sort"), (GROUP, "group"), (MIXED, "sort"))
 # the Pre folder whose files have three persons as candidates (M1 plan 5, step 3)
 PRE_THREE = "2024-05 撮影"
+# the video the frame grabs are cut out of, in the genre root (no file to sort, so no candidates change)
+GRAB_VIDEO = "風景\\海_0002.mp4"
 
 THUMB_LONG_SIDE = 256  # the old pmm's analysis/thumbs.py
 CELL_WIDTH = 160
@@ -101,6 +105,10 @@ class Item:
     # Empty: the face is its person's (about 0.9 alike to the person's other faces)
     looks: tuple[tuple[int, float], ...] = ()
     raw: bytes | None = None  # a file that is not a picture (a sidecar, a junk file)
+    # (rel of a video in the same root, written before it; second): the image is that scene of the video, `grown`
+    # times its size (above 1: larger than the frame, so probably not a frame grab)
+    frame_of: tuple[str, int] | None = None
+    grown: float = 1.0
     # filled in while writing
     width: int = 0
     height: int = 0
@@ -168,6 +176,12 @@ def _items() -> list[Item]:
         Item(PRE_ROOT, "スマホ\\IMG_5001.jpg", (3,), looks=((3, 0.66),)),
         Item(PRE_ROOT, "スマホ\\IMG_5002.jpg"),  # no face: no candidates
         Item(GENRE_ROOT, "風景\\海_0001.jpg"),
+    ]
+    items += [
+        # the frame grabs (M4 plan 4.8): one cut out of a video as it is, and one larger than the frame
+        Item(GENRE_ROOT, GRAB_VIDEO),
+        Item(GENRE_ROOT, "風景\\海_0002 のコマ.jpg", frame_of=(GRAB_VIDEO, 3)),
+        Item(GENRE_ROOT, "風景\\海_0003.jpg", frame_of=(GRAB_VIDEO, 6), grown=2.0),
     ]
     return items
 
@@ -334,6 +348,14 @@ def _write_files(
                     it.face_boxes = boxes
             _write_video(path, scenes)
             pictures[(it.root, it.rel)] = scenes
+        elif it.frame_of is not None:
+            video, second = it.frame_of
+            scene_img = pictures[(it.root, video)][second]
+            it.width, it.height = round(VIDEO_SIZE[0] * it.grown), round(VIDEO_SIZE[1] * it.grown)
+            img = _resize(scene_img, it.width, it.height) if it.grown != 1.0 else scene_img
+            it.data = _jpeg(img)
+            path.write_bytes(it.data)
+            pictures[(it.root, it.rel)] = img
         else:
             it.width, it.height = (600, 800) if it.portrait else (800, 600)
             img, it.face_boxes = _scene(it.rel, it.width, it.height, it.faces)
@@ -399,6 +421,33 @@ def _analysis(
                 (it.file_id, face_frame, x1, y1, x2, y2, min(x2 - x1, y2 - y1), shard, row),
             ).lastrowid
             it.face_ids.append((person, face_id))
+
+
+def _frame_grabs(
+    conn: sqlite3.Connection, items: list[Item], pictures: dict[tuple[str, str], Any], data_dir: Path
+) -> int:
+    """What `framegrab` would find of the images cut out of a video (`Item.frame_of`; it needs DINOv3, so it is not
+    run): a match with the matched frame's thumbnail, stored as the real run stores it. Returns how many."""
+    ids = {(it.root, it.rel): it.file_id for it in items}
+    n = 0
+    for it in items:
+        if it.frame_of is None:
+            continue
+        video, second = it.frame_of
+        res = {
+            "image_id": it.file_id,
+            "video_id": ids[(it.root, video)],
+            "pts": float(second),
+            "coarse_sim": 0.93,
+            "ncc": 0.98 if it.grown == 1.0 else 0.91,
+            "inliers": 85 if it.grown == 1.0 else 30,
+            "scale": it.grown,
+            "not_grab": it.grown > 1.0,
+            "thumb": _image_thumb(pictures[(it.root, video)][second]),
+        }
+        framegrab_run.store_match(conn, data_dir, res, image_fp_from_bytes(it.data))
+        n += 1
+    return n
 
 
 def _owner_roles(conn: sqlite3.Connection) -> None:
@@ -488,6 +537,7 @@ def _make(
         except BaseException:
             conn.execute("ROLLBACK")
             raise
+    n_grabs = _frame_grabs(conn, items, pictures, data_dir)
     # from here on the real code, as the app's "do everything" runs it (design doc 5.4)
     folder_stats.folder_stats(conn, settings, data_dir, emit, cancel)
     n_persons = _sync_persons(conn)
@@ -515,4 +565,5 @@ def _make(
         "candidates": candidates,
         "pairs": pairs,
         "outliers": outliers,
+        "frame_grabs": n_grabs,
     }
