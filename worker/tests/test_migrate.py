@@ -171,6 +171,8 @@ def test_migrate_carries_over_the_analysis_and_nothing_else(old, new_data, out):
             assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == n
         cols = [r[1] for r in conn.execute("PRAGMA table_info(files)")]
         assert "detail_q" not in cols
+        # checked with the old pmm's DINOv2: framegrab checks them again with DINOv3
+        assert conn.execute("SELECT DISTINCT kind FROM framegrab_checked").fetchall() == [("dino",)]
         rows = dict(conn.execute("SELECT id, rel_path FROM files"))
         assert rows[4] == "a.jpg\x00gone:9" and rows[8] == "grab3 😀.jpg"
         assert conn.execute("SELECT parent_id FROM files WHERE id = 3").fetchone()[0] == 5
