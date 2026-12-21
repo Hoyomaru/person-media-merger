@@ -256,6 +256,16 @@ def _compare_models(ctx: Context) -> dict[str, Any]:
     )
 
 
+def _framegrab(ctx: Context) -> dict[str, Any]:
+    if not ctx.args.measure:  # the search itself comes with M4 plan 4.3
+        raise WorkerError(ExitCode.BAD_ARGS, "config", "切り抜き探しはまだできません（--measure だけ）", "no --measure")
+    from pmm_worker.framegrab import measure  # numpy (and the GPU search): only for this command
+
+    return measure.measure(
+        ctx.conn, config.load(ctx.config), ctx.data_dir, ctx.emit, ctx.cancel, use_gpu=not ctx.args.cpu
+    )
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
     # writes nothing, so no DB (it can run before migrate); the GPU lock keeps it off a running analysis
@@ -267,6 +277,7 @@ COMMANDS: dict[str, Command] = {
     "folder-stats": Command(_folder_stats, lock="gpu"),
     "match-people": Command(_match_people, lock="gpu"),
     "compare-models": Command(_compare_models, lock="gpu"),
+    "framegrab": Command(_framegrab, lock="gpu"),
     # no lock: they write only tool files under data_dir (each through a temporary file of its own), and the app
     # runs one at a time in its CPU slot (design doc 5.4)
     "thumbs": Command(_thumbs, lock=None),
@@ -334,6 +345,13 @@ def _parser() -> argparse.ArgumentParser:
         help="新旧の顔のモデルと場面のモデルの当たり具合を比べる（候補も判断も変えない。数字だけ）",
     )
     cm.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
+    fg = sub.add_parser("framegrab", parents=[common], help="動画のコマを切り出した画像を探す")
+    fg.add_argument(
+        "--measure",
+        action="store_true",
+        help="見つかっている切り抜きで、粗い絞り込みのしきい値ごとの見つかり方と調べる量を数える（何も書かない）",
+    )
+    fg.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
     th = sub.add_parser(
         "thumbs", parents=[common], help="未解析のファイルのサムネだけを作る（CPU。あるサムネは変えない）"
     )
