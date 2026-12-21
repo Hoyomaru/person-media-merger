@@ -785,6 +785,8 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 
 ### M4 切り抜きと検索
 
+順番と確かめ方は [rewrite-m4-plan.md](rewrite-m4-plan.md)。
+
 - `pmm-worker framegrab`、切り抜き画面と退避
 - `pmm-worker serve`、検索画面
 
