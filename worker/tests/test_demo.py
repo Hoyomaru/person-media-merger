@@ -209,6 +209,31 @@ def test_pairs_and_outliers_are_as_the_made_up_faces_say(made):
         conn.close()
 
 
+def test_the_frame_grabs_are_stored_as_framegrab_stores_them(made):
+    """M4 4.8: something to decide on 切り抜き, one of them larger than the frame."""
+    to, lines = made
+    conn = connect(to)
+    try:
+        rows = conn.execute(
+            "SELECT i.root, i.rel_path, v.rel_path, m.pts, m.scale, m.not_grab, m.frame_thumb, m.status, c.matched"
+            " FROM framegrab_matches m JOIN files i ON i.id = m.image_id JOIN files v ON v.id = m.video_id"
+            " JOIN framegrab_checked c ON c.image_id = m.image_id ORDER BY m.id"
+        ).fetchall()
+        assert [r[:6] for r in rows] == [
+            (demo.GENRE_ROOT, "風景\\海_0002 のコマ.jpg", demo.GRAB_VIDEO, 3.0, 1.0, 0),
+            (demo.GENRE_ROOT, "風景\\海_0003.jpg", demo.GRAB_VIDEO, 6.0, 2.0, 1),
+        ]
+        assert all(status == "open" and matched == 1 for *_r, status, matched in rows)
+        for *_r, thumb, _s, _m in rows:
+            assert (to / "data" / thumb).is_file()
+        assert lines[-2]["frame_grabs"] == len(rows)
+        # the image is that frame of the video, as the video has it
+        (w, h) = conn.execute("SELECT width, height FROM files WHERE rel_path = '風景\\海_0003.jpg'").fetchone()
+        assert (w, h) == (2 * demo.VIDEO_SIZE[0], 2 * demo.VIDEO_SIZE[1])
+    finally:
+        conn.close()
+
+
 def test_thumbnails_are_in_the_old_layout(made):
     to, _ = made
     conn = connect(to)
