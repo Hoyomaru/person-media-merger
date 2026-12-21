@@ -1,6 +1,6 @@
 //! 「全部まとめて」 without a window (M3 plan 3.0b): `pmm --data-dir DIR --run-all`, for the nightly task. The
 //! same steps as the 「処理」 screen ([`ALL_STEPS`]), one after another; the first that does not end well stops
-//! the rest. Nothing is moved. What happened goes to `data_dir\logs\run-all.log` (the workers' stderr to
+//! the rest, and each worker gets the arguments the window gives it ([`job_args`]). Nothing is moved. What happened goes to `data_dir\logs\run-all.log` (the workers' stderr to
 //! `worker.log`, as from the app).
 
 use std::io::Write;
@@ -10,7 +10,7 @@ use std::process::Command;
 use pmm_worker_client::{Options, Outcome, Worker};
 use rusqlite::Connection;
 
-use crate::session::{ALL_STEPS, Step, WorkerCommand};
+use crate::session::{ALL_STEPS, Step, WorkerCommand, job_args};
 
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,14 +97,11 @@ pub fn run_all(data_dir: &Path, worker: &WorkerCommand) -> Result<RunAll, String
         let label = step.label();
         let ended = match step {
             Step::Job(kind) => {
-                let Some(command) = kind.command() else {
+                if kind.command().is_none() {
                     continue;
-                };
+                }
                 let mut cmd = Command::new(&worker.program);
-                cmd.args(&worker.args)
-                    .arg(command)
-                    .arg("--data-dir")
-                    .arg(data_dir);
+                cmd.args(&worker.args).args(job_args(kind, data_dir));
                 let opts = Options {
                     stderr_log: Some(data_dir.join("logs").join("worker.log")),
                     ..Options::default()
