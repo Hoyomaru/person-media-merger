@@ -257,13 +257,19 @@ def _compare_models(ctx: Context) -> dict[str, Any]:
 
 
 def _framegrab(ctx: Context) -> dict[str, Any]:
-    if not ctx.args.measure:  # the search itself comes with M4 plan 4.3
-        raise WorkerError(ExitCode.BAD_ARGS, "config", "切り抜き探しはまだできません（--measure だけ）", "no --measure")
-    from pmm_worker.framegrab import measure  # numpy (and the GPU search): only for this command
+    settings = config.load(ctx.config)
+    if ctx.args.measure:
+        if ctx.args.limit is not None:
+            raise WorkerError(ExitCode.BAD_ARGS, "config", "--limit は --measure と一緒には使えません", "--limit")
+        from pmm_worker.framegrab import measure  # numpy (and the GPU search): only for this command
 
-    return measure.measure(
-        ctx.conn, config.load(ctx.config), ctx.data_dir, ctx.emit, ctx.cancel, use_gpu=not ctx.args.cpu
+        return measure.measure(ctx.conn, settings, ctx.data_dir, ctx.emit, ctx.cancel, use_gpu=not ctx.args.cpu)
+    from pmm_worker.framegrab import run  # PyAV, OpenCV (and the GPU search): only for this command
+
+    report = run.framegrab(
+        ctx.conn, settings, ctx.data_dir, ctx.emit, ctx.cancel, use_gpu=not ctx.args.cpu, limit=ctx.args.limit
     )
+    return report.summary(settings)
 
 
 COMMANDS: dict[str, Command] = {
@@ -352,6 +358,7 @@ def _parser() -> argparse.ArgumentParser:
         help="見つかっている切り抜きで、粗い絞り込みのしきい値ごとの見つかり方と調べる量を数える（何も書かない）",
     )
     fg.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
+    fg.add_argument("--limit", type=_positive, help="精査する画像の数の上限（似ている順。速さを測るとき）")
     th = sub.add_parser(
         "thumbs", parents=[common], help="未解析のファイルのサムネだけを作る（CPU。あるサムネは変えない）"
     )
