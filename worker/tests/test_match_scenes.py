@@ -45,7 +45,12 @@ def build(e: Env) -> dict[str, int]:
     e.conn.execute(
         "UPDATE files SET fp='same' WHERE id IN (?, ?)", (e.id(PRE, "same.jpg"), e.id(PERSON_ROOT, "B\\0.jpg"))
     )
+    lookup(e, SCENE_MIN)
     return ids
+
+
+# the made-up vectors are made for this bar, not for the default (set by the owner's files)
+SCENE_MIN = 0.9
 
 
 def lookup(e: Env, scene_min: float) -> None:
@@ -141,6 +146,7 @@ def test_the_command_makes_them_only_when_asked(protocol, env):  # noqa: F811
         f"[[roots]]\nname = '{n}'\npath = '{p.as_posix()}'\nkind = '{k}'\n"
         for (n, p), k in zip(env.roots.items(), ("person", "unsorted"), strict=True)
     )
+    toml += f"[lookup]\nscene_min = {SCENE_MIN}\n"
     (env.data_dir / "pmm.toml").write_text(toml, encoding="utf-8")
     for args, n in (((), 0), (("--scene",), 2)):
         code, lines, err = run_worker(protocol, "match-people", "--data-dir", env.data_dir, "--cpu", *args)

@@ -48,8 +48,9 @@ high = 0.7          # this alike or more: 「高」
 mid = 0.6           # this alike or more: 「中」; below, the person is not a candidate
 folder_share = 0.3  # a folder has a candidate when its top person holds this share of its files
 # a file without a face to compare: its picture (or a frame) this alike or more to one of the person's (SigLIP2) is
-# shown as 「場面」. For now a guess: to be set by what compare-models finds (models plan 3.21)
-scene_min = 0.9
+# shown as 「場面」. compare-models on the owner's files (2026-12-21): of the files without a face, 0.952 or more
+# was right 8 times in 10 (models plan 3.20)
+scene_min = 0.95
 
 [media]
 image_exts = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif", ".tif", ".tiff"]
