@@ -270,6 +270,18 @@ fn the_last_run_given_a_switch() {
         reads::last_done_run(&rw, "framegrab").unwrap().unwrap().id,
         measured + 3
     );
+    let without = |flag: &str| {
+        reads::last_done_run_without(&rw, "framegrab", flag)
+            .unwrap()
+            .map(|r| r.id)
+    };
+    // the bad json is passed over, as is the measure
+    assert_eq!(without("measure"), Some(measured + 2));
+    assert_eq!(without("cpu"), Some(measured + 2), "not given at all");
+    let plain = add(r#"{"limit": 200}"#, "done");
+    assert_eq!(without("measure"), Some(plain));
+    add(r#"{"measure": true}"#, "done");
+    assert_eq!(without("measure"), Some(plain));
 }
 
 #[test]

@@ -126,6 +126,8 @@ pub enum JobKind {
     CompareModels,
     /// how low the frame-grab search's coarse threshold has to be, numbers only (M4 plan 4.2)
     MeasureFramegrab,
+    /// the frame-grab search itself (M4 plan 4.3); for now only a few images at a time, to time it
+    Framegrab,
     MigrateCheck,
     Migrate,
     /// thumbnails of files not analysed yet, asked by the screens (design doc 6.4)
@@ -144,6 +146,7 @@ impl JobKind {
             JobKind::MatchPeople => "候補作り",
             JobKind::CompareModels => "新旧の比較",
             JobKind::MeasureFramegrab => "切り抜き探しのしきい値を測る",
+            JobKind::Framegrab => "切り抜き探し",
             JobKind::MigrateCheck => "移行の検査（--dry-run）",
             JobKind::Migrate => "移行",
             JobKind::Thumbs => "サムネ作り",
@@ -161,7 +164,8 @@ impl JobKind {
             | JobKind::FolderStats
             | JobKind::MatchPeople
             | JobKind::CompareModels
-            | JobKind::MeasureFramegrab => Slot::Gpu,
+            | JobKind::MeasureFramegrab
+            | JobKind::Framegrab => Slot::Gpu,
             JobKind::Thumbs | JobKind::Crops => Slot::Cpu,
         }
     }
@@ -176,7 +180,7 @@ impl JobKind {
             JobKind::FolderStats => Some("folder-stats"),
             JobKind::MatchPeople => Some("match-people"),
             JobKind::CompareModels => Some("compare-models"),
-            JobKind::MeasureFramegrab => Some("framegrab"),
+            JobKind::MeasureFramegrab | JobKind::Framegrab => Some("framegrab"),
             JobKind::Thumbs => Some("thumbs"),
             JobKind::Crops => Some("crops"),
             JobKind::MigrateCheck | JobKind::Migrate => None,
@@ -1209,6 +1213,15 @@ impl Session {
             args.extend(["--limit".into(), n.to_string().into()]);
         }
         self.start_job(JobKind::Reembed, args, cx);
+    }
+
+    /// Queues `framegrab`, for at most `limit` images (the most alike first).
+    pub fn start_framegrab(&mut self, limit: Option<u32>, cx: &mut Context<Self>) {
+        let mut args = self.data_dir_args(JobKind::Framegrab);
+        if let Some(n) = limit {
+            args.extend(["--limit".into(), n.to_string().into()]);
+        }
+        self.start_job(JobKind::Framegrab, args, cx);
     }
 
     /// Takes the waiting jobs off the queue and asks the running ones to stop; 「全部まとめて」 stops there.

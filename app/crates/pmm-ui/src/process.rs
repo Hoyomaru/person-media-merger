@@ -35,6 +35,9 @@ pub const RUNS: usize = 30;
 /// How many files the trial run of `reembed` reads.
 pub const TRIAL: u32 = 500;
 
+/// How many images 「少しだけ流して速さを測る」 checks.
+pub const FRAMEGRAB_TRIAL: u32 = 200;
+
 /// What `reembed` has left.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Left {
@@ -316,7 +319,7 @@ fn left(conn: &rusqlite::Connection) -> rusqlite::Result<Left> {
 }
 
 /// A length of time, roughly.
-fn about(seconds: f64) -> String {
+pub(crate) fn about(seconds: f64) -> String {
     let minutes = seconds / 60.;
     if minutes < 1. {
         "1 分以内".into()
@@ -451,6 +454,15 @@ pub fn job_lines(job: &Job) -> Vec<String> {
             out.push("結果は下の「新旧のモデルの比較」に出しました".into());
         } else if job.kind == JobKind::MeasureFramegrab {
             out.push("結果は下の「切り抜き探しのしきい値」に出しました".into());
+        } else if job.kind == JobKind::Framegrab {
+            let n = |k: &str| r.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+            out.push(format!(
+                "{} 枚・{} 組を精査しました（見つかった {} 枚、残り {} 枚）。速さは下の「切り抜き探しのしきい値」に出しました",
+                n("processed"),
+                n("processed_pairs"),
+                n("matched"),
+                n("left")
+            ));
         } else {
             let parts = result_numbers(r);
             if !parts.is_empty() {
@@ -520,7 +532,7 @@ fn compared_table(c: Compared) -> impl IntoElement {
 
 /// What `framegrab --measure` found: a row per threshold (the one set now marked), and the rest in lines below.
 fn measured_table(m: Measured) -> impl IntoElement {
-    const WIDTHS: [f32; 5] = [70., 190., 190., 130., 130.];
+    const WIDTHS: [f32; 6] = [70., 190., 190., 130., 130., 130.];
     let line = |cells: Vec<String>, dim: bool, mark: bool| {
         div()
             .flex()
@@ -585,6 +597,7 @@ impl Render for ProcessScreen {
             && !matches!(self.left, Some(Ok(Left { files: 0, .. })));
         let can_compare = !s.queued(JobKind::CompareModels) && s.worker.is_some();
         let can_measure = !s.queued(JobKind::MeasureFramegrab) && s.worker.is_some();
+        let can_time = !s.queued(JobKind::Framegrab) && s.worker.is_some();
         let switched = self.switched;
         let switch_blocked = s.switch_blocked();
         // how many files it would leave out has to be known first
@@ -802,15 +815,34 @@ impl Render for ProcessScreen {
                     .child(div().text_xs().text_color(theme::dim()).child(
                         "見つかっている切り抜きを正解にして、粗い絞り込み（DINOv3）のしきい値ごとに、どれだけ見つかるかと、精査で読む量を数えます（何も書きません。ファイルも読みません）",
                     ))
-                    .child(div().flex().flex_row().child(theme::button(
-                        "measure-framegrab",
-                        "しきい値を測る",
-                        can_measure,
-                        cx.listener(|this, _, _, cx| {
-                            this.session
-                                .update(cx, |s, cx| s.start(JobKind::MeasureFramegrab, cx))
-                        }),
+                    .child(div().text_xs().text_color(theme::dim()).child(format!(
+                        "「少しだけ流して速さを測る」は、今のしきい値で似ている順に {FRAMEGRAB_TRIAL} 枚だけ本当に精査し（NAS から読みます。見つかったものは記録され、あとで確かめられます）、1 組あたりの秒数から、しきい値ごとの見込み時間を表に足します"
                     )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(theme::button(
+                                "measure-framegrab",
+                                "しきい値を測る",
+                                can_measure,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session
+                                        .update(cx, |s, cx| s.start(JobKind::MeasureFramegrab, cx))
+                                }),
+                            ))
+                            .child(theme::button(
+                                "time-framegrab",
+                                "少しだけ流して速さを測る",
+                                can_time,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session.update(cx, |s, cx| {
+                                        s.start_framegrab(Some(FRAMEGRAB_TRIAL), cx)
+                                    })
+                                }),
+                            )),
+                    )
                     .when_some(self.measured.clone(), |d, m| d.child(measured_table(m)))
                     .child(section("顔のモデルの切り替え"))
                     .child(div().text_sm().child(if switched {
