@@ -104,14 +104,9 @@ powershell -ExecutionPolicy Bypass -File scripts\register_nightly_app.ps1 -DataD
 - NAS のスナップショットは、このツールでは取りません。NAS の側で定期的に取ってください
 - ワーカーの記録は `<data_dir>\logs\worker.log`（「処理」の「ログを開く」）
 
-## 開発メモ
+## 開発する人へ
 
-- まとめて確かめる：`pwsh -File scripts\check.ps1`（ruff、`app/` の `cargo fmt`・`clippy`・`test`、`worker/` の GPU の要らないテスト。約 30 秒。初回のビルドだけ長くかかります）
-- push の前に自動で：`setup_env.ps1` が git の pre-push フックを有効にし、push のたびに `check.ps1` が走ります。通らなければ push しません
-- GPU とモデルの要るテスト：`$env:PMM_MODELS_DIR="<モデルのフォルダ>"; worker\.venv\Scripts\python -m pytest worker\tests -m gpu`
-- Python の部品を足す：`worker\` の中で `uv add 名前`（テスト・lint 用は `uv add --dev 名前`）のあと `scripts\setup_env.ps1`
-- 決まりごとは [CLAUDE.md](CLAUDE.md) にあります
-- 作り直す前の pmm（Python とブラウザの画面）は、タグ `v25-final` にあります
+確かめ方・部品の足し方・PR の出し方は [CONTRIBUTING.md](CONTRIBUTING.md) にあります。作り直す前の pmm（Python とブラウザの画面）は、タグ `v25-final` にあります。
 
 ## ライセンス
 

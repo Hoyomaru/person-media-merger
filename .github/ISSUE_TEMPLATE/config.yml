@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: インストールと使い方（README）
+    url: https://github.com/Hoyomaru/person-media-merger/blob/main/README.md
+    about: 出す前に、ここに答えがないか見てください
+  - name: 安全にかかわる不具合
+    url: https://github.com/Hoyomaru/person-media-merger/security/advisories/new
+    about: 悪用されるおそれのあるものは、ここから非公開で知らせてください
