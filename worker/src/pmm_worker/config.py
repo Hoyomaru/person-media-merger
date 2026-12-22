@@ -30,7 +30,7 @@ class Root:
 class Models:
     """The model settings of [analysis]: all that `probe` needs (it runs before any root is set up)."""
 
-    dir: str  # models_dir as written: empty means <data_dir>\models (design doc 12, Q12)
+    dir: str  # models_dir as written: empty means <data_dir>\models (design doc 3)
 
     def path(self, data_dir: Path) -> Path:
         """Where the face and scene models are."""

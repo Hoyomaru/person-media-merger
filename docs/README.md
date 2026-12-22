@@ -4,7 +4,7 @@
 |---|---|
 | [../README.md](../README.md) | インストールとふだんの使い方 |
 | [../PRODUCT.md](../PRODUCT.md) | このツールが何のためのものか |
-| [rewrite-design.md](rewrite-design.md) | 設計書。DB の形、アプリとワーカーのやりとり、画面とキー、移動と取り消しの決まり |
+| [design.md](design.md) | 設計書（今の作り）。DB の形、アプリとワーカーのやりとり、画面とキー、移動と取り消しの決まり |
 | [models.md](models.md) | 顔と場面のモデル（役割・置き場所・配布元と SHA-256） |
 
 ## 記録（history/）
@@ -13,6 +13,7 @@
 
 | 文書 | コメントでの呼び方 | 内容 |
 |---|---|---|
+| [rewrite-design.md](history/rewrite-design.md) | – | 作り直しの設計書。旧 pmm との比べ・移行・決めた経緯・段階の計画 |
 | [rewrite-m0-plan.md](history/rewrite-m0-plan.md) | M0 plan | GPUI が使えるかを試作で確かめる計画 |
 | [rewrite-m0-result.md](history/rewrite-m0-result.md) | M0 results | その結果（GPUI に決めた） |
 | [rewrite-m1-plan.md](history/rewrite-m1-plan.md) | M1 plan | 走査・小窓・基本の移動・記録 |
@@ -22,6 +23,6 @@
 | [rewrite-m4-plan.md](history/rewrite-m4-plan.md) | M4 plan | 切り抜きと検索 |
 | [rewrite-m5-plan.md](history/rewrite-m5-plan.md) | M5 plan | 旧 pmm・移行・古いモデルと特徴の片付け |
 
-コードのコメントの「M4 plan 4.2」は、M4 の計画の作業の番号 4.2 を指します。M1 の番号（1.1〜1.19）の表だけは、設計書の 7 章にあります。
+コードのコメントの「M4 plan 4.2」は、M4 の計画の作業の番号 4.2 を指します。M1 の番号（1.1〜1.19）の表だけは、作り直しの設計書の 7 章にあります。「design doc 6.3」は、今の設計書（[design.md](design.md)）の節です。
 
 作り直す前の pmm の文書とコードは、タグ `v25-final` にあります。

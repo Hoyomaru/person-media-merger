@@ -1,7 +1,7 @@
 # M5 計画：片付け
 
 - 日付: 2026-12-22
-- 元の設計書: [rewrite-design.md](../rewrite-design.md)（7 章 M5）
+- 元の設計書: [rewrite-design.md](rewrite-design.md)（7 章 M5）
 - M4 の計画: [rewrite-m4-plan.md](rewrite-m4-plan.md)（済み）
 - 状態: **済み（2026-12-22）**。3 章の ★ は同じ日に持ち主が決めた
 

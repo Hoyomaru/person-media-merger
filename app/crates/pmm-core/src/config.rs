@@ -79,7 +79,7 @@ pub struct AnalysisSettings {
     pub io_threads: i64,
     pub decode_workers: i64,
     pub gpu_threads: i64,
-    /// the face and scene models (design doc 12, Q12); empty: `<data_dir>\models`
+    /// the face and scene models (design doc 3); empty: `<data_dir>\models`
     pub models_dir: String,
 }
 
