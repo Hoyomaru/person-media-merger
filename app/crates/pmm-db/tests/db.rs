@@ -284,53 +284,6 @@ fn the_last_run_given_a_switch() {
     assert_eq!(without("measure"), Some(plain));
 }
 
-#[test]
-fn files_that_lack_a_new_vector_are_counted() {
-    let dir = TempDir::new();
-    make_db(&dir.db());
-    let rw = pmm_db::open(&dir.db()).unwrap();
-    rw.execute_batch(
-        "INSERT INTO files (id, root, rel_path, kind, analysis_state, present) VALUES
-             (901, 'R', 'n1', 'image', 'done', 1), (902, 'R', 'n2', 'video', 'done', 1),
-             (903, 'R', 'n3', 'image', 'pending', 1), (904, 'R', 'n4', 'image', 'done', 0);
-         INSERT INTO frames (id, file_id, idx) VALUES (901, 901, 0), (902, 902, 0), (903, 902, 1), (904, 903, 0), (905, 904, 0);
-         INSERT INTO faces (id, file_id, frame_id) VALUES (901, 901, 901);",
-    )
-    .unwrap();
-    let left = || reads::lacking_new_vectors(&rw).unwrap();
-    let others = left() - 2; // what make_db put in
-    let add = |sql: &str, want: i64| {
-        rw.execute_batch(sql).unwrap();
-        assert_eq!(left() - others, want, "{sql}");
-    };
-    add(
-        "INSERT INTO frame_vecs VALUES (901, 'siglip2', 1, 0), (901, 'dinov3', 2, 0)",
-        2,
-    );
-    add("INSERT INTO face_vecs VALUES (901, 'face_kprpe', 3, 0)", 1);
-    add(
-        "INSERT INTO frame_vecs VALUES (902, 'siglip2', 1, 1), (902, 'dinov3', 2, 1), (903, 'siglip2', 1, 2)",
-        1,
-    );
-    add("INSERT INTO frame_vecs VALUES (903, 'dinov3', 2, 2)", 0);
-}
-
-#[test]
-fn switching_the_face_model_makes_the_candidates_stale_once() {
-    use pmm_db::sorting::{meta, new_face_model, set_meta, switch_face_model};
-    let dir = TempDir::new();
-    make_db(&dir.db());
-    let mut rw = pmm_db::open(&dir.db()).unwrap();
-    set_meta(&rw, "face_model", "buffalo_l").unwrap();
-    assert!(!new_face_model(&rw).unwrap());
-    assert!(switch_face_model(&mut rw).unwrap());
-    assert!(new_face_model(&rw).unwrap());
-    assert_eq!(meta(&rw, "face_model").unwrap().unwrap(), "face_kprpe");
-    assert_eq!(pmm_db::data_version(&rw).unwrap(), 1);
-    assert!(!switch_face_model(&mut rw).unwrap(), "already");
-    assert_eq!(pmm_db::data_version(&rw).unwrap(), 1);
-}
-
 fn add_step(conn: &Connection, batch: i64, seq: i64, state: &str, reason: &str, at: &str) {
     conn.execute(
         "INSERT INTO move_log (batch, seq, action, src, dst, state, reason, created_at, updated_at) \

@@ -40,47 +40,23 @@ def test_probe_reports_the_gpu_decoders_and_model_times(tmp_path, out: Lines):
     assert calls == [f"{what} {name}" for name in MODELS for what in ("load", "run")]
     assert summary["gpu"] == {"name": "Made-up GPU", "vram_mb": 8192}
     assert summary["models_dir"] == str(tmp_path)
-    assert set(summary["models"]) == set(MODELS) and summary["missing_models"] == []
+    assert set(summary["models"]) == set(MODELS)
     assert all(t["load_s"] >= 0 and t["first_run_s"] >= 0 for t in summary["models"].values())
     # the worker's own PyAV decodes the codecs the old pmm checked
     assert summary["pyav"]["decoders"] == dict.fromkeys(probe.CODECS, True) and out.items() == []
     assert [x["id"] for x in out.lines if x["t"] == "phase"] == ["check", "load_models"]
 
 
-def test_missing_newer_models_are_a_warning_and_the_rest_still_runs(tmp_path, out: Lines):
+@pytest.mark.parametrize("name", MODELS)
+def test_every_model_is_needed(tmp_path, out: Lines, name):
     put_models(tmp_path)
-    (tmp_path / "dinov3-base" / "model.onnx_data").unlink()  # the weights: model.onnx alone cannot be loaded
-    (tmp_path / "siglip2-base" / "model.onnx").unlink()
+    gone = probe.model_files(tmp_path)[name][-1]
+    gone.unlink()
     calls: list[str] = []
-    summary = probe.probe(tmp_path, out.emit, CancelWatch(), machine([probe.CUDA], calls))
-    assert list(summary["models"]) == ["face", "face_kprpe"] and summary["missing_models"] == ["dinov3", "siglip2"]
-    assert calls[-1] == "run face_kprpe"
-    (item,) = out.items()
-    assert item["level"] == "warn" and "model.onnx_data" in item["message"] and "siglip2-base" in item["message"]
-
-
-def test_one_of_the_two_models_that_tell_faces_apart_is_enough(tmp_path, out: Lines):
-    old, new = (probe.model_files(tmp_path)[name][0] for name in ("face_buffalo", "face_kprpe"))
-    for gone, name in (
-        (old, "face_buffalo"),
-        (new, "face_kprpe"),
-    ):  # as after the switch, and before the new files came
-        put_models(tmp_path)
-        gone.unlink()
-        summary = probe.probe(tmp_path, out.emit, CancelWatch(), machine([probe.CUDA], []))
-        assert summary["missing_models"] == [name] and "face" in summary["models"]
-    old.unlink()
     with pytest.raises(WorkerError) as e:
-        probe.probe(tmp_path, out.emit, CancelWatch(), machine([probe.CUDA], []))
-    assert e.value.code == ExitCode.BAD_ARGS and "w600k_r50.onnx" in e.value.detail
-
-
-def test_finding_faces_is_always_needed(tmp_path, out: Lines):
-    put_models(tmp_path)
-    probe.model_files(tmp_path)["face"][0].unlink()
-    with pytest.raises(WorkerError) as e:
-        probe.probe(tmp_path, out.emit, CancelWatch(), machine([probe.CUDA], []))
-    assert e.value.code == ExitCode.BAD_ARGS and "det_10g.onnx" in e.value.detail
+        probe.probe(tmp_path, out.emit, CancelWatch(), machine([probe.CUDA], calls))
+    assert e.value.code == ExitCode.BAD_ARGS and e.value.detail == f"missing: {gone}"
+    assert calls == []
 
 
 def test_no_cuda_is_exit_code_2_before_any_model_loads(tmp_path, out: Lines):
@@ -146,5 +122,4 @@ def test_probe_loads_the_real_models(protocol, tmp_path):
     assert code == 0, err
     result: dict[str, Any] = lines[-2]
     assert probe.CUDA in result["providers"] and result["gpu"] is not None
-    missing = probe.missing_models(Path(models))
-    assert set(result["models"]) == set(MODELS) - set(missing)
+    assert set(result["models"]) == set(MODELS)

@@ -15,9 +15,8 @@ CREATE TABLE meta (
 --       migrated_from_v25, real_moves_confirmed (of a DB made from the old pmm's; nothing reads them any more),
 --       data_version (a number: +1 on every change that makes the candidates stale; design doc 6.4),
 --       video_fp_settings (JSON: the [analysis] settings the video fingerprints were taken with; written by scan),
---       face_model ('buffalo_l' or 'face_kprpe': whose face vectors the candidates are made from. Vectors of two
---       models cannot be compared. 'buffalo_l': faces.emb_*, 'face_kprpe': face_vecs. Only the app changes it;
---       demo sets it in the database it makes, to the model of the vectors it puts there),
+--       face_model ('face_kprpe': whose face vectors the candidates are made from. Vectors of two models cannot be
+--       compared; a database with another value is refused by pmm-worker),
 --       demo (this is pmm-worker demo's made-up data: serve finds the drawn faces without the models)
 
 -- ===== the analysis core (compatible with the old pmm; ids are carried over as they are) =====

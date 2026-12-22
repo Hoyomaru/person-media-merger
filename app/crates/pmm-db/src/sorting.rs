@@ -217,34 +217,6 @@ pub fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
         .optional()
 }
 
-/// Sets a `meta` value (made or replaced).
-pub fn set_meta(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO meta (key, value) VALUES (?1, ?2) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [key, value],
-    )?;
-    Ok(())
-}
-
-/// Whether the candidates are made from the new face model's vectors (`meta.face_model`, schema/pmm.sql).
-pub fn new_face_model(conn: &Connection) -> rusqlite::Result<bool> {
-    Ok(meta(conn, "face_model")?.as_deref() == Some("face_kprpe"))
-}
-
-/// The owner switches to the new face model (models plan 3.22): the candidates there are become stale. Nothing
-/// else is touched. False: it was the new one already.
-pub fn switch_face_model(conn: &mut Connection) -> rusqlite::Result<bool> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if new_face_model(&tx)? {
-        return Ok(false);
-    }
-    set_meta(&tx, "face_model", "face_kprpe")?;
-    crate::bump_data_version(&tx)?;
-    tx.commit()?;
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

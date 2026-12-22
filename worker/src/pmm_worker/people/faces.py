@@ -1,7 +1,7 @@
 """The faces good enough to compare, with unit-length features (the old pmm's people/source.py).
 
-The one place that says whose vectors are compared: `face_kind` (meta.face_model). Vectors of two models are never in
-one FaceSet: `load_faces` reads the places of the store's own kind."""
+The one place that says whose vectors are compared: `face_kind` (meta.face_model). `load_faces` reads the vectors of the
+store's own kind."""
 
 import sqlite3
 from collections.abc import Iterable
@@ -42,7 +42,7 @@ def empty_faceset() -> FaceSet:
 
 def face_kind(conn: sqlite3.Connection) -> str:
     """The kind of the face vectors the candidates are made from now: those of meta.face_model."""
-    return {"buffalo_l": "face", "face_kprpe": "face_kprpe"}[db.face_model(conn)]
+    return db.face_model(conn)
 
 
 def open_store(conn: sqlite3.Connection, data_dir: Path, kind: str) -> FeatureStore:
@@ -57,29 +57,22 @@ def unit_rows(vecs: np.ndarray) -> np.ndarray:
     return vecs
 
 
-# where a face's vector of each kind is: (columns, the join that brings them)
-_PLACES = {
-    "face": ("f.emb_shard, f.emb_row", ""),
-    "face_kprpe": ("v.shard, v.row", " JOIN face_vecs v ON v.face_id = f.id AND v.kind = 'face_kprpe'"),
-}
-
-
 def load_faces(conn: sqlite3.Connection, store: FeatureStore, floor: Faces, file_ids: Iterable[int]) -> FaceSet:
     """The faces of `file_ids` that pass the floor, ordered by face id, with the vectors of the store's kind. A face
     whose feature row is missing from the store (not made, not committed) is left out."""
     wanted = set(file_ids)
     if not wanted:
         return empty_faceset()
-    columns, join = _PLACES[store.kind]
     keep = [
         r
         for r in conn.execute(
-            f"SELECT f.id, f.file_id, f.det_score, f.face_px, {columns} FROM faces f{join}"
+            "SELECT f.id, f.file_id, f.det_score, f.face_px, v.shard, v.row FROM faces f"
+            " JOIN face_vecs v ON v.face_id = f.id AND v.kind = ?"
             " WHERE f.det_score >= ? AND f.face_px >= ? AND (f.yaw IS NULL OR abs(f.yaw) <= ?)"
             " AND (f.blur IS NULL OR f.blur >= ?) ORDER BY f.id",
-            (floor.min_det_score, floor.min_face_px, floor.max_abs_yaw, floor.min_blur),
+            (store.kind, floor.min_det_score, floor.min_face_px, floor.max_abs_yaw, floor.min_blur),
         )
-        if r[1] in wanted and r[4] is not None
+        if r[1] in wanted
     ]
     if not keep:
         return empty_faceset()

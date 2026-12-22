@@ -108,12 +108,8 @@ pub struct Note {
 pub enum JobKind {
     Scan,
     Analyze,
-    /// the newer models' vectors for the files analyzed before them (models plan 3.18)
-    Reembed,
     FolderStats,
     MatchPeople,
-    /// the old and the new models side by side, numbers only (models plan 3.20)
-    CompareModels,
     /// how low the frame-grab search's coarse threshold has to be, numbers only (M4 plan 4.2)
     MeasureFramegrab,
     /// the frame-grab search itself (M4 plan 4.3); for now only a few images at a time, to time it
@@ -129,10 +125,8 @@ impl JobKind {
         match self {
             JobKind::Scan => "走査",
             JobKind::Analyze => "解析",
-            JobKind::Reembed => "読み直し",
             JobKind::FolderStats => "推定",
             JobKind::MatchPeople => "候補作り",
-            JobKind::CompareModels => "新旧の比較",
             JobKind::MeasureFramegrab => "切り抜き探しのしきい値を測る",
             JobKind::Framegrab => "切り抜き探し",
             JobKind::Thumbs => "サムネ作り",
@@ -145,10 +139,8 @@ impl JobKind {
         match self {
             JobKind::Scan => Slot::File,
             JobKind::Analyze
-            | JobKind::Reembed
             | JobKind::FolderStats
             | JobKind::MatchPeople
-            | JobKind::CompareModels
             | JobKind::MeasureFramegrab
             | JobKind::Framegrab => Slot::Gpu,
             JobKind::Thumbs | JobKind::Crops => Slot::Cpu,
@@ -160,10 +152,8 @@ impl JobKind {
         match self {
             JobKind::Scan => "scan",
             JobKind::Analyze => "analyze",
-            JobKind::Reembed => "reembed",
             JobKind::FolderStats => "folder-stats",
             JobKind::MatchPeople => "match-people",
-            JobKind::CompareModels => "compare-models",
             JobKind::MeasureFramegrab | JobKind::Framegrab => "framegrab",
             JobKind::Thumbs => "thumbs",
             JobKind::Crops => "crops",
@@ -214,13 +204,6 @@ pub fn job_args(kind: JobKind, data_dir: &Path) -> Vec<OsString> {
     args
 }
 
-/// After the face model was switched (models plan 3.22): all that is made from the face vectors, again.
-pub const SWITCH_STEPS: [Step; 3] = [
-    Step::Job(JobKind::FolderStats),
-    Step::SyncPersons,
-    Step::Job(JobKind::MatchPeople),
-];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChainState {
     Running,
@@ -229,7 +212,7 @@ pub enum ChainState {
     Stopped(String),
 }
 
-/// A run of several steps, one after another: 「全部まとめて」, or what follows the switch of the face model.
+/// A run of several steps, one after another: 「全部まとめて」.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chain {
     pub title: &'static str,
@@ -691,45 +674,6 @@ impl Session {
             persons_made: None,
         });
         self.run_step(cx);
-    }
-
-    /// Why the face model cannot be switched now: what reads or writes face vectors runs or waits, so it could
-    /// end up made from the old ones.
-    pub fn switch_blocked(&self) -> Option<String> {
-        if self.worker.is_none() {
-            return Some("pmm-worker が見つかりません".into());
-        }
-        if let Some(c) = self.chain.as_ref().filter(|c| c.running()) {
-            return Some(format!("「{}」が終わるまで切り替えられません", c.title));
-        }
-        let j = self
-            .jobs
-            .iter()
-            .find(|j| j.kind.slot() == Slot::Gpu && !j.over())?;
-        Some(format!("{}が終わるまで切り替えられません", j.kind.label()))
-    }
-
-    /// 「新しいモデルに切り替える」 (models plan 3.22): the candidates are made from the new face model's vectors from
-    /// now on, and made again at once. There is no way back on the screens.
-    pub fn switch_face_model(&mut self, cx: &mut Context<Self>) {
-        if let Some(why) = self.switch_blocked() {
-            self.say(why, true, cx);
-            return;
-        }
-        let switched = pmm_db::sorting::switch_face_model(&mut self.db.lock().unwrap());
-        match switched {
-            Ok(true) => {
-                self.say(
-                    "新しい顔のモデルに切り替えました。候補を作り直します".into(),
-                    false,
-                    cx,
-                );
-                self.reload(cx);
-                self.start_chain("切り替えのあとの作り直し", &SWITCH_STEPS, cx);
-            }
-            Ok(false) => self.say("もう新しい顔のモデルです".into(), false, cx),
-            Err(e) => self.say(format!("顔のモデルを切り替えられません: {e}"), true, cx),
-        }
     }
 
     /// Moves the chain on when its job ended: to the next step when it is done, else stops there.
@@ -1255,19 +1199,10 @@ impl Session {
         self.take_jobs(cx);
     }
 
-    /// Queues `kind` on this data_dir (scan, analyze, folder-stats, match-people, compare-models).
+    /// Queues `kind` on this data_dir (scan, analyze, folder-stats, match-people).
     pub fn start(&mut self, kind: JobKind, cx: &mut Context<Self>) {
         let args = self.data_dir_args(kind);
         self.start_job(kind, args, cx);
-    }
-
-    /// Queues `reembed`, for at most `limit` files.
-    pub fn start_reembed(&mut self, limit: Option<u32>, cx: &mut Context<Self>) {
-        let mut args = self.data_dir_args(JobKind::Reembed);
-        if let Some(n) = limit {
-            args.extend(["--limit".into(), n.to_string().into()]);
-        }
-        self.start_job(JobKind::Reembed, args, cx);
     }
 
     /// Queues `framegrab`, for at most `limit` images (the most alike first).

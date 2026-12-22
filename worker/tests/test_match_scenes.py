@@ -1,5 +1,5 @@
-"""match-people's scene candidates (models plan 3.21): made-up files with made-up vectors, as test_compare_models makes
-them (no pictures, no models)."""
+"""match-people's scene candidates (models plan 3.21): made-up files with made-up vectors (no pictures, no
+models)."""
 
 from dataclasses import replace
 
@@ -7,10 +7,41 @@ import numpy as np
 import pytest
 from conftest import run_worker
 from pmm_worker import db, match_people
+from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.cancel import CancelWatch
+from pmm_worker.dims import FRAME_VEC_DIMS
 from pmm_worker.errors import Cancelled
-from test_compare_models import add_new
 from test_match_people import PERSON_ROOT, PRE, Env, env  # noqa: F401 - env is a fixture
+
+
+RNG = np.random.default_rng(5)
+SCENES: dict[str, np.ndarray] = {}
+
+
+def scene_of(name: str) -> np.ndarray:
+    dim = FRAME_VEC_DIMS["siglip2"]
+    if name not in SCENES:
+        SCENES[name] = RNG.standard_normal(dim)
+        SCENES[name] /= np.linalg.norm(SCENES[name])
+    v = SCENES[name] + RNG.standard_normal(dim) * 0.3 / np.sqrt(dim)
+    return (v / np.linalg.norm(v)).astype(np.float32)
+
+
+def add_scenes(e: Env, scenes: dict[str, str], skip: set[str] = frozenset()) -> None:
+    """The scene vectors of every analysed file but those in `skip` (rel_path). `scenes`: the place a file was taken in
+    (else its folder's)."""
+    stores = {k: FeatureStore(e.conn, e.data_dir / "features" / k, k, dim) for k, dim in FRAME_VEC_DIMS.items()}
+    for root, rel in e.faces.keys() - e.unanalysed:
+        if rel in skip:
+            continue
+        for (frame,) in e.conn.execute("SELECT id FROM frames WHERE file_id=?", (e.id(root, rel),)).fetchall():
+            place = scene_of(scenes.get(rel, rel.split("\\")[0]))
+            for kind, store in stores.items():
+                ((shard, row),) = store.append(place[None])
+                e.conn.execute("INSERT INTO frame_vecs VALUES (?, ?, ?, ?)", (frame, kind, shard, row))
+    for s in stores.values():
+        s.commit()
+        s.close()
 
 
 def run(e: Env, scene: bool = True, what: frozenset[str] = frozenset({"pre"}), cancel: CancelWatch | None = None):
@@ -41,7 +72,7 @@ def build(e: Env) -> dict[str, int]:
     e.analyse()
     e.role("", "category")
     ids = {n: e.person(n, n) for n in "ABCD"}
-    add_new(e, {}, {"no.jpg": "A", "face.jpg": "A", "same.jpg": "A", "far.jpg": "far"}, {"late.jpg"})
+    add_scenes(e, {"no.jpg": "A", "face.jpg": "A", "same.jpg": "A", "far.jpg": "far"}, {"late.jpg"})
     e.conn.execute(
         "UPDATE files SET fp='same' WHERE id IN (?, ?)", (e.id(PRE, "same.jpg"), e.id(PERSON_ROOT, "B\\0.jpg"))
     )

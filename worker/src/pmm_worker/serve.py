@@ -15,7 +15,7 @@ either a `result` or an `error` (`{"message": <Japanese>}`). A request that fail
 - `status`: where the model is (`gpu`, `cpu` or `unloaded`) and how big the index is and from which data_version.
 - `shutdown`: the reply, then the end. So do the end of stdin and `{"t": "cancel"}`.
 
-The face models are those of `meta.face_model` (KPRPE, or buffalo_l's own until the switch), loaded by the first
+The face models are InsightFace's (they find the faces) and KPRPE (`meta.face_model`: their vectors), loaded by the first
 request that needs them: on the GPU, else on the CPU (also when the GPU fails while finding faces; it is tried again
 once the models were let go). They are let go after IDLE_UNLOAD_S without a request. The app stops `serve` before a
 GPU command starts (design doc 4.5), so the two never share the GPU.
@@ -83,7 +83,7 @@ Loader = Callable[[Path, str, bool], Detector]
 
 
 class _Models:
-    """InsightFace finds the faces; their vectors are KPRPE's, or InsightFace's own for buffalo_l."""
+    """InsightFace finds the faces; their vectors are KPRPE's."""
 
     def __init__(self, face: Any, kprpe: Any, device: str, model: str):
         self._face, self._kprpe = face, kprpe
@@ -93,12 +93,9 @@ class _Models:
         raw = self._face.detect(rgb)
         if not raw:
             return []
-        if self._kprpe is None:
-            vecs = [f.embedding for f in raw]
-        else:
-            vecs = list(self._kprpe.embed([(rgb, f.kps) for f in raw]))
+        vecs = self._kprpe.embed([(rgb, f.kps) for f in raw])
         return [
-            Found(f.bbox, f.det_score, None if f.pose is None else f.pose[1], np.asarray(v, np.float32))
+            Found(f.bbox, f.det_score, f.pose[1], np.asarray(v, np.float32))
             for f, v in zip(raw, vecs, strict=True)
         ]
 
@@ -106,9 +103,8 @@ class _Models:
 def load_models(models_dir: Path, face_model: str, gpu: bool) -> Detector:
     from pmm_worker.analysis import models  # onnxruntime: only once a request needs the models
 
-    old = face_model == "buffalo_l"
-    face = models.load_face_model(models_dir, gpu=gpu, recognition=old)
-    kprpe = None if old else models.load_kprpe(models_dir, gpu=gpu)
+    face = models.load_face_model(models_dir, gpu=gpu)
+    kprpe = models.load_kprpe(models_dir, gpu=gpu)
     return _Models(face, kprpe, "gpu" if gpu else "cpu", face_model)
 
 

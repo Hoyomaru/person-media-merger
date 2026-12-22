@@ -16,6 +16,9 @@ use crate::paths::{normpath, path_key};
 /// schema/config_defaults.toml as it was built in.
 pub const DEFAULTS_TOML: &str = include_str!("../../../../schema/config_defaults.toml");
 
+/// Keys a written pmm.toml may still hold though nothing reads them any more: passed over, not refused.
+const RETIRED: [(&str, &str); 1] = [("analysis", "use_fp16")]; // was for DINOv2
+
 /// The keys at the top of pmm.toml besides the sections of the defaults.
 const TOP_KEYS: [&str; 2] = ["data_dir", "roots"];
 
@@ -76,7 +79,6 @@ pub struct AnalysisSettings {
     pub io_threads: i64,
     pub decode_workers: i64,
     pub gpu_threads: i64,
-    pub use_fp16: bool,
     /// the face and scene models (design doc 12, Q12); empty: `<data_dir>\models`
     pub models_dir: String,
 }
@@ -255,7 +257,7 @@ impl Settings {
             for (k, v) in values {
                 if section.contains_key(&k) {
                     section.insert(k, v);
-                } else {
+                } else if !RETIRED.contains(&(key.as_str(), k.as_str())) {
                     unknown.push(format!("{key}.{k}"));
                 }
             }
@@ -692,9 +694,21 @@ mod tests {
     }
 
     #[test]
+    fn a_key_nothing_reads_any_more_is_passed_over() {
+        let s = load("[analysis]\nuse_fp16 = true\nio_threads = 4").unwrap();
+        assert_eq!(s.analysis.io_threads, 4);
+        assert!(!s.to_toml().contains("use_fp16"));
+        // only in its own section
+        assert!(matches!(
+            load("[people]\nuse_fp16 = true"),
+            Err(ConfigError::Unknown(_))
+        ));
+    }
+
+    #[test]
     fn wrong_types_are_refused() {
         assert!(matches!(
-            load("[analysis]\nuse_fp16 = 1"),
+            load("[analysis]\nmodels_dir = 1"),
             Err(ConfigError::Type(_))
         ));
         assert!(matches!(

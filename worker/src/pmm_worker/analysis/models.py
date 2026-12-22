@@ -1,8 +1,7 @@
-"""onnxruntime-gpu wrappers: InsightFace (buffalo_l), AdaFace ViT-B KPRPE, SigLIP2-base and DINOv3-base.
+"""onnxruntime-gpu wrappers: InsightFace (buffalo_l: only what finds the faces and their pose), AdaFace ViT-B KPRPE, SigLIP2-base and DINOv3-base.
 
 InsightFace is carried over from the old pmm's pmm/analysis/models.py (design doc 4.1). The other three are the models
-plan's (docs/rewrite-models-plan.md): KPRPE takes over from buffalo_l's recognition model (w600k_r50), while its
-detection and pose models stay in use.
+plan's (docs/rewrite-models-plan.md): KPRPE tells the faces apart, not buffalo_l's own recognition model.
 
 All sessions are created with the CUDA execution provider only. There is no CPU fallback:
 if CUDA is unavailable a ``RuntimeError("CUDA not available")`` is raised. The one exception is the face models
@@ -20,7 +19,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-from pmm_worker.dims import DINOV3_DIM, KPRPE_DIM, SIGLIP2_DIM
+from pmm_worker.dims import DINOV3_DIM, FACE_DIM, SIGLIP2_DIM
 
 CUDA = "CUDAExecutionProvider"
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -66,8 +65,7 @@ def _make_session(path: Path, gpu: bool = True) -> ort.InferenceSession:
 class RawFace:
     bbox: tuple[float, float, float, float]
     det_score: float
-    embedding: np.ndarray | None  # buffalo_l's: float32, 512, L2-normalized; None without its recognition model
-    pose: tuple[float, float, float] | None  # pitch, yaw, roll; None without its landmark model
+    pose: tuple[float, float, float]  # pitch, yaw, roll
     kps: np.ndarray  # float32, 5x2, picture pixels: the eye, the other eye, nose, mouth corners (left first as seen)
 
 
@@ -84,8 +82,7 @@ class FaceModel:
                 RawFace(
                     bbox=(x1, y1, x2, y2),
                     det_score=float(f.det_score),
-                    embedding=None if f.embedding is None else np.asarray(f.normed_embedding, dtype=np.float32),
-                    pose=None if f.pose is None else tuple(float(v) for v in f.pose),
+                    pose=tuple(float(v) for v in f.pose),
                     kps=np.asarray(f.kps, dtype=np.float32),
                 )
             )
@@ -95,10 +92,8 @@ class FaceModel:
 CPU = "CPUExecutionProvider"
 
 
-def load_face_model(models_dir: Path, gpu: bool = True, recognition: bool = True, pose: bool = True) -> FaceModel:
-    """gpu=False (stage 1c-3 search, when the GPU is busy or missing): the same model on the CPU only.
-    recognition=False: only find the faces and their pose (w600k_r50.onnx need not be there). pose=False:
-    without their pose (1k3d68.onnx is not kept on the GPU)."""
+def load_face_model(models_dir: Path, gpu: bool = True) -> FaceModel:
+    """Finds the faces and their pose. gpu=False (the search, when the GPU is busy or missing): on the CPU only."""
     if gpu:
         _require_cuda_available()
     from insightface.app import FaceAnalysis
@@ -109,11 +104,7 @@ def load_face_model(models_dir: Path, gpu: bool = True, recognition: bool = True
             name="buffalo_l",
             root=str(Path(models_dir) / "insightface"),
             providers=[CUDA] if gpu else [CPU],
-            allowed_modules=[
-                "detection",
-                *(["landmark_3d_68"] if pose else []),
-                *(["recognition"] if recognition else []),
-            ],
+            allowed_modules=["detection", "landmark_3d_68"],
         )
         app.prepare(ctx_id=0 if gpu else -1, det_size=(640, 640))
     if gpu:
@@ -149,7 +140,7 @@ class KprpeModel:
         return self.embed_aligned([c for c, _ in aligned], [p for _, p in aligned])
 
     def embed_aligned(self, crops: list[np.ndarray], points: list[np.ndarray]) -> np.ndarray:
-        parts = [np.zeros((0, KPRPE_DIM), dtype=np.float32)]
+        parts = [np.zeros((0, FACE_DIM), dtype=np.float32)]
         for i in range(0, len(crops), FACE_BATCH):
             x = (np.stack(crops[i : i + FACE_BATCH]).astype(np.float32) - 127.5) / 127.5
             feed = {

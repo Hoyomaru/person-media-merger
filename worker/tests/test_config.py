@@ -22,11 +22,11 @@ def test_defaults_come_from_the_shared_file():
 def test_models_are_in_data_dir_unless_the_settings_say_where(tmp_path):
     # probe reads them before any root is set up: no [[roots]] needed
     m = config.load_models({})
-    assert m == config.Models("", False) and m.path(tmp_path) == tmp_path / "models"
+    assert m == config.Models("") and m.path(tmp_path) == tmp_path / "models"
     m = config.load_models({"analysis": {"models_dir": "D:\\pmm-models", "use_fp16": True}})
-    assert m.path(tmp_path) == config.Path("D:\\pmm-models") and m.use_fp16
+    assert m.path(tmp_path) == config.Path("D:\\pmm-models")  # a key of before is no error
     assert config.load_models({"analysis": {"models_dir": "\\\\srv\\share\\m"}}).dir == "\\\\srv\\share\\m"
-    assert config.load({"roots": [ROOT]}).models == config.Models("", False)
+    assert config.load({"roots": [ROOT]}).models == config.Models("")
 
 
 def test_analysis_settings_default_to_config_defaults():
@@ -91,7 +91,6 @@ def test_values_given_override_the_defaults():
         {"roots": [ROOT], "analysis": {"models_dir": "models"}},
         {"roots": [ROOT], "analysis": {"models_dir": "\\\\srv"}},
         {"roots": [ROOT], "analysis": {"models_dir": 1}},
-        {"roots": [ROOT], "analysis": {"use_fp16": 1}},
         {"roots": [ROOT], "analysis": {"frame_interval_s": 0}},
         {"roots": [ROOT], "analysis": {"frame_interval_s": True}},
         {"roots": [ROOT], "analysis": {"max_frames_per_video": 0}},

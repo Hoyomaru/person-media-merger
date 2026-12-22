@@ -20,9 +20,9 @@ from typing import Any
 import numpy as np
 
 from pmm_worker.cancel import CancelWatch
-from pmm_worker.compare_models import content_groups
 from pmm_worker.config import Settings
 from pmm_worker.framegrab import coarse
+from pmm_worker.match_people import _content_keys
 from pmm_worker.protocol import Emitter
 
 THRESHOLDS = tuple(round(0.30 + 0.05 * i, 2) for i in range(14))  # 0.30 .. 0.95
@@ -45,6 +45,23 @@ def known_pairs(conn: sqlite3.Connection) -> list[tuple[int, int]]:
         " JOIN files i ON i.id = m.image_id AND i.present = 1 JOIN files v ON v.id = m.video_id AND v.present = 1"
         " ORDER BY m.image_id, m.video_id"
     ).fetchall()
+
+
+def content_groups(content: dict[int, tuple[str | None, str | None]]) -> dict[int, int]:
+    """File id -> a file id standing for all the files of the same content (linked by fp or full_hash)."""
+    parent = {f: f for f in content}
+
+    def root(f: int) -> int:
+        while parent[f] != f:
+            parent[f] = parent[parent[f]]
+            f = parent[f]
+        return f
+
+    first: dict[tuple[str, str], int] = {}
+    for f, keys in content.items():
+        for key in _content_keys(*keys):
+            parent[root(f)] = root(first.setdefault(key, f))
+    return {f: root(f) for f in content}
 
 
 def video_groups(conn: sqlite3.Connection) -> dict[int, int]:

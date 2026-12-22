@@ -105,7 +105,6 @@ class Env:
         }
         self.settings = config.load(self.raw)
         self.conn = db.open_db(data_dir)
-        db.set_made_face_model(self.conn, "buffalo_l")  # the faces' vectors go to faces.emb_*
         self.loader = FakeLoader()
         self.clock = Clock()
         self.server = serve.Server(self.conn, self.settings, data_dir, self.loader, clock=self.clock, idle_s=600.0)
@@ -130,15 +129,14 @@ class Env:
         self.conn.execute("UPDATE files SET analysis_state='done' WHERE id=?", (fid,))
         frame = self.conn.execute("INSERT INTO frames (file_id, idx) VALUES (?, 0)", (fid,)).lastrowid
         out = []
-        with FeatureStore(self.conn, self.data_dir / "features" / "face", "face", FACE_DIM) as store:
+        with FeatureStore(self.conn, self.data_dir / "features" / "face_kprpe", "face_kprpe", FACE_DIM) as store:
             for shard, row in store.append(np.stack([face_of(n) for n in names])):
-                out.append(
-                    self.conn.execute(
-                        "INSERT INTO faces (file_id, frame_id, det_score, face_px, emb_shard, emb_row)"
-                        " VALUES (?, ?, ?, 120, ?, ?)",
-                        (fid, frame, det_score, shard, row),
-                    ).lastrowid
-                )
+                face = self.conn.execute(
+                    "INSERT INTO faces (file_id, frame_id, det_score, face_px) VALUES (?, ?, ?, 120)",
+                    (fid, frame, det_score),
+                ).lastrowid
+                self.conn.execute("INSERT INTO face_vecs VALUES (?, 'face_kprpe', ?, ?)", (face, shard, row))
+                out.append(face)
             store.commit()
         return out
 
@@ -204,7 +202,7 @@ def test_faces_of_a_picture_biggest_first_then_the_persons_and_files_most_alike(
     assert got["faces"][1]["bbox"] == [256.0, 144.0, 512.0, 360.0]
     assert got["faces"][0]["det_score"] == 0.9
     assert base64.b64decode(got["faces"][0]["crop_jpeg_b64"])[:2] == b"\xff\xd8"
-    assert env.loader.loaded == [("buffalo_l", True)]
+    assert env.loader.loaded == [("face_kprpe", True)]
 
     found = env.ok("search", handle=got["handle"], face_idx=0, top_k=10, floor=0.5)
     a, b = env.persons["A"], env.persons["B"]
@@ -256,7 +254,7 @@ def test_the_cpu_when_the_gpu_cannot_be_used(env):
     env.loader.faces_in = [FakeFace("A", (0.1, 0.1, 0.5, 0.6))]
     assert env.ok("status")["model"] == "unloaded"
     env.ok("extract_faces", path=str(picture(env)))
-    assert env.loader.loaded == [("buffalo_l", False)]
+    assert env.loader.loaded == [("face_kprpe", False)]
     assert env.ok("status")["model"] == "cpu"
 
 
@@ -265,9 +263,9 @@ def test_a_gpu_failing_while_finding_faces_goes_on_on_the_cpu(env):
     env.loader.faces_in = [FakeFace("A", (0.1, 0.1, 0.5, 0.6))]
     got = env.ok("extract_faces", path=str(picture(env)))
     assert len(got["faces"]) == 1
-    assert env.loader.loaded == [("buffalo_l", True), ("buffalo_l", False)]
+    assert env.loader.loaded == [("face_kprpe", True), ("face_kprpe", False)]
     env.ok("extract_faces", path=str(picture(env)))  # not the GPU again
-    assert env.loader.loaded == [("buffalo_l", True), ("buffalo_l", False)]
+    assert env.loader.loaded == [("face_kprpe", True), ("face_kprpe", False)]
     assert env.ok("status")["model"] == "cpu"
 
 
@@ -281,7 +279,7 @@ def test_the_models_go_after_600_s_without_a_request(env):
     env.server.tick()
     assert env.ok("status")["model"] == "unloaded"
     env.ok("extract_faces", path=str(picture(env)))
-    assert env.loader.loaded == [("buffalo_l", True), ("buffalo_l", True)]
+    assert env.loader.loaded == [("face_kprpe", True), ("face_kprpe", True)]
 
 
 def test_the_index_is_made_again_when_the_data_version_moves(env):
@@ -307,16 +305,6 @@ def test_the_index_is_made_again_when_the_data_version_moves(env):
     assert env.ok("status")["index_rows"] == 6
     assert env.id(PERSON_ROOT, "A\\new.jpg") in {f["file_id"] for f in found["files"]}
     assert a1 in {f["file_id"] for f in found["files"]}
-
-
-def test_the_face_model_of_meta(env):
-    env.loader.faces_in = [FakeFace("A", (0.1, 0.1, 0.5, 0.6))]
-    handle = env.ok("extract_faces", path=str(picture(env)))["handle"]
-    db.set_made_face_model(env.conn, "face_kprpe")
-    assert "顔のモデルが変わりました" in env.error("search", handle=handle, face_idx=0, top_k=5, floor=0.5)
-    handle = env.ok("extract_faces", path=str(picture(env)))["handle"]
-    assert env.loader.loaded == [("buffalo_l", True), ("face_kprpe", True)]
-    assert env.ok("search", handle=handle, face_idx=0, top_k=5, floor=0.5) == {"persons": [], "files": []}
 
 
 def test_same_content(env):
@@ -392,16 +380,15 @@ def models_dir() -> Path:
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("model", ["face_kprpe", "buffalo_l"])
-def test_the_real_face_models_on_the_gpu_and_on_the_cpu(models_dir, model):
+def test_the_real_face_models_on_the_gpu_and_on_the_cpu(models_dir):
     import cv2
     from insightface.data import get_image
 
     rgb = cv2.cvtColor(get_image("t1"), cv2.COLOR_BGR2RGB)
     found = {}
     for gpu in (True, False):
-        m = serve.load_models(models_dir, model, gpu)
-        assert (m.device, m.model) == ("gpu" if gpu else "cpu", model)
+        m = serve.load_models(models_dir, "face_kprpe", gpu)
+        assert (m.device, m.model) == ("gpu" if gpu else "cpu", "face_kprpe")
         found[gpu] = sorted(m.faces(rgb), key=lambda f: f.bbox)
     assert len(found[True]) >= 4 and len(found[True]) == len(found[False])
     for g, c in zip(found[True], found[False], strict=True):
