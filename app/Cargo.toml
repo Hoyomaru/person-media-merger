@@ -1,4 +1,4 @@
-# The pmm Rust workspace (design doc 6.1). The plan for M1 is docs/rewrite-m1-plan.md.
+# The pmm Rust workspace (design doc 6.1). "M1 plan" and the like: docs/history/.
 #
 # Dependency direction (a crate may only depend on crates further down; tests/deps.rs in pmm-app checks it):
 #

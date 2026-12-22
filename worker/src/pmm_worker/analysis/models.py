@@ -1,7 +1,7 @@
 """onnxruntime-gpu wrappers: InsightFace (buffalo_l: only what finds the faces and their pose), AdaFace ViT-B KPRPE, SigLIP2-base and DINOv3-base.
 
 InsightFace is carried over from the old pmm's pmm/analysis/models.py (design doc 4.1). The other three are the models
-plan's (docs/rewrite-models-plan.md): KPRPE tells the faces apart, not buffalo_l's own recognition model.
+plan's (docs/models.md): KPRPE tells the faces apart, not buffalo_l's own recognition model.
 
 All sessions are created with the CUDA execution provider only. There is no CPU fallback:
 if CUDA is unavailable a ``RuntimeError("CUDA not available")`` is raised. The one exception is the face models

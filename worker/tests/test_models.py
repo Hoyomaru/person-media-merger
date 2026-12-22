@@ -1,4 +1,4 @@
-"""analysis/models.py, the models plan's loaders (docs/rewrite-models-plan.md 3.16): what goes into each model, with
+"""analysis/models.py, the models plan's loaders (docs/history/rewrite-models-plan.md 3.16): what goes into each model, with
 made-up sessions; and the real models (gpu) from PMM_MODELS_DIR on made-up pictures and InsightFace's own sample."""
 
 import os
