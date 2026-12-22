@@ -88,6 +88,32 @@ def test_sidecar_prefers_video_and_ignores_case_and_other_folders(tmp_path, conn
     assert r[sub_x]["kind"] == "other"
 
 
+def test_sidecars_with_the_whole_name_or_a_language(tmp_path, conn, out):
+    root = make_root(tmp_path)
+    parents = {
+        "x.jpg.xmp": "x.jpg",  # not the video of the same stem
+        "X.MP4.json": "x.mp4",
+        "x.xmp": "x.mp4",
+        "z.ja.srt": "z.mkv",
+        "z.zh-Hans.ass": "z.mkv",
+        "z.en.forced.srt": "z.mkv",
+        "w.part2.srt": None,  # not a language: another video's
+        "z.ja.txt": None,  # not a subtitle
+        "none.jpg.xmp": None,
+        "v.ja.srt": "v.ja.mp4",  # its own video, not v.mp4
+    }
+    for rel in ("x.jpg", "x.mp4", "z.mkv", "w.mp4", "v.mp4", "v.ja.mp4", *parents):
+        put(root, rel, b"data-" + rel.encode())
+    # recorded as `other` by an earlier version: joined by the next scan
+    conn.execute("INSERT INTO files (root, rel_path, kind) VALUES ('R', 'x.jpg.xmp', 'other')")
+    exts = [".srt", ".ass", ".xmp", ".json", ".txt"]
+    do_scan(conn, settings_of(("R", root, "unsorted"), media={"sidecar_exts": exts}), out)
+    r = rows(conn)
+    ids = {row["id"]: rel for rel, row in r.items()}
+    assert {rel: ids.get(r[rel]["parent_id"]) for rel in parents} == parents
+    assert all(r[rel]["kind"] == ("sidecar" if p else "other") for rel, p in parents.items())
+
+
 def test_scan_excludes_retreat_and_special_dirs(tmp_path, conn, out):
     root = make_root(tmp_path)
     for d in (
