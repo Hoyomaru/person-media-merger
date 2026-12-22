@@ -123,7 +123,7 @@ pub fn run(opts: Options) {
 
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let store_main = store.clone();
-        let s = session.clone();
+        let (s, closing) = (session.clone(), session.clone());
         let main = cx.open_window(
             titled(main_window::TITLE, bounds, true),
             move |window, cx| {
@@ -136,9 +136,12 @@ pub fn run(opts: Options) {
                     }
                     m
                 });
-                window.on_window_should_close(cx, |_, cx| {
-                    cx.quit();
-                    true
+                window.on_window_should_close(cx, move |_, cx| {
+                    let close = closing.update(cx, |s, cx| s.may_close(cx));
+                    if close {
+                        cx.quit();
+                    }
+                    close
                 });
                 view
             },

@@ -78,7 +78,7 @@ pub fn open(
         // a dry run moves nothing, so it leaves the record as it is
         Vec::new()
     } else {
-        pmm_fs::recover_planned(&mut db, &settings).map_err(|e| e.to_string())?
+        people::recover(&mut db, &settings).map_err(|e| e.to_string())?
     };
     let ro = pmm_db::open_read_only(&db_path).map_err(|e| e.to_string())?;
     Ok(Parts {
@@ -870,6 +870,15 @@ impl Session {
                 cx.notify();
             }
         }
+    }
+
+    /// Whether the app may close: not while files are being moved or put back (the note says so).
+    pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.busy {
+            let text = "ファイルを動かしている途中です。終わってから閉じてください";
+            self.say(text.into(), true, cx);
+        }
+        !self.busy
     }
 
     fn set_note(&mut self, text: String, batch: Option<i64>, error: bool) {

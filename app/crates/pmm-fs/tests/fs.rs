@@ -550,6 +550,136 @@ fn something_at_the_old_place_is_never_overwritten() {
     assert_eq!(states, ["undo_failed", "undo_failed"]);
 }
 
+impl Env {
+    /// The record cannot say that row `id` is undone: an undo stops there, after the disk has changed (as when the
+    /// app is killed).
+    fn stop_undo_at(&self, id: i64) {
+        self.conn
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER stop BEFORE UPDATE ON move_log \
+                 WHEN NEW.id = {id} AND NEW.state = 'undone' \
+                 BEGIN SELECT RAISE(ABORT, 'stop'); END"
+            ))
+            .unwrap();
+    }
+
+    fn go_on(&self) {
+        self.conn.execute_batch("DROP TRIGGER temp.stop").unwrap();
+    }
+
+    fn row_ids(&self, batch: i64) -> Vec<i64> {
+        self.conn
+            .prepare("SELECT id FROM move_log WHERE batch = ?1 ORDER BY seq")
+            .unwrap()
+            .query_map([batch], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+}
+
+/// An operation with every kind of file step: `mkdir`, `move`, `retreat` and `rmdir`.
+fn moved_and_cleaned(env: &mut Env) -> ([i64; 2], i64) {
+    let x = env.file(r"pre\a\x.jpg", "x");
+    let y = env.file(r"pre\a\y.jpg", "y");
+    std::fs::write(env.p(r"pre\a\Thumbs.db"), "thumbs").unwrap();
+    let batch = env
+        .move_items(&[
+            env.item(Some(x), r"pre\a\x.jpg", r"person\Alice"),
+            env.item(Some(y), r"pre\a\y.jpg", r"person\Alice"),
+        ])
+        .batch
+        .unwrap();
+    ([x, y], batch)
+}
+
+#[test]
+fn an_undo_that_stopped_at_any_step_goes_on_from_there() {
+    let n = {
+        let mut env = Env::new();
+        let (_, batch) = moved_and_cleaned(&mut env);
+        env.row_ids(batch).len()
+    };
+    for restarted in [true, false] {
+        for at in 0..n {
+            let mut env = Env::new();
+            let ([x, y], batch) = moved_and_cleaned(&mut env);
+            let stopped = env.row_ids(batch)[at];
+            env.stop_undo_at(stopped);
+            assert!(matches!(
+                pmm_fs::undo(&mut env.conn, &env.settings, batch),
+                Err(UndoError::Sqlite(_))
+            ));
+            env.go_on();
+            if restarted {
+                let unsure = pmm_fs::recover_planned(&mut env.conn, &env.settings).unwrap();
+                assert_eq!(unsure, [], "{at}");
+                // the step it stopped at is back; those before it are still to undo
+                let states: Vec<String> = env.log(batch).into_iter().map(|r| r.3).collect();
+                for (i, s) in states.iter().enumerate() {
+                    assert_eq!(s, if i < at { "done" } else { "undone" }, "{at} {i}");
+                }
+            }
+            if at > 0 || !restarted {
+                let r = pmm_fs::undo(&mut env.conn, &env.settings, batch).unwrap();
+                assert!(r.failed.is_empty(), "{at}: {:?}", r.failed);
+            }
+            assert!(env.log(batch).iter().all(|r| r.3 == "undone"), "{at}");
+            assert_eq!(env.read(r"pre\a\x.jpg").as_deref(), Some("x"));
+            assert_eq!(env.read(r"pre\a\y.jpg").as_deref(), Some("y"));
+            assert_eq!(env.read(r"pre\a\Thumbs.db").as_deref(), Some("thumbs"));
+            assert!(!env.is_dir(r"person\Alice"));
+            assert_eq!(env.place(x), ("Pre".into(), r"a\x.jpg".into(), 1));
+            assert_eq!(env.place(y), ("Pre".into(), r"a\y.jpg".into(), 1));
+        }
+    }
+}
+
+#[test]
+fn an_undo_that_stopped_before_the_disk_changed_is_done_again() {
+    let mut env = Env::new();
+    let ([x, _], batch) = moved_and_cleaned(&mut env);
+    // the mark was written, then the app stopped
+    env.conn
+        .execute(
+            "UPDATE move_log SET state = 'undo_failed', error = ?2 WHERE file_id = ?1",
+            params![x, pmm_fs::UNDOING],
+        )
+        .unwrap();
+    assert_eq!(
+        pmm_fs::recover_planned(&mut env.conn, &env.settings).unwrap(),
+        []
+    );
+    assert!(env.log(batch).iter().all(|r| r.3 == "done"));
+    assert_eq!(env.place(x).1, r"Alice\x.jpg");
+    let r = pmm_fs::undo(&mut env.conn, &env.settings, batch).unwrap();
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+}
+
+#[test]
+fn a_stopped_undo_the_disk_cannot_settle_is_told() {
+    let mut env = Env::new();
+    let ([x, _], batch) = moved_and_cleaned(&mut env);
+    let row = env.log(batch).iter().position(|r| r.0 == "move").unwrap();
+    env.stop_undo_at(env.row_ids(batch)[row]);
+    assert!(pmm_fs::undo(&mut env.conn, &env.settings, batch).is_err());
+    env.go_on();
+    std::fs::write(env.p(r"person\Alice\x.jpg"), "copy").unwrap();
+    for _ in 0..2 {
+        // told at every start until it is settled
+        let unsure = pmm_fs::recover_planned(&mut env.conn, &env.settings).unwrap();
+        assert_eq!(unsure.len(), 1);
+        assert_eq!(unsure[0].why, "元と行き先の両方にあります");
+    }
+    assert_eq!(env.log(batch)[row].3, "undo_failed");
+    assert_eq!(env.place(x).1, r"Alice\x.jpg");
+    // nothing is overwritten by trying again
+    let r = pmm_fs::undo(&mut env.conn, &env.settings, batch).unwrap();
+    assert_eq!(r.failed[0].error, "元の場所に何かあります");
+    assert_eq!(env.read(r"pre\a\x.jpg").as_deref(), Some("x"));
+    assert_eq!(env.read(r"person\Alice\x.jpg").as_deref(), Some("copy"));
+}
+
 // ----- M3 3.5 whole folders -----
 
 impl Env {
@@ -695,6 +825,29 @@ fn a_renamed_person_folder_renames_the_person_and_back() {
     let undone = pmm_fs::undo(&mut env.conn, &env.settings, r.batch.unwrap()).unwrap();
     assert!(undone.failed.is_empty(), "{:?}", undone.failed);
     assert_eq!(env.rows(), before);
+}
+
+#[test]
+fn a_folder_undo_that_stopped_is_settled_with_its_rows() {
+    for (action, dst) in [
+        (Action::MoveDir, r"person\g2\Alice"),
+        (Action::RenameDir, r"person\g1\Bob"),
+        (Action::RenameDir, r"person\g1\ALICE"),
+    ] {
+        let mut env = Env::new();
+        env.people();
+        let before = env.rows();
+        let batch = env.run_dir(action, r"person\g1\Alice", dst).batch.unwrap();
+        env.stop_undo_at(env.row_ids(batch)[0]);
+        assert!(pmm_fs::undo(&mut env.conn, &env.settings, batch).is_err());
+        env.go_on();
+        assert_eq!(
+            pmm_fs::recover_planned(&mut env.conn, &env.settings).unwrap(),
+            []
+        );
+        assert_eq!(env.log(batch)[0].3, "undone", "{dst}");
+        assert_eq!(env.rows(), before, "{dst}");
+    }
 }
 
 #[test]

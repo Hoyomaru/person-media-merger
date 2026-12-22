@@ -12,7 +12,7 @@
 //! 2. [`run`] writes the plan to `move_log` as `planned` in one transaction, then moves one step at a time and
 //!    marks each `done` (with the file's new place) or `failed` (with the reason), going on with the rest.
 //!    Folders its moves emptied are cleaned up in the same operation (design doc 2.5).
-//! 3. [`recover_planned`] at start-up settles the `planned` rows a crash left behind.
+//! 3. [`recover_planned`] at start-up settles the rows a crash left behind (`planned`, or being undone).
 //! 4. [`undo`] takes back one operation, unless a later operation touched its files or folders
 //!    ([`blockers`]).
 //!
@@ -41,7 +41,7 @@ pub use plan::{
     Contents, FileRow, Item, Plan, Refused, Sidecar, Step, plan_contents, plan_dir, plan_moves,
     sidecar_name,
 };
-pub use recover::{Unsure, recover_planned};
+pub use recover::{UNDOING, Unsure, recover_planned};
 pub use run::{begin, run};
 pub use undo::{UndoError, UndoReport, blockers, undo};
 

@@ -148,6 +148,22 @@ fn opening_backs_up_the_database_and_says_so_when_it_cannot() {
 }
 
 #[test]
+fn the_app_stays_open_while_files_are_being_put_back() {
+    let mut app = TestApp::new();
+    let (_t, s) = session(&mut app, "may-close");
+    app.update(|cx| {
+        s.update(cx, |s, cx| {
+            assert!(s.may_close(cx));
+            s.undo(1, cx);
+            assert!(!s.may_close(cx));
+            assert!(s.note.as_ref().unwrap().text.contains("途中"));
+        });
+    });
+    app.run_until_parked();
+    app.update(|cx| s.update(cx, |s, cx| assert!(s.may_close(cx))));
+}
+
+#[test]
 fn run_all_without_a_window_runs_every_step_and_logs_them() {
     let (t, parts) = test_support::make("run-all");
     drop(parts);

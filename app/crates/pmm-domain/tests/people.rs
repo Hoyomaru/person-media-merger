@@ -370,6 +370,56 @@ fn everyone_merged_before_comes_along_from_any_root() {
 }
 
 #[test]
+fn a_merge_whose_undo_stopped_at_any_step_is_undone_with_its_decision() {
+    let mut n = 1;
+    let mut at = 0;
+    while at < n {
+        for restarted in [true, false] {
+            let mut env = Env::new();
+            two(&env);
+            env.file(r"p\g1\Alice\a.jpg");
+            env.folder(r"p\g1\Alice\trip", "content", None);
+            env.file(r"p\g1\Alice\trip\t.jpg");
+            env.file(r"p\g2\Bob\b.jpg");
+            env.file(r"p\g2\Bob\trip\deep\t.jpg");
+            env.scan();
+            let (tree, rows) = (env.tree(), env.rows());
+            let batch = env.merge(1, 2).batch.unwrap();
+            let ids: Vec<i64> = env
+                .conn
+                .prepare("SELECT id FROM move_log WHERE batch = ?1 ORDER BY seq")
+                .unwrap()
+                .query_map([batch], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            n = ids.len();
+            // the disk changed, then the app stopped before it could write so
+            env.conn
+                .execute_batch(&format!(
+                    "CREATE TEMP TRIGGER stop BEFORE UPDATE ON move_log WHEN NEW.id = {} \
+                     AND NEW.state = 'undone' BEGIN SELECT RAISE(ABORT, 'stop'); END",
+                    ids[at]
+                ))
+                .unwrap();
+            assert!(people::undo_merge(&mut env.conn, &env.settings, batch).is_err());
+            env.conn.execute_batch("DROP TRIGGER temp.stop").unwrap();
+            if restarted {
+                assert_eq!(people::recover(&mut env.conn, &env.settings).unwrap(), []);
+            }
+            if at > 0 || !restarted {
+                let (r, back) = people::undo_merge(&mut env.conn, &env.settings, batch).unwrap();
+                assert!(r.failed.is_empty(), "{at}: {:?}", r.failed);
+                assert_eq!(back, [2], "{at}");
+            }
+            assert_eq!((env.tree(), env.rows()), (tree, rows), "{at}");
+        }
+        at += 1;
+    }
+    assert!(n > 3, "{n}");
+}
+
+#[test]
 fn an_empty_person_folder_is_merged_by_removing_it() {
     let mut env = Env::new();
     two(&env);
