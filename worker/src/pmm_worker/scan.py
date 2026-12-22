@@ -368,8 +368,9 @@ def _same_content(run: _Run, old: sqlite3.Row, new: sqlite3.Row, hashes: dict[in
         return bool(old["fp"]) and old["fp"] == new["fp"]
     known = old["full_hash"] or (old["fp"] if old["fp"] and old["fp"].startswith("b2:") else None)
     if known is None:
+        was = old["rel_path"].split(GONE)[0]  # a row moved out of the way keeps its name before the mark
         return (
-            name_key(os.path.basename(old["rel_path"])) == name_key(os.path.basename(new["rel_path"]))
+            name_key(os.path.basename(was)) == name_key(os.path.basename(new["rel_path"]))
             and old["mtime_ns"] is not None
             and old["mtime_ns"] == new["mtime_ns"]
         )
@@ -393,20 +394,47 @@ def _by_ids(run: _Run, cols: str, ids: list[int]) -> list[sqlite3.Row]:
     return out
 
 
+_JOIN_COLS = "id, root, rel_path, kind, size, mtime_ns, fp, full_hash"
+
+
 def _join_moves(run: _Run, new_ids: list[int], gone_ids: list[int]) -> None:
     """A file moved elsewhere (another folder or root, e.g. in Explorer) keeps its row, like a move by the app: its
-    analysis, faces and the owner's verdicts stay with it. Only one-to-one matches."""
-    if not new_ids or not gone_ids:
+    analysis, faces and the owner's verdicts stay with it. Only one-to-one matches.
+
+    First what this scan made new and found missing. Then what an earlier scan left: one stopped after it had written
+    the file's new place but before this step, or one of only some roots (`--roots`). Such a new row has nothing of its
+    own yet: not analysed, no verdict, no operation, no frame-grab match. A row the app retreated is never joined: its
+    file is in the retreat folder, and the undo needs the row."""
+    news_of, gones_of = set(new_ids), set(gone_ids)
+    _join(run, _by_ids(run, _JOIN_COLS, new_ids), _by_ids(run, _JOIN_COLS, gone_ids), news_of, gones_of)
+    left_gone = run.rows(
+        f"SELECT {_JOIN_COLS} FROM files f WHERE present=0 AND kind IN ('image','video') AND size IS NOT NULL"
+        " AND NOT EXISTS (SELECT 1 FROM move_log m WHERE m.file_id=f.id AND m.action='retreat'"
+        " AND m.state IN ('planned','done','undo_failed'))"
+    )
+    if not left_gone:
         return
+    left_new = run.rows(
+        f"SELECT {_JOIN_COLS} FROM files f WHERE present=1 AND kind IN ('image','video') AND analysis_state='pending'"
+        " AND NOT EXISTS (SELECT 1 FROM frames WHERE file_id=f.id)"
+        " AND NOT EXISTS (SELECT 1 FROM verdicts WHERE file_id=f.id)"
+        " AND NOT EXISTS (SELECT 1 FROM move_log WHERE file_id=f.id)"
+        " AND NOT EXISTS (SELECT 1 FROM framegrab_matches WHERE image_id=f.id OR video_id=f.id)"
+        " AND NOT EXISTS (SELECT 1 FROM framegrab_checked WHERE image_id=f.id)"
+    )
+    known = {r.name for r in run.settings.roots}
+    _join(run, [r for r in left_new if r["root"] in known], left_gone, news_of, gones_of)
+
+
+def _join(run: _Run, made: list[sqlite3.Row], gone: list[sqlite3.Row], new_ids: set[int], gone_ids: set[int]) -> None:
+    """Join the rows of `made` to those of `gone` that are the same file. `new_ids`, `gone_ids`: what the report has
+    counted as new and missing."""
     report = run.report
-    cols = "id, root, rel_path, kind, size, mtime_ns, fp, full_hash"
     gone_by: dict[tuple[str, int], list[sqlite3.Row]] = {}
-    for r in _by_ids(run, cols, gone_ids):
+    for r in gone:
         if r["size"] is not None:
             gone_by.setdefault((r["kind"], r["size"]), []).append(r)
-    if not gone_by:
-        return
-    news = [r for r in _by_ids(run, cols, new_ids) if (r["kind"], r["size"]) in gone_by]
+    news = [r for r in made if (r["kind"], r["size"]) in gone_by]
     # all reads of the share first (full hashes), outside any transaction
     hashes: dict[int, str | None] = {}
     match_new: dict[int, list[int]] = {}
@@ -422,6 +450,9 @@ def _join_moves(run: _Run, new_ids: list[int], gone_ids: list[int]) -> None:
             continue
         run.boundary()
         oid, n = olds[0], new_row[nid]
+        # an analysis running beside this scan may have come to the new row meanwhile: then it stays
+        if run.tx.execute("SELECT 1 FROM frames WHERE file_id=?", (nid,)).fetchone():
+            continue
         run.tx.execute("UPDATE files SET parent_id=? WHERE parent_id=?", (oid, nid))
         run.tx.execute("DELETE FROM files WHERE id=?", (nid,))
         _set_place(run, oid, n["root"], n["rel_path"])
@@ -429,8 +460,8 @@ def _join_moves(run: _Run, new_ids: list[int], gone_ids: list[int]) -> None:
             "UPDATE files SET size=?, mtime_ns=?, fp=COALESCE(?, fp), present=1 WHERE id=?",
             (n["size"], n["mtime_ns"], n["fp"], oid),
         )
-        report.new -= 1
-        report.missing -= 1
+        report.new -= nid in new_ids
+        report.missing -= oid in gone_ids
         report.moved += 1
 
 
