@@ -20,7 +20,7 @@ use pmm_core::paths::path_key;
 use crate::plan::Step;
 use crate::recover::{NO_ANSWER, UNDOING, settle};
 use crate::run::{StepError, failure, parent_dir, settle_error, settle_io};
-use crate::win::{MoveError, exists, move_no_replace};
+use crate::win::{MoveError, exists, move_dir_no_replace, move_no_replace};
 use crate::{Action, Failure, bump_data_version, folder, log};
 
 /// Why an operation was not undone at all.
@@ -248,7 +248,12 @@ fn undo_step(settings: &Settings, step: &Step) -> Result<(), StepError> {
 
 fn move_back(step: &Step) -> Result<(), StepError> {
     let failed = |why: &str| Err(StepError::Failed(why.to_owned()));
-    match move_no_replace(&step.dst, &step.src) {
+    let moved = if step.action.is_dir_move() {
+        move_dir_no_replace(&step.dst, &step.src)
+    } else {
+        move_no_replace(&step.dst, &step.src)
+    };
+    match moved {
         Ok(()) => Ok(()),
         Err(MoveError::NotFound) => match exists(&step.dst) {
             Some(false) => failed("動かした先にありません"),

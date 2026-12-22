@@ -6,6 +6,7 @@
 use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
 use windows::core::HSTRING;
@@ -106,6 +107,18 @@ pub fn move_no_replace(src: &str, dst: &str) -> Result<(), MoveError> {
     }
 }
 
+/// [`move_no_replace`] of a whole folder. Windows refuses it (5, 32) while any program has something in the folder
+/// open, which a virus scanner or an indexer does for a moment: tried again for about a second.
+pub(crate) fn move_dir_no_replace(src: &str, dst: &str) -> Result<(), MoveError> {
+    for _ in 0..10 {
+        match move_no_replace(src, dst) {
+            Err(MoveError::Other(5 | 32)) => std::thread::sleep(Duration::from_millis(100)),
+            r => return r,
+        }
+    }
+    move_no_replace(src, dst)
+}
+
 /// Whether something (a file or a folder) is at `path`: `None` when the disk does not answer.
 pub fn exists(path: &str) -> Option<bool> {
     match std::fs::symlink_metadata(Path::new(path)) {
@@ -180,6 +193,32 @@ mod tests {
     fn short_paths_stay() {
         assert_eq!(extended(r"C:\a\b.jpg"), r"C:\a\b.jpg");
         assert_eq!(extended(r"\\?\C:\a"), r"\\?\C:\a");
+    }
+
+    #[test]
+    fn a_folder_in_use_for_a_moment_is_moved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("pmm-fs-in-use-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a").join("x.jpg"), "x").unwrap();
+        let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        // open for reading only, as a scanner holds it
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(dir.join("a").join("x.jpg"))
+            .unwrap();
+        assert!(matches!(
+            move_no_replace(&at("a"), &at("b")),
+            Err(MoveError::Other(5 | 32))
+        ));
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            drop(held);
+        });
+        assert_eq!(move_dir_no_replace(&at("a"), &at("b")), Ok(()));
+        t.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
