@@ -36,7 +36,7 @@ pmm の今の作りと決まりです。作りを変えたら、ここも同じ 
        ▼                                                       │ stderr: ログ
 ┌──────────────────── pmm-worker（Python 3.14・uv・CUDA）──────────────────┐
 │ scan / analyze / folder-stats / match-people / framegrab / thumbs / crops / │
-│ serve（顔の抽出・検索）/ probe / prune / init / demo                        │
+│ serve（顔の抽出・検索）/ probe / init / demo                                │
 └──────┬─────────────────────────────────────────────────────────────────┘
        ▼
   data_dir/（下の表）
@@ -202,7 +202,7 @@ kind = "person"
 | `folder_stats.py`・`match_people.py`・`people/`・`knn.py` | 役割の推定、候補作り、近傍探索 |
 | `framegrab/` | 切り抜き探し（粗い絞り込み・精査・しきい値の測り） |
 | `serve.py` | 検索の常駐 |
-| `thumbnails.py`・`crops.py`・`probe.py`・`prune.py` | サムネ、顔の切り抜き、動くかの確認、古いファイルの片付け |
+| `thumbnails.py`・`crops.py`・`probe.py` | サムネ、顔の切り抜き、動くかの確認 |
 
 ### 4.2 呼び出しの共通の形
 
@@ -239,7 +239,6 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `thumbs --file-ids <JSON>\|-` | 未解析のファイルのサムネだけを作る（CPU）。あるサムネは置き換えない（解析が作った動画の 3×3 は顔の切り抜きの元なので、ほかのコマで作り直さない） | NAS | thumbs/ |
 | `crops --face-ids <JSON>\|- [--size 160]` | 顔の切り抜きを `data_dir/crops/<id//1000>/<id>_<size>.jpg` に作る（元のファイルから）。解析済みのファイルの顔だけ（変わったファイルの顔は位置がわからないので `failed`）。解析し直したファイルの前の顔の切り抜きは `analyze` が消す（顔の id は使い回されるので、残すと別の顔が出るため） | faces, NAS | crops/ |
 | `serve` | 常駐して stdin の要求に答える（4.5 節） | files, faces, face_vecs, 顔のシャード, persons, folders | なし |
-| `prune [--dry-run]` | 古いモデルが data_dir に残した特徴とモデルのファイルを消す（決めた名前だけ。`--dry-run` は一覧と大きさだけ） | data_dir | data_dir のファイルを消す |
 | `init --person-root ... [--unsorted-root ...]` | 空のフォルダに新しい data_dir を作る（写真・動画のフォルダの中と、空でないフォルダは断る） | – | 新 DB, `pmm.toml` |
 | `demo --to <空のフォルダ>` | 作り物の data_dir とルートを作る（GPU もモデルも要らない） | – | 空のフォルダの中 |
 | `ping` | ワーカーが動くかを確かめる（テスト用） | – | worker_runs |
@@ -298,7 +297,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 {"v":1,"t":"bye","ts":"...","status":"done","elapsed_s":131.5}
 ```
 
-`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, reps:{persons, faces}, pairs:{pairs, propose}, outliers:{files, other_person, minority}, persons, ref_faces, query_faces}`（`reps` は `person_reps` に書いた人物と顔の数、`pairs` は `person_pairs` に書いた組の数と、そのうち `propose_threshold` 以上の数、`outliers` は `member_outliers` に書いたファイルの数と理由ごとの内訳）（作らなかったものは `null`）、`framegrab` は `{min_sim, k, images, candidates, pairs, processed, processed_pairs, matched, not_grab, nomatch, errors, skipped, left, left_pairs, fine_s, s_per_image, s_per_pair, timings}`（`images` は調べる画像、`candidates` はそのうち候補の動画がある画像、`pairs` はその組の数。`left`・`left_pairs` は `--limit` や取り消しで残った数。`s_per_image`・`s_per_pair` は精査の速さ。`--measure` のときは、しきい値ごとの数）、`thumbs`/`crops` は `{made, skipped, failed}`（`skipped` は、`thumbs` では解析済み・サムネがある・画像と動画の行がないもの、`crops` では DB にない顔。`failed` は 1 件ずつ `item` の `warn` も出す）、`prune` は `{dry_run, files, bytes, errors, places}`。
+`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, reps:{persons, faces}, pairs:{pairs, propose}, outliers:{files, other_person, minority}, persons, ref_faces, query_faces}`（`reps` は `person_reps` に書いた人物と顔の数、`pairs` は `person_pairs` に書いた組の数と、そのうち `propose_threshold` 以上の数、`outliers` は `member_outliers` に書いたファイルの数と理由ごとの内訳）（作らなかったものは `null`）、`framegrab` は `{min_sim, k, images, candidates, pairs, processed, processed_pairs, matched, not_grab, nomatch, errors, skipped, left, left_pairs, fine_s, s_per_image, s_per_pair, timings}`（`images` は調べる画像、`candidates` はそのうち候補の動画がある画像、`pairs` はその組の数。`left`・`left_pairs` は `--limit` や取り消しで残った数。`s_per_image`・`s_per_pair` は精査の速さ。`--measure` のときは、しきい値ごとの数）、`thumbs`/`crops` は `{made, skipped, failed}`（`skipped` は、`thumbs` では解析済み・サムネがある・画像と動画の行がないもの、`crops` では DB にない顔。`failed` は 1 件ずつ `item` の `warn` も出す）。
 
 形式は `schema/worker_protocol.json`（JSON Schema）に書き、Python は出す行を、Rust は受け取る行をテストで突き合わせる。
 
@@ -356,7 +355,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 
 ### 5.4 Rust 側の順番待ち
 
-- GPU 枠（analyze, folder-stats, match-people, framegrab, prune, serve）: 同時に 1 つ
+- GPU 枠（analyze, folder-stats, match-people, framegrab, serve）: 同時に 1 つ
 - ファイル枠（scan と、持ち主の移動操作）: 同時に 1 つ
 - CPU 枠（thumbs, crops）: 同時に 1 つ
 - 持ち主の移動と取り消しは待たない: ファイル枠でワーカーが動いているか待っているあいだはボタンと小窓の `1` `2` `3` を止め、動かしているあいだはファイル枠を押さえて走査を待たせる（`pmm-worker-client` の `Queue::hold`）

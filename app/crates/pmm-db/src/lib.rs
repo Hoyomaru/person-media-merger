@@ -127,7 +127,7 @@ pub const UPGRADES: &[Upgrade] = &[
         check: None,
     },
     // 5: without the places of buffalo_l's (faces.emb_*) and DINOv2's (frames.dino_*) vectors, which nothing reads any
-    // more (M5 plan 5.5). The vectors' files stay until `pmm-worker prune`. feature_shards is made anew for its CHECK,
+    // more (M5 plan 5.5). The vectors' files stay. feature_shards is made anew for its CHECK,
     // as in 3. A database without a face yet is simply set to the face model of now.
     Upgrade {
         from: 4,
