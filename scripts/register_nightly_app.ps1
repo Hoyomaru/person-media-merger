@@ -11,7 +11,9 @@
   - The window is hidden. What it did is in DIR\logs\run-all.log; the last result is in DIR\logs\nightly.json.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File scripts\register_nightly_app.ps1 -DataDir D:\Tools\pmm-data -Time 03:00
+  powershell -ExecutionPolicy Bypass -File D:\Apps\pmm\scripts\register_nightly_app.ps1 -DataDir D:\Apps\pmm\data -Time 03:00
+  (Registered from an install's scripts folder, it runs that install's pmm.exe; from the repository's, the
+  repository's app\target\release\pmm.exe.)
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\register_nightly_app.ps1 -Remove
 #>
@@ -33,7 +35,9 @@ if (-not $DataDir) { throw '-DataDir に data_dir（pmm.sqlite のあるフォ�
 $DataDir = (Resolve-Path -LiteralPath $DataDir).Path
 $project = Split-Path -Parent $PSScriptRoot
 $script = Join-Path $PSScriptRoot 'nightly_app.ps1'
-foreach ($p in @((Join-Path $project 'app\target\release\pmm.exe'), (Join-Path $DataDir 'pmm.sqlite'))) {
+$pmm = Join-Path $project 'pmm.exe'  # an install made by scripts\install_app.ps1
+if (-not (Test-Path -LiteralPath $pmm)) { $pmm = Join-Path $project 'app\target\release\pmm.exe' }  # the repository
+foreach ($p in @($pmm, (Join-Path $DataDir 'pmm.sqlite'))) {
   if (-not (Test-Path -LiteralPath $p)) { throw "見つかりません: $p" }
 }
 

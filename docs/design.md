@@ -380,7 +380,7 @@ person-media-merger/
 │  └─ tools/            本物のキーとマウスで画面を確かめる道具
 ├─ worker/                       Python（uv）。パッケージ名 pmm_worker
 ├─ schema/                       DB の形・設定の既定値・ワーカーの出力の形
-├─ scripts/                      環境作り・確かめ・毎晩の取り込み
+├─ scripts/                      環境作り・確かめ・使う用の置き場へ入れる（6.6 節）・毎晩の取り込み
 ├─ tests/golden/                 Rust と Python で同じ答えになるべき例
 └─ docs/                         この文書と記録
 ```
@@ -451,6 +451,26 @@ golden は旧 pmm の答えを固定したもので、手で直さない。JSON 
 9. 退避は「`<retreat_dir>\<dirname>\<ルート名>\<元の相対パス>`」へ移すだけ。消さない
 
 DB のバックアップは、アプリを開いたときに 1 日 1 回、`data_dir/backups/` に `VACUUM INTO` で取り、7 世代残す。版を上げる前のもの（`pmm-v<版>-<日時>.sqlite`）は消さない。
+
+### 6.6 使う用の置き場
+
+毎日使う pmm は、リポジトリとは別の 1 つのフォルダ（持ち主の PC では `D:\Apps\pmm`）にまとめて入れて動かす。開発中のブランチや作りかけのコードが、毎晩の取り込みや本番の DB に響かないようにするため。入れるのは `scripts\install_app.ps1` で、使う側が変わるのはこれを流したときだけ。
+
+```
+D:\Apps\pmm\
+├─ pmm.exe            app\target\release\pmm.exe の写し
+├─ worker\            worker\ の pyproject.toml・uv.lock・src\ の写しと、そこで作った .venv\（テストと lint の部品は入れない）
+├─ schema\            ワーカーが動くときに読む schema\ の写し（アプリは include_str! で持つ）
+├─ scripts\           毎晩の取り込み・その登録・ショートカットを作るもの
+├─ installed.json     入れたときのコミットと日時
+└─ data\              data_dir（DB・モデル・サムネ・記録）。install_app.ps1 は触らない
+```
+
+- アプリは自分より上のフォルダから `worker\.venv\Scripts\pmm-worker.exe` を探すので、入れた先のアプリは入れた先のワーカーを、リポジトリの `app\target\release\pmm.exe` はリポジトリのワーカーを使う
+- アプリ・ワーカー・schema を同じコミットから一度に入れるので、DB の版がずれない
+- 入れた先のアプリかワーカーが動いているあいだと、作業ツリーにコミットしていない変更があるときは入れない（`-AllowDirty` で入れられる）
+- `scripts\` の 3 つは、1 つ上のフォルダに `pmm.exe` があればそれを、無ければリポジトリの `app\target\release\pmm.exe` を使う。毎晩の取り込みとショートカットは、入れた先の `scripts\` から登録する
+- 開発の GPU テストに使うモデルの写しは、使う側の `data\models` とは別に置く（テストは本番の data_dir を使わない）
 
 ---
 

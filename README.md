@@ -71,17 +71,28 @@ worker\.venv\Scripts\pmm-worker demo --to <空のフォルダ>
 app\target\release\pmm.exe --data-dir <空のフォルダ>\data
 ```
 
-### ショートカットと毎晩の取り込み（任意）
+### 毎日使う場所へ入れる（任意）
+
+開発とは分けて使うときは、アプリ・ワーカー・夜間用のスクリプトを 1 つのフォルダに入れます。data_dir もその中の `data` に置けば、使うものが全部 1 か所にまとまります。リポジトリを直しても、入れ直すまで使う側は変わりません（[docs/design.md](docs/design.md) 6.6 節）。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\make_app_shortcut.ps1 -DataDir <data_dir>
-powershell -ExecutionPolicy Bypass -File scripts\register_nightly_app.ps1 -DataDir <data_dir> -Time 03:00
+pwsh -File scripts\install_app.ps1 -To <入れる先>
+<入れる先>\pmm.exe --data-dir <入れる先>\data
+```
+
+### ショートカットと毎晩の取り込み（任意）
+
+入れた先の `scripts` から登録すると、入れたアプリが動きます（リポジトリの `scripts` からなら、リポジトリのアプリ）。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File <入れる先>\scripts\make_app_shortcut.ps1 -DataDir <data_dir>
+powershell -ExecutionPolicy Bypass -File <入れる先>\scripts\register_nightly_app.ps1 -DataDir <data_dir> -Time 03:00
 ```
 
 - 毎晩の取り込みは、「全部まとめて」を窓を出さずに流します。ファイルは動きません
 - ログオン中だけ動きます。PC が止まっている夜と、アプリが開いている夜は飛ばします。長くても 12 時間で止まり、次の夜に続きから進みます
 - 記録は `<data_dir>\logs\run-all.log`、最後の結果は `<data_dir>\logs\nightly.json` にあります。止まったときは画面にメッセージが出ます
-- 外すときは `scripts\register_nightly_app.ps1 -Remove`
+- 外すときは `<入れる先>\scripts\register_nightly_app.ps1 -Remove`
 
 ## 使い方
 

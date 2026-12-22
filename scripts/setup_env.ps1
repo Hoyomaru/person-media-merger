@@ -1,7 +1,7 @@
 ﻿#Requires -Version 7
 # Create or update worker\.venv exactly as worker\uv.lock says (tests/lint tools included), then check it.
 # ALWAYS use this script to (re)build the environment. The lock never contains the CPU onnxruntime / opencv-python
-# that insightface depends on ([tool.uv] exclude-dependencies in worker\pyproject.toml); the post-check below makes sure.
+# that insightface depends on ([tool.uv] exclude-dependencies in worker\pyproject.toml); the post-check below (scripts\worker_env_check.py) makes sure.
 # To add a dependency: uv add <name> (uv add --dev <name> for tests/lint) inside worker\, then run this script.
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
@@ -34,25 +34,7 @@ try { Invoke-Checked { uv sync --locked } } finally { Pop-Location }
 
 $py = "worker\.venv\Scripts\python.exe"
 # Post-check: fail loudly if the environment is not as required.
-$check = @'
-import importlib.metadata as md, sys
-bad = []
-for name in ("onnxruntime", "opencv-python"):
-    try:
-        md.distribution(name)
-        bad.append(name)
-    except md.PackageNotFoundError:
-        pass
-if bad:
-    sys.exit("forbidden distributions present: " + ", ".join(bad))
-import onnxruntime
-onnxruntime.preload_dlls()
-prov = onnxruntime.get_available_providers()
-if "CUDAExecutionProvider" not in prov:
-    sys.exit("CUDAExecutionProvider missing: " + repr(prov))
-print("post-check OK:", prov, "onnxruntime-gpu", md.version("onnxruntime-gpu"))
-'@
-Invoke-Checked { & $py -c $check }
+Invoke-Checked { & $py scripts\worker_env_check.py }
 
 # The pre-push hook (.githooks/pre-push) runs scripts\check.ps1 before every push.
 if (Test-Path ".git") { Invoke-Checked { git config core.hooksPath .githooks } }
