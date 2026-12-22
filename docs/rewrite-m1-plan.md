@@ -188,7 +188,7 @@ PR は A1 が #23、A2・A5・A6 が #25、A3・A4・A7 が #27（#22 の上に�
 
 | 何を | どうした |
 |---|---|
-| 手順書 | [rewrite-migration-rehearsal.md](rewrite-migration-rehearsal.md)。アプリは data_dir を開いて起動するので、移行の前は `pmm-worker demo` の作り物の data_dir を作業台にして「処理」画面を開き、移行の後に新しい data_dir を `--dry-moves` 付きで開き直す |
+| 手順書 | `rewrite-migration-rehearsal.md`（取り除いた。タグ `v25-final`）。アプリは data_dir を開いて起動するので、移行の前は `pmm-worker demo` の作り物の data_dir を作業台にして「処理」画面を開き、移行の後に新しい data_dir を `--dry-moves` 付きで開き直す |
 | 「処理」の結果の件数 | `migrate` の `counts`・`thumbs`・`shards` は入れ子なので出ていなかった。1 段下の数も `counts.files` の形で出す |
 | `spikes/` | 取り除いた。`app/` の見本にした場所はコメントに「git の履歴にある」と書いた |
 
