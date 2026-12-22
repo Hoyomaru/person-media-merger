@@ -1,8 +1,10 @@
-"""Thumbnails: one JPEG per file under data_dir/thumbs/<id // 1000>/<id>.jpg (tool data, safe to overwrite)."""
+"""Thumbnails: one JPEG per file under data_dir/thumbs/<id // 1000>/<id>.jpg (tool data, safe to overwrite). And the
+face crops a re-analysis makes stale (`drop_crops`)."""
 
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 import cv2
@@ -57,3 +59,19 @@ def write_thumb(data_dir: Path, file_id: int, jpeg: bytes) -> Path:
     tmp.write_bytes(jpeg)
     os.replace(tmp, path)
     return path
+
+
+def drop_crops(data_dir: Path, face_ids: Iterable[int]) -> None:
+    """Delete the crops of these faces, of every size (crops.crop_path; tool data, `crops` makes them again). SQLite
+    gives the id of a deleted face to a new one: a crop left behind would show another face under it."""
+    by_dir: dict[int, set[str]] = {}
+    for i in face_ids:
+        by_dir.setdefault(i // 1000, set()).add(str(i))
+    for d, ids in by_dir.items():
+        try:
+            names = os.listdir(Path(data_dir) / "crops" / str(d))
+        except FileNotFoundError:
+            continue  # no crop was ever made there
+        for name in names:
+            if name.partition("_")[0] in ids:
+                (Path(data_dir) / "crops" / str(d) / name).unlink(missing_ok=True)

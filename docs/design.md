@@ -236,7 +236,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `match-people [--what pre,pairs,outliers] [--scene]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`。`--scene` を付けると、比べられる顔のないファイルに場面の似ている人物も出す）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face_vecs, frame_vecs, シャード, folders, persons, verdicts | 上の 3 表, person_reps, worker_runs |
 | `framegrab [--limit N] [--measure]` | 切り抜きの粗探索（DINOv3）＋精査。`--measure` はしきい値ごとの見つかり方を数えるだけ | files, frames, frame_vecs, DINOv3 のシャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
 | `thumbs --file-ids <JSON>\|-` | 未解析のファイルのサムネだけを作る（CPU）。あるサムネは置き換えない（解析が作った動画の 3×3 は顔の切り抜きの元なので、ほかのコマで作り直さない） | NAS | thumbs/ |
-| `crops --face-ids <JSON>\|- [--size 160]` | 顔の切り抜きを `data_dir/crops/<id//1000>/<id>_<size>.jpg` に作る（元のファイルから）。解析済みのファイルの顔だけ（変わったファイルの顔は位置がわからないので `failed`） | faces, NAS | crops/ |
+| `crops --face-ids <JSON>\|- [--size 160]` | 顔の切り抜きを `data_dir/crops/<id//1000>/<id>_<size>.jpg` に作る（元のファイルから）。解析済みのファイルの顔だけ（変わったファイルの顔は位置がわからないので `failed`）。解析し直したファイルの前の顔の切り抜きは `analyze` が消す（顔の id は使い回されるので、残すと別の顔が出るため） | faces, NAS | crops/ |
 | `serve` | 常駐して stdin の要求に答える（4.5 節） | files, faces, face_vecs, 顔のシャード, persons, folders | なし |
 | `prune [--dry-run]` | 古いモデルが data_dir に残した特徴とモデルのファイルを消す（決めた名前だけ。`--dry-run` は一覧と大きさだけ） | data_dir | data_dir のファイルを消す |
 | `init --person-root ... [--unsorted-root ...]` | 空のフォルダに新しい data_dir を作る（写真・動画のフォルダの中と、空でないフォルダは断る） | – | 新 DB, `pmm.toml` |
