@@ -119,6 +119,7 @@ powershell -ExecutionPolicy Bypass -File <入れる先>\scripts\register_nightly
 ### バックアップと記録
 
 - DB は、1 日 1 回、アプリを開いたときに `<data_dir>\backups` へ写します（7 世代）。DB の形を新しくする前にも写します
+- この写しは DB と同じドライブにあるので、ドライブの故障には備えられません。`<data_dir>\backups` を、お使いのバックアップの対象に入れてください（人物・判断・移動の記録は、作り直せません）
 - NAS のスナップショットは、このツールでは取りません。NAS の側で定期的に取ってください
 - ワーカーの記録は `<data_dir>\logs\worker.log`（「処理」の「ログを開く」）
 
