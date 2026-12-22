@@ -406,7 +406,11 @@ impl RolesScreen {
             .child(div().text_sm().child(role))
             .when(f.needs_check, |d| {
                 d.child(div().text_sm().text_color(theme::warn()).child(
-                    "推定では決めきれませんでした。G（残す）か R（振り分ける）を選んでください",
+                    if f.role == "person" {
+                        "下のフォルダに別の人がいるようにも見えます。この人のフォルダなら P、分類にするなら C を選んでください"
+                    } else {
+                        "推定では決めきれませんでした。G（残す）か R（振り分ける）を選んでください"
+                    },
                 ))
             })
             .children(
