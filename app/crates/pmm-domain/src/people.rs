@@ -15,8 +15,8 @@ use pmm_core::config::{RootKind, Settings};
 use pmm_core::naming::{check_name, name_key};
 use pmm_core::paths::{join, path_key};
 use pmm_fs::{
-    Action, Contents, Item, Plan, Sidecar, UndoError, UndoReport, has_name, plan_contents,
-    plan_dir, plan_moves,
+    Action, Contents, Item, Plan, Sidecar, UNDOING, UndoError, UndoReport, Unsure, has_name,
+    plan_contents, plan_dir, plan_moves,
 };
 
 use crate::persons::person_name;
@@ -410,6 +410,8 @@ pub fn merge_and_move(
 }
 
 /// The merged-away persons whose folders the steps in effect of `batch` emptied, when it is the move of a merge.
+/// When an undo of it stopped in the middle, the steps already taken back count too: the decision is taken back
+/// only at its end. (An undo that ended leaves no step `done`, only `undone` and `undo_failed`.)
 fn merged_by(conn: &Connection, settings: &Settings, batch: i64) -> rusqlite::Result<Vec<i64>> {
     // a merged folder that was empty from the start leaves only its cleanup
     let is_merge: bool = conn.query_row(
@@ -424,9 +426,12 @@ fn merged_by(conn: &Connection, settings: &Settings, batch: i64) -> rusqlite::Re
     let srcs: Vec<String> = conn
         .prepare(
             "SELECT src FROM move_log WHERE batch = ?1 AND action <> 'mkdir' \
-             AND state IN ('done', 'undo_failed')",
+             AND (state IN ('done', 'undo_failed') OR state = 'undone' AND EXISTS \
+              (SELECT 1 FROM move_log WHERE batch = ?1 AND (state = 'done' OR state = 'undo_failed' AND error = ?2)))",
         )?
-        .query_map([batch], |r| Ok(path_key(&r.get::<_, String>(0)?)))?
+        .query_map(params![batch, UNDOING], |r| {
+            Ok(path_key(&r.get::<_, String>(0)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     let folders: Vec<(i64, i64, String, String)> = conn
         .prepare(
@@ -488,6 +493,17 @@ pub fn undo_merge(
     if report.failed.iter().any(|f| f.action != Action::Mkdir) {
         return Ok((report, Vec::new()));
     }
+    let back = part(conn, settings, batch, away)?;
+    Ok((report, back))
+}
+
+/// Take back the decision for `away`, whose move `batch` was undone. Returns those who are their own again.
+fn part(
+    conn: &mut Connection,
+    settings: &Settings,
+    batch: i64,
+    away: Vec<i64>,
+) -> rusqlite::Result<Vec<i64>> {
     // another move of the same merge (one run again for what had to wait) is still in effect
     let other = moved_by_merges(conn, settings, Some(batch))?;
     let back: Vec<i64> = away.into_iter().filter(|p| !other.contains(p)).collect();
@@ -499,7 +515,34 @@ pub fn undo_merge(
         pmm_db::bump_data_version(&tx)?;
         tx.commit()?;
     }
-    Ok((report, back))
+    Ok(back)
+}
+
+/// `pmm_fs::recover_planned`, and when the undo of a merge had stopped at its very last step, its decision is
+/// taken back as [`undo_merge`] would have.
+pub fn recover(conn: &mut Connection, settings: &Settings) -> rusqlite::Result<Vec<Unsure>> {
+    let batches: Vec<i64> = conn
+        .prepare("SELECT DISTINCT batch FROM move_log WHERE state = 'undo_failed' AND error = ?1")?
+        .query_map([UNDOING], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let stopped = batches
+        .into_iter()
+        .map(|b| Ok((b, merged_by(conn, settings, b)?)))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let unsure = pmm_fs::recover_planned(conn, settings)?;
+    for (batch, away) in stopped {
+        // the same as after an undo: only a folder the move made may be left
+        let left: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM move_log WHERE batch = ?1 AND (state = 'done' \
+             OR state = 'undo_failed' AND (action <> 'mkdir' OR error = ?2)))",
+            params![batch, UNDOING],
+            |r| r.get(0),
+        )?;
+        if !left {
+            part(conn, settings, batch, away)?;
+        }
+    }
+    Ok(unsure)
 }
 
 // ----- taking files out -----

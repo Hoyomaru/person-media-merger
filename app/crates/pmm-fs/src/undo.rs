@@ -3,6 +3,9 @@
 //! [`blockers`] names the operations to undo first. Moving back is `MoveFileExW(dst, src, 0)` again, so
 //! something now at the old place is never overwritten: that step becomes `undo_failed` and the rest go on.
 //! A removed folder is made again; a made folder is removed only when it is empty.
+//!
+//! The step being taken back is marked ([`UNDOING`]) before anything moves, so when the app stops there, the
+//! start-up cleanup (or undoing the operation again) finds it and looks at the disk.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -15,6 +18,7 @@ use pmm_core::config::Settings;
 use pmm_core::paths::path_key;
 
 use crate::plan::Step;
+use crate::recover::{UNDOING, settle_undoing};
 use crate::run::failure;
 use crate::win::{MoveError, exists, io_message, move_no_replace};
 use crate::{Action, Failure, bump_data_version, folder, log};
@@ -130,7 +134,8 @@ pub fn blockers(conn: &Connection, batch: i64) -> rusqlite::Result<Vec<i64>> {
 }
 
 /// Undo the operation `batch`, last step first. Refused as a whole when a later operation touched it; otherwise
-/// each step is undone or marked `undo_failed`, and the rest go on.
+/// each step is undone or marked `undo_failed`, and the rest go on. An undo that stopped in the middle goes on
+/// from where it was.
 pub fn undo(
     conn: &mut Connection,
     settings: &Settings,
@@ -144,16 +149,27 @@ pub fn undo(
     if n == 0 {
         return Err(UndoError::NoSuchBatch(batch));
     }
+    // a step that cannot be settled is tried below like the others
+    let (back, _) = settle_undoing(conn, settings, Some(batch))?;
+    let mut report = UndoReport {
+        undone: back,
+        failed: Vec::new(),
+    };
     let steps = log::rows(conn, &format!("batch = ?1 AND {IN_EFFECT}"), [batch])?;
     if steps.is_empty() {
+        if back > 0 {
+            return Ok(report);
+        }
         return Err(UndoError::NothingToUndo(batch));
     }
     let later = blockers(conn, batch)?;
     if !later.is_empty() {
         return Err(UndoError::Blocked(later));
     }
-    let mut report = UndoReport::default();
-    for (id, _, step) in steps.iter().rev() {
+    if let Some((last, ..)) = steps.last() {
+        log::set_state(conn, *last, "undo_failed", Some(UNDOING))?;
+    }
+    for (i, (id, _, step)) in steps.iter().enumerate().rev() {
         let r = undo_step(settings, step);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match &r {
@@ -162,6 +178,9 @@ pub fn undo(
                 log::after_undone(&tx, settings, step)?;
             }
             Err(e) => log::set_state(&tx, *id, "undo_failed", Some(e))?,
+        }
+        if let Some(next) = i.checked_sub(1) {
+            log::set_state(&tx, steps[next].0, "undo_failed", Some(UNDOING))?;
         }
         tx.commit()?;
         match r {
