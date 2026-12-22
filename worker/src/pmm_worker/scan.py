@@ -12,9 +12,10 @@ the Rust side never waits long for the database. A cancel stops at a file bounda
 
 import json
 import os
+import re
 import sqlite3
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -433,14 +434,33 @@ def _join_moves(run: _Run, new_ids: list[int], gone_ids: list[int]) -> None:
         report.moved += 1
 
 
+# the language (or the use) players put between a video's name and the subtitle's extension: "z.ja.srt", "z.zh-Hans.ass"
+_SUBTITLE_TAG = re.compile(r"\.(?:[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*|forced|default)", re.IGNORECASE)
+_SUBTITLE_EXTS = frozenset({".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".smi", ".sup"})
+
+
+def _sidecar_stems(stem: str, ext: str) -> Iterator[str]:
+    """What the media file of the sidecar `stem` + `ext` may be called without its extension, the likeliest first."""
+    yield stem
+    for _ in range(2 if ext in _SUBTITLE_EXTS else 0):  # "z.ja.forced.srt"
+        stem, tag = os.path.splitext(stem)
+        if not _SUBTITLE_TAG.fullmatch(tag):
+            return
+        yield stem
+
+
 def _classify_sidecars(run: _Run, root: Root) -> None:
+    """Join each sidecar to the photo or video beside it: the one whose whole name it carries ("x.jpg.xmp"), else the
+    one of the same stem ("x.xmp"), else, for subtitles, without the language ("x.ja.srt")."""
     sidecar_exts = run.settings.sidecar_exts
     rows = run.rows("SELECT id, rel_path, kind, parent_id FROM files WHERE root=? AND present=1", (root.name,))
     # (folder, stem) keys -> (media id, kind); videos win over images
     media: dict[tuple[str, str], tuple[int, str]] = {}
+    whole: dict[tuple[str, str], int] = {}  # (folder, whole name) -> media id
     for r in rows:
         if r["kind"] in ("image", "video"):
             folder, name = os.path.split(r["rel_path"])
+            whole[(name_key(folder), name_key(name))] = r["id"]
             key = (name_key(folder), name_key(os.path.splitext(name)[0]))
             cur = media.get(key)
             if cur is None or (r["kind"] == "video" and cur[1] == "image"):
@@ -452,10 +472,17 @@ def _classify_sidecars(run: _Run, root: Root) -> None:
             continue
         folder, name = os.path.split(r["rel_path"])
         stem, ext = os.path.splitext(name)
-        parent = media.get((name_key(folder), name_key(stem))) if ext.lower() in sidecar_exts else None
-        if parent:
-            if (r["kind"], r["parent_id"]) != ("sidecar", parent[0]):
-                run.tx.execute("UPDATE files SET kind='sidecar', parent_id=? WHERE id=?", (parent[0], r["id"]))
+        parent = None
+        if ext.lower() in sidecar_exts:
+            in_folder = name_key(folder)
+            parent = whole.get((in_folder, name_key(stem)))
+            for s in _sidecar_stems(stem, ext.lower()) if parent is None else ():
+                if found := media.get((in_folder, name_key(s))):
+                    parent = found[0]
+                    break
+        if parent is not None:
+            if (r["kind"], r["parent_id"]) != ("sidecar", parent):
+                run.tx.execute("UPDATE files SET kind='sidecar', parent_id=? WHERE id=?", (parent, r["id"]))
         elif (r["kind"], r["parent_id"]) != ("other", None):
             run.tx.execute("UPDATE files SET kind='other', parent_id=NULL WHERE id=?", (r["id"],))
 
