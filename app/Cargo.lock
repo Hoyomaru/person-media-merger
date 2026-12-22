@@ -3758,6 +3758,7 @@ dependencies = [
 name = "pmm-db"
 version = "0.0.0"
 dependencies = [
+ "pmm-core",
  "rusqlite",
  "serde_json",
 ]

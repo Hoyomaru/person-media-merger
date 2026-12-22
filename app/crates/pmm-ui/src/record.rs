@@ -5,6 +5,8 @@
 //! Keys: `↑` `↓` choose, `U` undoes the chosen operation, `Ctrl+Z` the newest one still in effect.
 
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, Subscription,
@@ -70,6 +72,12 @@ pub struct RecordScreen {
     steps: Vec<Step>,
     /// the later operations to undo before the selected one
     blockers: Vec<i64>,
+    /// the steps and blockers of the selected one are read
+    ready: bool,
+    /// raised by every read asked for: an older one still going is thrown away
+    asked: Arc<AtomicU64>,
+    /// the screen is on the window (else it is read when it is shown)
+    shown: bool,
     /// the list could not be read
     error: Option<String>,
     /// the selected operation's steps could not be read (cleared when another one is chosen)
@@ -80,13 +88,22 @@ pub struct RecordScreen {
     _sub: Subscription,
 }
 
+/// What one read of the record gives.
+struct Read {
+    /// `None`: only another operation was chosen
+    batches: Option<rusqlite::Result<Vec<Batch>>>,
+    steps: rusqlite::Result<(Vec<Step>, Vec<i64>)>,
+}
+
 impl RecordScreen {
     pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
         let sub = cx.observe(&session, |this: &mut Self, s, cx| {
             let g = s.read(cx).generation;
             if g != this.generation {
                 this.generation = g;
-                this.reload(cx);
+                if this.shown {
+                    this.reload(cx);
+                }
             }
             cx.notify();
         });
@@ -97,6 +114,9 @@ impl RecordScreen {
             selected: 0,
             steps: Vec::new(),
             blockers: Vec::new(),
+            ready: false,
+            asked: Arc::default(),
+            shown: true,
             error: None,
             steps_error: None,
             scroll: UniformListScrollHandle::new(),
@@ -119,42 +139,88 @@ impl RecordScreen {
         &self.blockers
     }
 
-    /// Reads the operations again, keeping the selected one.
+    /// Reads the operations again, keeping the selected one. What is shown stays until the new is read.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let keep = self.selected_batch().map(|b| b.batch);
-        let ro = self.session.read(cx).ro();
-        let got = pmm_db::reads::batches(&ro.lock().unwrap(), LIMIT);
-        match got {
-            Ok(b) => {
-                self.batches = b;
-                self.error = None;
-            }
-            Err(e) => self.error = Some(format!("記録を読めません: {e}")),
-        }
-        self.selected = keep
-            .and_then(|k| self.batches.iter().position(|b| b.batch == k))
-            .unwrap_or(0);
-        self.load_selected(cx);
+        self.read(true, cx);
     }
 
     /// The screen is shown again: read afresh, so nothing from the last visit (a warning, a stale list) stays.
     pub fn opened(&mut self, cx: &mut Context<Self>) {
+        self.shown = true;
+        self.clear_selected();
         self.reload(cx);
         cx.notify();
     }
 
-    fn load_selected(&mut self, cx: &mut Context<Self>) {
+    /// Another screen is shown: nothing is read until this one is opened.
+    pub fn hide(&mut self) {
+        self.shown = false;
+    }
+
+    fn clear_selected(&mut self) {
+        self.ready = false;
         self.steps.clear();
         self.blockers.clear();
         self.steps_error = None;
-        let Some(batch) = self.selected_batch().map(|b| b.batch) else {
-            return;
-        };
+    }
+
+    /// Reads the selected operation (and, with `list`, the operations first) on the background executor: what a big
+    /// operation touched is looked for in the whole record after it.
+    fn read(&mut self, list: bool, cx: &mut Context<Self>) {
+        let keep = self.selected_batch().map(|b| b.batch);
         let ro = self.session.read(cx).ro();
-        let conn = ro.lock().unwrap();
-        match pmm_db::reads::steps(&conn, batch)
-            .and_then(|s| Ok((s, pmm_fs::blockers(&conn, batch)?)))
-        {
+        let asked = self.asked.clone();
+        let mine = asked.fetch_add(1, Ordering::Relaxed) + 1;
+        let work = cx.background_executor().spawn(async move {
+            let conn = ro.lock().unwrap();
+            if asked.load(Ordering::Relaxed) != mine {
+                return None; // another was chosen while this one waited
+            }
+            let batches = list.then(|| pmm_db::reads::batches(&conn, LIMIT));
+            let batch = match &batches {
+                Some(Ok(b)) => keep
+                    .filter(|k| b.iter().any(|b| b.batch == *k))
+                    .or_else(|| b.first().map(|b| b.batch)),
+                _ => keep,
+            };
+            let steps = match batch {
+                Some(b) => pmm_db::reads::steps(&conn, b)
+                    .and_then(|s| Ok((s, pmm_fs::blockers(&conn, b)?))),
+                None => Ok(Default::default()),
+            };
+            Some((batch, Read { batches, steps }))
+        });
+        cx.spawn(async move |this, cx| {
+            let Some((batch, got)) = work.await else {
+                return;
+            };
+            let _ = this.update(cx, |r, cx| {
+                if r.asked.load(Ordering::Relaxed) == mine {
+                    r.take(batch, got);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn take(&mut self, batch: Option<i64>, got: Read) {
+        match got.batches {
+            Some(Ok(b)) => {
+                self.batches = b;
+                self.error = None;
+            }
+            Some(Err(e)) => self.error = Some(format!("記録を読めません: {e}")),
+            None => {}
+        }
+        self.selected = self
+            .batches
+            .iter()
+            .position(|b| Some(b.batch) == batch)
+            .unwrap_or(0);
+        self.clear_selected();
+        self.ready = true;
+        match got.steps {
             Ok((steps, blockers)) => {
                 self.steps = steps;
                 self.blockers = blockers;
@@ -173,20 +239,27 @@ impl RecordScreen {
             return;
         }
         self.selected = i.min(self.batches.len() - 1);
-        self.load_selected(cx);
+        self.clear_selected();
+        self.read(false, cx);
         self.scroll
             .scroll_to_item(self.selected, ScrollStrategy::Nearest);
         cx.notify();
     }
 
-    /// Whether the chosen operation can be undone now, or why not.
-    pub fn can_undo(&self, cx: &App) -> Result<i64, String> {
+    /// Whether anything can be undone now, or why not.
+    fn undo_free(&self, cx: &App) -> Result<(), String> {
         let s = self.session.read(cx);
         if !s.moves_for_real() {
             return Err("ファイルを動かさない設定なので、戻すこともしません".into());
         }
-        if let Some(why) = s.moves_blocked() {
-            return Err(why);
+        s.moves_blocked().map_or(Ok(()), Err)
+    }
+
+    /// Whether the chosen operation can be undone now, or why not.
+    pub fn can_undo(&self, cx: &App) -> Result<i64, String> {
+        self.undo_free(cx)?;
+        if !self.ready {
+            return Err("記録を読んでいます".into());
         }
         let b = self
             .selected_batch()
@@ -210,11 +283,25 @@ impl RecordScreen {
         }
     }
 
-    /// `Ctrl+Z`: the newest operation still in effect.
+    /// `Ctrl+Z`: the newest operation still in effect. (When a later one touched it, the undo itself says so.)
     pub fn undo_newest(&mut self, cx: &mut Context<Self>) {
-        if let Some(i) = self.batches.iter().position(in_effect) {
-            self.select(i, cx);
-            self.undo_selected(cx);
+        if self.undo_free(cx).is_err() {
+            return;
+        }
+        let ro = self.session.read(cx).ro();
+        let newest = pmm_db::reads::newest_in_effect(&ro.lock().unwrap());
+        match newest {
+            Ok(Some(batch)) => {
+                if let Some(i) = self.batches.iter().position(|b| b.batch == batch) {
+                    self.select(i, cx);
+                }
+                self.session.update(cx, |s, cx| s.undo(batch, cx));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                self.error = Some(format!("記録を読めません: {e}"));
+                cx.notify();
+            }
         }
     }
 
@@ -376,7 +463,7 @@ impl Render for RecordScreen {
                             .h_full()
                             .border_r_1()
                             .border_color(theme::line())
-                            .when(self.batches.is_empty(), |d| {
+                            .when(self.ready && self.batches.is_empty(), |d| {
                                 d.p_2().text_color(theme::dim()).child("まだ操作はありません")
                             })
                             .child(

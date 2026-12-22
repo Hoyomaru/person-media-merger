@@ -7,18 +7,19 @@
 //! The step being taken back is marked ([`UNDOING`]) before anything moves, so when the app stops there, the
 //! start-up cleanup (or undoing the operation again) finds it and looks at the disk.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::io;
 use std::path::Path;
 
 use rusqlite::Connection;
 
+use pmm_core::UNDOING;
 use pmm_core::config::Settings;
 use pmm_core::paths::path_key;
 
 use crate::plan::Step;
-use crate::recover::{NO_ANSWER, UNDOING, settle};
+use crate::recover::{NO_ANSWER, settle};
 use crate::run::{StepError, failure, parent_dir, settle_error, settle_io};
 use crate::win::{MoveError, exists, move_dir_no_replace, move_no_replace};
 use crate::{Action, Failure, bump_data_version, folder, log};
@@ -95,41 +96,78 @@ impl Touch {
         }
     }
 
-    /// Whether `later` (a step of a later operation) touched what this step did: the same file, the same place,
-    /// or a folder step of either one over the other's places. A later file put into a folder this step made
-    /// does not count (a retreat folder is made once and filled by many operations): undoing the `mkdir` then
-    /// leaves the folder, as it is not empty.
-    fn touched_by(&self, later: &Touch) -> bool {
-        if self.file_id.is_some() && self.file_id == later.file_id {
-            return true;
-        }
-        let later_over = !later.action.is_file();
-        let self_over = matches!(
+    /// Undoing this step needs everything below its places as it left it. Not so for a `mkdir`: a later file put
+    /// into the folder does not count (a retreat folder is made once and filled by many operations), and undoing
+    /// it then leaves the folder, as it is not empty.
+    fn over(&self) -> bool {
+        matches!(
             self.action,
             Action::MoveDir | Action::RenameDir | Action::Rmdir
-        );
-        self.keys.iter().any(|a| {
-            later.keys.iter().any(|b| {
-                a == b || (later_over && a.starts_with(b)) || (self_over && b.starts_with(a))
+        )
+    }
+}
+
+/// A [`path_key`] and the keys of the folders above it, the longest first.
+fn and_above(key: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(key), |k| {
+        let up = k.strip_suffix('\\')?;
+        up.rfind('\\').map(|i| &up[..=i])
+    })
+}
+
+/// What the steps of one operation touched, to look a later step up in.
+#[derive(Default)]
+struct Touched {
+    files: HashSet<i64>,
+    places: HashSet<String>,
+    /// the places, and the folders above them
+    under: HashSet<String>,
+    /// the places of the folder steps that are [`Touch::over`] what is below them
+    over: HashSet<String>,
+}
+
+impl Touched {
+    fn add(&mut self, t: Touch) {
+        self.files.extend(t.file_id);
+        for key in &t.keys {
+            // above a folder already there, everything is
+            for k in and_above(key) {
+                if !self.under.insert(k.to_owned()) {
+                    break;
+                }
+            }
+        }
+        if t.over() {
+            self.over.extend(t.keys.iter().cloned());
+        }
+        self.places.extend(t.keys);
+    }
+
+    /// Whether `later` (a step of a later operation) touched any of it: the same file, the same place, or a folder
+    /// step of either one over the other's places.
+    fn by(&self, later: &Touch) -> bool {
+        later.file_id.is_some_and(|f| self.files.contains(&f))
+            || later.keys.iter().any(|b| {
+                self.places.contains(b)
+                    || (!later.action.is_file() && self.under.contains(b))
+                    || (!self.over.is_empty() && and_above(b).any(|k| self.over.contains(k)))
             })
-        })
     }
 }
 
 /// The later operations whose steps in effect touched the files or folders of `batch`'s steps in effect
-/// (design doc 6.5, 7), oldest first. Empty: `batch` can be undone.
+/// (design doc 6.5, 7), oldest first. Empty: `batch` can be undone. Reads every later step once.
 pub fn blockers(conn: &Connection, batch: i64) -> rusqlite::Result<Vec<i64>> {
-    let mine: Vec<Touch> = log::rows(conn, &format!("batch = ?1 AND {IN_EFFECT}"), [batch])?
-        .iter()
-        .map(|(_, _, s)| Touch::of(s))
-        .collect();
+    let mut mine = Touched::default();
+    for (_, _, step) in log::rows(conn, &format!("batch = ?1 AND {IN_EFFECT}"), [batch])? {
+        mine.add(Touch::of(&step));
+    }
     let mut later = BTreeSet::new();
     for (_, b, step) in log::rows(conn, &format!("batch > ?1 AND {IN_EFFECT}"), [batch])? {
         if later.contains(&b) {
             continue;
         }
-        let t = Touch::of(&step);
-        if mine.iter().any(|m| m.touched_by(&t)) {
+        if mine.by(&Touch::of(&step)) {
             later.insert(b);
         }
     }
@@ -263,5 +301,79 @@ fn move_back(step: &Step) -> Result<(), StepError> {
             _ => settle_error(step, true, None, MoveError::NotFound.to_string()),
         },
         Err(e) => settle_error(step, true, e.code(), e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rule as it is written in the design doc, step by step.
+    fn touched(mine: &Touch, later: &Touch) -> bool {
+        if mine.file_id.is_some() && mine.file_id == later.file_id {
+            return true;
+        }
+        mine.keys.iter().any(|a| {
+            later.keys.iter().any(|b| {
+                a == b
+                    || (!later.action.is_file() && a.starts_with(b))
+                    || (mine.over() && b.starts_with(a))
+            })
+        })
+    }
+
+    #[test]
+    fn a_later_step_is_looked_up_as_the_rule_says() {
+        const ACTIONS: [Action; 6] = [
+            Action::Move,
+            Action::Retreat,
+            Action::MoveDir,
+            Action::RenameDir,
+            Action::Mkdir,
+            Action::Rmdir,
+        ];
+        let paths = [
+            r"X:\a",
+            r"X:\a\b",
+            r"X:\a\b\c.jpg",
+            r"X:\A\B\c.JPG",
+            r"X:\ab",
+            r"X:\ab\c.jpg",
+            r"\\nas\s\a",
+            r"\\nas\s\a\c.jpg",
+            r"X:",
+        ];
+        let mut n = 7u32;
+        let mut pick = |below: usize| {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (n >> 16) as usize % below
+        };
+        let mut step = || {
+            let action = ACTIONS[pick(6)];
+            let src = paths[pick(paths.len())];
+            Touch::of(&Step {
+                action,
+                file_id: (action.is_file() && pick(3) > 0).then(|| pick(8) as i64),
+                src: src.to_owned(),
+                dst: match action {
+                    Action::Rmdir => "",
+                    Action::Mkdir => src,
+                    _ => paths[pick(paths.len())],
+                }
+                .to_owned(),
+                parent: None,
+            })
+        };
+        let mut hits = 0;
+        for _ in 0..4000 {
+            let mine = [step(), step()];
+            let later = step();
+            let want = mine.iter().any(|m| touched(m, &later));
+            let mut all = Touched::default();
+            mine.into_iter().for_each(|m| all.add(m));
+            assert_eq!(all.by(&later), want, "{:?} {:?}", later.action, later.keys);
+            hits += usize::from(want);
+        }
+        assert!((500..3500).contains(&hits), "{hits}");
     }
 }
