@@ -37,7 +37,7 @@ mod undo;
 pub mod win;
 
 pub use folder::has_name;
-pub use log::{GONE, set_place};
+pub use log::{GONE, set_place, write};
 pub use plan::{
     Contents, FileRow, Item, Plan, Refused, Sidecar, Step, plan_contents, plan_dir, plan_moves,
     sidecar_name,
@@ -157,7 +157,11 @@ pub fn retreat_folder(
 
 /// `meta.data_version` + 1, in its own transaction: the candidates are stale after files moved (design doc
 /// 5.3). The same statement as pmm-db's `bump_data_version`.
-pub(crate) fn bump_data_version(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn bump_data_version(conn: &mut Connection) -> rusqlite::Result<()> {
+    write(conn, |tx| bump(tx))
+}
+
+pub(crate) fn bump(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'data_version'",
         [],

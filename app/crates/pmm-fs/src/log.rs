@@ -1,7 +1,11 @@
 //! The rows a step writes: its `move_log` row, and the place of the file or folder it moved (design doc 5.2:
 //! `files.root/rel_path/present` on a move, `folders` rows on `mkdir`, `rmdir` and folder moves).
 
-use rusqlite::{Connection, OptionalExtension, params};
+use std::time::{Duration, Instant};
+
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 
 use pmm_core::config::Settings;
 use pmm_core::naming::name_key;
@@ -16,6 +20,37 @@ pub const GONE: &str = "\x00gone:";
 
 /// Local time as the worker writes it (`datetime.now().isoformat(timespec="milliseconds")`).
 pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%f', 'now', 'localtime')";
+
+/// How long [`write`] goes on trying while another process holds the database.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Run `f` in one write transaction. While the worker holds the database for longer than the connection's
+/// `busy_timeout`, it is tried again: what is written here says where a file already is, so giving up early would
+/// leave the record behind the disk. `f` may run more than once and must only write the database.
+pub fn write<T>(
+    conn: &mut Connection,
+    f: impl Fn(&Transaction) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    let started = Instant::now();
+    loop {
+        let r = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .and_then(|tx| {
+                let out = f(&tx)?;
+                tx.commit()?;
+                Ok(out)
+            });
+        match r {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && started.elapsed() < PATIENCE =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            r => return r,
+        }
+    }
+}
 
 pub(crate) fn insert_planned(
     conn: &Connection,

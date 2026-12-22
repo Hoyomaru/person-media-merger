@@ -2,7 +2,7 @@
 
 use std::io;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 
 use pmm_core::config::Settings;
 
@@ -22,11 +22,11 @@ pub fn begin(
     if plan.steps.is_empty() {
         return Ok(None);
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let batch = next_batch(&tx)?;
-    let ids = write_planned(&tx, batch, 1, &plan.steps, reason)?;
-    tx.commit()?;
-    Ok(Some((batch, ids)))
+    log::write(conn, |tx| {
+        let batch = next_batch(tx)?;
+        let ids = write_planned(tx, batch, 1, &plan.steps, reason)?;
+        Ok(Some((batch, ids)))
+    })
 }
 
 fn next_batch(conn: &Connection) -> rusqlite::Result<i64> {
@@ -190,7 +190,7 @@ pub(crate) fn execute(
                 Err(StepError::Failed(why)) => Err(why),
                 Err(StepError::Unknown { why, gone }) => {
                     disk_gone = gone;
-                    log::set_state(conn, id, "planned", Some(&why))?;
+                    log::write(conn, |tx| log::set_state(tx, id, "planned", Some(&why)))?;
                     out.push(Err(why));
                     continue;
                 }
@@ -211,15 +211,13 @@ pub(crate) fn finish(
     step: &Step,
     r: &Result<(), String>,
 ) -> rusqlite::Result<()> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    match r {
+    log::write(conn, |tx| match r {
         Ok(()) => {
-            log::set_state(&tx, id, "done", None)?;
-            log::after_done(&tx, settings, step)?;
+            log::set_state(tx, id, "done", None)?;
+            log::after_done(tx, settings, step)
         }
-        Err(e) => log::set_state(&tx, id, "failed", Some(e))?,
-    }
-    tx.commit()
+        Err(e) => log::set_state(tx, id, "failed", Some(e)),
+    })
 }
 
 fn do_step(settings: &Settings, step: &Step) -> Result<(), StepError> {

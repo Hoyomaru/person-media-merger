@@ -7,7 +7,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 
 use pmm_core::config::Settings;
 use pmm_core::naming::name_key;
@@ -118,12 +118,9 @@ pub(crate) fn after_moves(
             parent: None,
         });
         // the retreats, then the removal, are recorded before any of them runs
-        let ids = {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let ids = write_planned(&tx, batch, next_seq, &steps, REASON)?;
-            tx.commit()?;
-            ids
-        };
+        let ids = log::write(conn, |tx| {
+            write_planned(tx, batch, next_seq, &steps, REASON)
+        })?;
         next_seq += steps.len() as i64;
         let (before, rmdir) = steps.split_at(first_rmdir);
         let (results, mut gone) = execute(conn, settings, &ids[..first_rmdir], before)?;

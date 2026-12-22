@@ -6,6 +6,7 @@ import dataclasses
 import os
 import shutil
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -339,6 +340,24 @@ def test_file_rewritten_after_reading_is_left_pending(env):
     env.scan()
     assert env.analyze().done == 1
     assert frow(conn, "a.jpg")["analysis_state"] == "done"
+
+
+def test_the_database_is_not_locked_while_the_share_is_asked(env, monkeypatch):
+    root, _, conn = env
+    make_image(root / "a.jpg", (640, 480), seed=1)
+    (root / "bad.jpg").write_bytes(b"not a jpeg")
+    env.scan()
+    real, writer, asked = os.stat, threading.get_ident(), []
+
+    def stat(path, *args, **kw):
+        if threading.get_ident() == writer and str(path).startswith(str(root)):
+            asked.append(conn.in_transaction)
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(os, "stat", stat)
+    rep = env.analyze()
+    assert (rep.done, rep.errors) == (1, 1)
+    assert asked == [False, False]
 
 
 def test_scan_during_analysis_wins_over_the_old_result(env):

@@ -681,13 +681,17 @@ class _Writer:
                 for store in self.stores.values():
                     stack.callback(store.discard)
 
-    def _unchanged(self, job: _Job) -> bool:
-        """Inside the write transaction (so a scan cannot slip in between): is this still the file that was read?
-        A scan that saw new content has changed the row; a file rewritten after the IO stage read it has a new
-        size or mtime. Either way the result describes old content and must not be written (design doc 5.3)."""
+    def _row_unchanged(self, job: _Job) -> bool:
+        """Inside the write transaction (so a scan cannot slip in between): does the row still describe the file that
+        was read? A scan that saw new content has changed it: the result describes old content and must not be
+        written (design doc 5.3)."""
         row = self.conn.execute("SELECT size, mtime_ns, analysis_state FROM files WHERE id=?", (job.id,)).fetchone()
-        if row is None or row[2] != "pending" or (row[0], row[1]) != (job.size, job.mtime_ns):
-            return False
+        return row is not None and row[2] == "pending" and (row[0], row[1]) == (job.size, job.mtime_ns)
+
+    def _file_unchanged(self, job: _Job) -> bool:
+        """Whether the file is still the one that was read: rewritten after that, it has a new size or mtime. Never
+        asked inside a transaction: a NAS that does not answer would keep the database locked, and the app could not
+        write down the files it is moving."""
         # The stat is compared with the one taken before reading, not with files.size/mtime_ns: the scan takes those
         # from the directory listing, which on an SMB share can lag behind the file itself.
         if job.stat is None:  # the IO stage never got as far as stat (a read failure): nothing to compare
@@ -701,8 +705,9 @@ class _Writer:
     def write(self, r: _Result, report: AnalyzeReport) -> None:
         try:
             if r.status in ("ok", "error"):
+                same = self._file_unchanged(r.job)
                 self._begin()
-                if not self._unchanged(r.job):
+                if not same or not self._row_unchanged(r.job):
                     self.conn.rollback()
                     report.retried += 1
                     self._retry(r.job, "file changed while it was being analyzed; left pending")

@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
 use pmm_core::config::Settings;
 use pmm_core::paths::path_key;
@@ -13,7 +13,7 @@ use pmm_core::paths::path_key;
 use crate::plan::Step;
 use crate::run::finish;
 use crate::win::{exists, spelled, volume};
-use crate::{Action, bump_data_version, log};
+use crate::{Action, bump, bump_data_version, log};
 
 /// A row the disk could not settle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,16 +165,15 @@ pub(crate) fn settle(
                 continue;
             }
         };
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if still {
-            log::set_state(&tx, id, "done", None)?;
-        } else {
-            log::set_state(&tx, id, "undone", None)?;
-            log::after_undone(&tx, settings, &step)?;
-            bump_data_version(&tx)?;
-            back += 1;
-        }
-        tx.commit()?;
+        log::write(conn, |tx| {
+            if still {
+                return log::set_state(tx, id, "done", None);
+            }
+            log::set_state(tx, id, "undone", None)?;
+            log::after_undone(tx, settings, &step)?;
+            bump(tx)
+        })?;
+        back += usize::from(!still);
     }
     Ok((back, unsure))
 }
