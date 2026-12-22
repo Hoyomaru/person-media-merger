@@ -503,6 +503,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `thumbs --file-ids <JSON>\|-` | 未解析のファイルのサムネだけを作る（CPU）。あるサムネは置き換えない（解析が作った動画の 3×3 は顔の切り抜きの元なので、ほかのコマで作り直さない） | NAS | thumbs/ |
 | `crops --face-ids <JSON>\|- [--size 160]` | 顔の切り抜きを `data_dir/crops/<id//1000>/<id>_<size>.jpg` に作る（元のファイルから）。解析済みのファイルの顔だけ（変わったファイルの顔は位置がわからないので `failed`） | faces, NAS | crops/ |
 | `serve` | 常駐して stdin の要求に答える（4.5 節） | faces, face シャード, persons, folders | なし |
+| `prune [--dry-run]` | 古いモデルが data_dir に残した特徴とモデルのファイルを消す（決めた名前だけ。`--dry-run` は一覧と大きさだけ） | data_dir | data_dir のファイルを消す |
 | `init --person-root ... [--unsorted-root ...]` | 空のフォルダに新しい data_dir を作る（写真・動画のフォルダの中と、空でないフォルダは断る） | – | 新 DB, `pmm.toml` |
 
 **`folder-stats` の役割の推定**（現行 `people/cluster.py`・`folders.py` の考えを、フォルダの下全体に広げる）
@@ -617,7 +618,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 
 ### 5.4 Rust 側の順番待ち
 
-- GPU 枠（analyze, folder-stats, match-people, framegrab, serve）: 同時に 1 つ
+- GPU 枠（analyze, folder-stats, match-people, framegrab, prune, serve）: 同時に 1 つ
 - ファイル枠（scan と、持ち主の移動操作）: 同時に 1 つ
 - CPU 枠（thumbs, crops）: 同時に 1 つ
 - 持ち主の移動と取り消しは待たない: ファイル枠でワーカーが動いているか待っているあいだはボタンと小窓の `1` `2` `3` を止め、動かしているあいだはファイル枠を押さえて走査を待たせる（`pmm-worker-client` の `Queue::hold`）

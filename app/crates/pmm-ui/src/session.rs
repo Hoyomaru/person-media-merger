@@ -114,6 +114,10 @@ pub enum JobKind {
     MeasureFramegrab,
     /// the frame-grab search itself (M4 plan 4.3); for now only a few images at a time, to time it
     Framegrab,
+    /// what the older models left in the data_dir: the list only (M5 plan 5.6)
+    PruneCheck,
+    /// the same files, deleted
+    Prune,
     /// thumbnails of files not analysed yet, asked by the screens (design doc 6.4)
     Thumbs,
     /// sharp face crops, asked by the screens
@@ -129,6 +133,8 @@ impl JobKind {
             JobKind::MatchPeople => "候補作り",
             JobKind::MeasureFramegrab => "切り抜き探しのしきい値を測る",
             JobKind::Framegrab => "切り抜き探し",
+            JobKind::PruneCheck => "使わなくなったファイルを調べる",
+            JobKind::Prune => "使わなくなったファイルを消す",
             JobKind::Thumbs => "サムネ作り",
             JobKind::Crops => "顔の切り抜き作り",
         }
@@ -142,7 +148,9 @@ impl JobKind {
             | JobKind::FolderStats
             | JobKind::MatchPeople
             | JobKind::MeasureFramegrab
-            | JobKind::Framegrab => Slot::Gpu,
+            | JobKind::Framegrab
+            | JobKind::PruneCheck
+            | JobKind::Prune => Slot::Gpu,
             JobKind::Thumbs | JobKind::Crops => Slot::Cpu,
         }
     }
@@ -155,6 +163,7 @@ impl JobKind {
             JobKind::FolderStats => "folder-stats",
             JobKind::MatchPeople => "match-people",
             JobKind::MeasureFramegrab | JobKind::Framegrab => "framegrab",
+            JobKind::PruneCheck | JobKind::Prune => "prune",
             JobKind::Thumbs => "thumbs",
             JobKind::Crops => "crops",
         }
@@ -200,6 +209,9 @@ pub fn job_args(kind: JobKind, data_dir: &Path) -> Vec<OsString> {
     }
     if kind == JobKind::MeasureFramegrab {
         args.push("--measure".into()); // counts only: no frame grab is looked for
+    }
+    if kind == JobKind::PruneCheck {
+        args.push("--dry-run".into()); // the list only: nothing is deleted
     }
     args
 }

@@ -19,7 +19,7 @@ use crate::session::{self, Session, WorkerCommand};
 use crate::test_support::Temp;
 use crate::text_input::bind_keys;
 
-fn worker_exe() -> PathBuf {
+pub(crate) fn worker_exe() -> PathBuf {
     let exe = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..\\..\\..\\worker\\.venv\\Scripts\\pmm-worker.exe");
     assert!(
