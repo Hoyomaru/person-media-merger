@@ -1,5 +1,5 @@
-//! pmm-core gives the old pmm's answers: tests/golden/{name_key,numbering,path_root}.json, written by
-//! scripts/export_golden.py from the old pmm's code (design doc 6.2).
+//! pmm-core gives the old pmm's answers: tests/golden/{name_key,numbering,path_root}.json, fixed
+//! as the old pmm's code gave them (the tag v25-final; design doc 6.2).
 
 use std::collections::HashSet;
 use std::path::Path;

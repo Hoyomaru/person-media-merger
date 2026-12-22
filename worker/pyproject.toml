@@ -7,7 +7,7 @@ name = "pmm-worker"
 version = "2.0.0"
 description = "pmm's Python worker: scan, analysis and matching for the Rust app (design doc 4)"
 requires-python = ">=3.14,<3.15"
-# A uv project of its own (worker/.venv), kept apart from the old pmm's dependencies (M1 plan, section 3).
+# The environment is worker/.venv (scripts/setup_env.ps1 makes it).
 # OpenCV and numpy draw made-up pictures and thumbnails (demo); the ML packages (M2 plan, section 3) are the ones the
 # code carried over from the old pmm uses (design doc 4.1), with the old pmm's version ranges. Add one with
 # `uv add <name>` inside worker\.
@@ -49,7 +49,8 @@ line-length = 120
 target-version = "py314"
 
 [tool.ruff.lint]
-# the same rule set as the old pmm (../pyproject.toml)
+# F/E9/B: errors and likely bugs. BLE001/S110: a blind except or a swallowed one must say why (noqa with a reason).
+# UP: today's Python. RET/ASYNC/PLW2901: small slips. RUF100: a noqa that guards nothing.
 select = ["F", "E9", "B", "BLE001", "S110", "UP", "RET", "ASYNC", "PLW2901", "RUF100"]
 
 [tool.pytest.ini_options]

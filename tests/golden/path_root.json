@@ -1,5 +1,5 @@
 {
- "about": "made by scripts/export_golden.py from the old pmm's code; do not edit by hand (on Windows)",
+ "about": "the old pmm's answers, fixed: made by scripts/export_golden.py at the tag v25-final; do not edit by hand (on Windows)",
  "rule": "pmm.move.relocate.split",
  "roots": [
   {

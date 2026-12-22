@@ -1,5 +1,5 @@
-//! `judge` gives the old pmm's answers: tests/golden/judge.json, written by scripts/export_golden.py from the
-//! old pmm's code (design doc 6.2). Persons there are the old (root, folder) pairs.
+//! `judge` gives the old pmm's answers: tests/golden/judge.json, fixed as the old pmm's
+//! code gave them (the tag v25-final; design doc 6.2). Persons there are the old (root, folder) pairs.
 
 use std::collections::HashMap;
 use std::path::Path;
