@@ -216,6 +216,52 @@ fn run_all_without_a_window_stops_at_a_step_that_fails() {
 }
 
 #[test]
+fn nothing_moves_while_another_process_scans() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "other-scan");
+    let shoot = t.nas().join("Pre").join("撮影");
+    app.update(bind_keys);
+    let mut win = watch(&mut app, &s, &t);
+    let other = pmm_worker_client::FileLock::take(&t.data())
+        .unwrap()
+        .unwrap();
+    // an operation of the other app, still going
+    let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+    c.execute(
+        "INSERT INTO move_log (batch, seq, action, src, dst, state, reason, created_at, updated_at) \
+         VALUES (900, 1, 'move', 'C:\\no\\a', 'C:\\no\\b', 'planned', 'sort', 't', 't')",
+        [],
+    )
+    .unwrap();
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(shoot.join("a.jpg").is_file());
+    app.read(|cx| {
+        let s = s.read(cx);
+        assert!(!s.busy);
+        let note = s.note.as_ref().unwrap();
+        assert!(note.error && note.text.starts_with("ほかで"), "{note:?}");
+    });
+    // opening leaves its steps alone
+    assert_eq!(
+        crate::session::open(&t.data(), false, None).unwrap().unsure,
+        1
+    );
+    let state = |c: &rusqlite::Connection| -> String {
+        c.query_row("SELECT state FROM move_log WHERE batch = 900", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(state(&c), "planned");
+
+    drop(other);
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(!shoot.join("a.jpg").exists());
+}
+
+#[test]
 fn nothing_moves_while_a_scan_runs_or_waits() {
     let mut app = TestApp::new();
     let (t, mut parts) = test_support::make("scan-blocks");

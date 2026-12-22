@@ -23,7 +23,7 @@ use pmm_domain::people::{self, TakeOut};
 use pmm_domain::sorting::SortIndex;
 use pmm_fs::{Plan, Report, plan_moves};
 use pmm_worker_client::{
-    Hold, JobId, Outcome, Queue, ServeError, Server, Slot, Spec, State, Status,
+    FileLock, Hold, JobId, Outcome, Queue, ServeError, Server, Slot, Spec, State, Status,
 };
 
 /// How often `meta.data_version` is looked at.
@@ -78,10 +78,13 @@ pub fn open(
     let unsure = if dry_moves {
         // a dry run moves nothing, so it leaves the record as it is
         0
-    } else {
+    } else if let Some(_lock) = FileLock::take(data_dir).map_err(|e| lock_error(&e))? {
         people::recover(&mut db, &settings)
             .map_err(|e| e.to_string())?
             .len()
+    } else {
+        // a scan is reading where files are, or another app is moving them: its steps are not ours to settle
+        pmm_fs::unsettled(&db).map_err(|e| e.to_string())?
     };
     let ro = pmm_db::open_read_only(&db_path).map_err(|e| e.to_string())?;
     Ok(Parts {
@@ -94,6 +97,18 @@ pub fn open(
         worker,
         backup_error,
     })
+}
+
+fn lock_error(e: &std::io::Error) -> String {
+    format!("{} を使えません: {e}", pmm_worker_client::lock::FILE_LOCK)
+}
+
+/// What a move or an undo holds while it runs: nothing else says or changes where files are meanwhile, in this app
+/// (the slot) or outside it (the lock).
+struct FilesHold {
+    // given back first: the scan waiting for the slot takes it
+    _lock: FileLock,
+    _slot: Hold,
 }
 
 /// The line under a move (or an undo), with the operation 「元に戻す」 takes back.
@@ -1209,16 +1224,25 @@ impl Session {
     }
 
     /// Takes the file slot for a move or an undo, or says on the note why not (design doc 5.3).
-    fn hold_files(&mut self, cx: &mut Context<Self>) -> Option<Hold> {
-        let hold = self.queue.hold(Slot::File);
-        if hold.is_none() {
-            let why = self
+    fn hold_files(&mut self, cx: &mut Context<Self>) -> Option<FilesHold> {
+        let why = match self.queue.hold(Slot::File) {
+            Some(slot) => match FileLock::take(&self.data_dir) {
+                Ok(Some(lock)) => {
+                    return Some(FilesHold {
+                        _lock: lock,
+                        _slot: slot,
+                    });
+                }
+                Ok(None) => "ほかで走査か移動をしている（毎晩の取り込みや、もう 1 つ開いた pmm）ので、終わるまで移せません".into(),
+                Err(e) => lock_error(&e),
+            },
+            None => self
                 .moves_blocked()
-                .unwrap_or_else(|| "走査の途中なので、終わるまで移せません".into());
-            self.set_note(why, None, true);
-            cx.notify();
-        }
-        hold
+                .unwrap_or_else(|| "走査の途中なので、終わるまで移せません".into()),
+        };
+        self.set_note(why, None, true);
+        cx.notify();
+        None
     }
 
     /// Queues pmm-worker for `kind` with `args` (the command and its own arguments); it starts when its slot

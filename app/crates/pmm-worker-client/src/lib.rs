@@ -12,10 +12,12 @@
 //!   screen.
 //! - A line off the protocol is counted and otherwise ignored; it never ends the reading.
 //! - [`Queue`] runs workers one per slot (GPU, files, CPU), the others waiting (design doc 5.4).
+//! - [`FileLock`] keeps the owner's moves off a scan of another process.
 //! - [`Server`] is the resident `serve`: requests on stdin, each answered by a `reply` line (design doc
 //!   4.5). The queue keeps it in the GPU slot and stops it when a GPU job is to start.
 
 mod job;
+pub mod lock;
 pub mod protocol;
 pub mod queue;
 pub mod server;
@@ -30,6 +32,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+pub use lock::FileLock;
 pub use protocol::{Bye, ByeStatus, ErrorLine, Hello, Item, Level, Line, Phase, Progress, Reply};
 pub use queue::{Hold, JobId, JobView, Queue, Slot, Spec, Status};
 pub use server::{ServeError, Server};
