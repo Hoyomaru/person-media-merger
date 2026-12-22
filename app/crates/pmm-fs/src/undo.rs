@@ -18,9 +18,9 @@ use pmm_core::config::Settings;
 use pmm_core::paths::path_key;
 
 use crate::plan::Step;
-use crate::recover::{UNDOING, settle_undoing};
-use crate::run::failure;
-use crate::win::{MoveError, exists, io_message, move_no_replace};
+use crate::recover::{NO_ANSWER, UNDOING, settle};
+use crate::run::{StepError, failure, parent_dir, settle_error, settle_io};
+use crate::win::{MoveError, exists, move_no_replace};
 use crate::{Action, Failure, bump_data_version, folder, log};
 
 /// Why an operation was not undone at all.
@@ -67,6 +67,9 @@ pub struct UndoReport {
     pub undone: usize,
     /// steps that could not be (`undo_failed`), with why
     pub failed: Vec<Failure>,
+    /// the disk went away: the last of `failed` may or may not be back, and the steps before it were not tried.
+    /// Undoing the operation again goes on from there.
+    pub stopped: bool,
 }
 
 /// The states of a step still in effect (an `undo_failed` step is where `done` left it).
@@ -150,10 +153,10 @@ pub fn undo(
         return Err(UndoError::NoSuchBatch(batch));
     }
     // a step that cannot be settled is tried below like the others
-    let (back, _) = settle_undoing(conn, settings, Some(batch))?;
+    let (back, _) = settle(conn, settings, Some(batch))?;
     let mut report = UndoReport {
         undone: back,
-        failed: Vec::new(),
+        ..UndoReport::default()
     };
     let steps = log::rows(conn, &format!("batch = ?1 AND {IN_EFFECT}"), [batch])?;
     if steps.is_empty() {
@@ -170,7 +173,17 @@ pub fn undo(
         log::set_state(conn, *last, "undo_failed", Some(UNDOING))?;
     }
     for (i, (id, _, step)) in steps.iter().enumerate().rev() {
-        let r = undo_step(settings, step);
+        let r = match undo_step(settings, step) {
+            Ok(()) => Ok(()),
+            Err(StepError::Failed(why)) => Err(why),
+            // the mark stays, for the start-up cleanup or the next try
+            Err(StepError::Unknown { why, gone: true }) => {
+                report.failed.push(failure(step, &why));
+                report.stopped = true;
+                break;
+            }
+            Err(StepError::Unknown { why, .. }) => Err(why),
+        };
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match &r {
             Ok(()) => {
@@ -194,48 +207,53 @@ pub fn undo(
     Ok(report)
 }
 
-fn undo_step(settings: &Settings, step: &Step) -> Result<(), String> {
+fn undo_step(settings: &Settings, step: &Step) -> Result<(), StepError> {
+    let failed = |why: &str| Err(StepError::Failed(why.to_owned()));
+    const TAKEN: &str = "元の場所に何かあります";
     if step.action.is_dir_move() {
         folder::check(settings, &step.dst, &step.src)?;
-        if folder::name_taken(&step.dst, &step.src)? {
-            return Err("元の場所に何かあります".to_owned());
-        }
-        return move_back(step);
+        return match folder::name_taken(&step.dst, &step.src) {
+            Ok(true) => failed(TAKEN),
+            Ok(false) => move_back(step),
+            Err(e) => settle_io(step, true, &e),
+        };
     }
     match step.action {
         // only an empty folder goes; one that is already gone is fine
         Action::Mkdir => match std::fs::remove_dir(&step.dst) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
-                Err("中に後から入ったものがあるので、フォルダは残しました".to_owned())
+                failed("中に後から入ったものがあるので、フォルダは残しました")
             }
-            Err(e) => Err(io_message(&e)),
+            Err(e) => settle_io(step, true, &e),
         },
         Action::Rmdir => match std::fs::create_dir(&step.src) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && Path::new(&step.src).is_dir() => {
                 Ok(())
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                Err("元の場所に何かあります".to_owned())
-            }
-            Err(e) => Err(io_message(&e)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => failed(TAKEN),
+            Err(e) => settle_io(step, true, &e),
         },
         _ => match exists(&step.src) {
-            Some(true) => Err("元の場所に何かあります".to_owned()),
-            None => Err("ディスクが答えません".to_owned()),
+            Some(true) => failed(TAKEN),
+            None => settle_error(step, true, None, NO_ANSWER.to_owned()),
             Some(false) => move_back(step),
         },
     }
 }
 
-fn move_back(step: &Step) -> Result<(), String> {
-    move_no_replace(&step.dst, &step.src).map_err(|e| match e {
-        MoveError::NotFound if exists(&step.dst) == Some(false) => {
-            "動かした先にありません".to_owned()
-        }
-        MoveError::NotFound => "元のフォルダがありません".to_owned(),
-        e => e.to_string(),
-    })
+fn move_back(step: &Step) -> Result<(), StepError> {
+    let failed = |why: &str| Err(StepError::Failed(why.to_owned()));
+    match move_no_replace(&step.dst, &step.src) {
+        Ok(()) => Ok(()),
+        Err(MoveError::NotFound) => match exists(&step.dst) {
+            Some(false) => failed("動かした先にありません"),
+            Some(true) if exists(parent_dir(&step.src)).is_some() => {
+                failed("元のフォルダがありません")
+            }
+            _ => settle_error(step, true, None, MoveError::NotFound.to_string()),
+        },
+        Err(e) => settle_error(step, true, e.code(), e.to_string()),
+    }
 }

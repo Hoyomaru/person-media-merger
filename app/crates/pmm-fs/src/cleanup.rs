@@ -14,7 +14,7 @@ use pmm_core::naming::name_key;
 use pmm_core::paths::{self, path_key};
 
 use crate::plan::{Item, Step, plan_moves};
-use crate::run::{execute, failure, parent_dir, write_planned};
+use crate::run::{NOT_TRIED, execute, failure, parent_dir, write_planned};
 use crate::{Action, Report, log, retreat_folder};
 
 const REASON: &str = "cleanup";
@@ -126,7 +126,7 @@ pub(crate) fn after_moves(
         };
         next_seq += steps.len() as i64;
         let (before, rmdir) = steps.split_at(first_rmdir);
-        let results = execute(conn, settings, &ids[..first_rmdir], before)?;
+        let (results, mut gone) = execute(conn, settings, &ids[..first_rmdir], before)?;
         let mut all_out = true;
         for (step, r) in before.iter().zip(&results) {
             match r {
@@ -140,10 +140,17 @@ pub(crate) fn after_moves(
             }
         }
         // a junk file still inside: RemoveDirectoryW would fail anyway, the row says why
-        let r = if all_out {
-            execute(conn, settings, &ids[first_rmdir..], rmdir)?.remove(0)
+        let r = if all_out && !gone {
+            let (mut r, g) = execute(conn, settings, &ids[first_rmdir..], rmdir)?;
+            gone = g;
+            r.remove(0)
         } else {
-            let r = Err("ごみファイルを退避できなかったので、残しました".to_owned());
+            let why = if gone {
+                NOT_TRIED
+            } else {
+                "ごみファイルを退避できなかったので、残しました"
+            };
+            let r = Err(why.to_owned());
             crate::run::finish(conn, settings, ids[first_rmdir], &rmdir[0], &r)?;
             r
         };
@@ -153,6 +160,9 @@ pub(crate) fn after_moves(
                 push(&mut todo, parent_dir(&dir));
             }
             Err(e) => report.cleanup_failed.push(failure(&rmdir[0], &e)),
+        }
+        if gone {
+            break; // the folders not looked at yet stay
         }
     }
     Ok(())

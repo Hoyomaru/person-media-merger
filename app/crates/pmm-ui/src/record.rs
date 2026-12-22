@@ -302,7 +302,7 @@ impl Focusable for RecordScreen {
 impl Render for RecordScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can = self.can_undo(cx);
-        let unsure = self.session.read(cx).unsure.len();
+        let unsure = self.session.read(cx).unsure;
         let detail = div()
             .id("record-steps")
             .flex_1()
@@ -358,7 +358,7 @@ impl Render for RecordScreen {
             .flex_col()
             .when(unsure > 0, |d| {
                 d.child(div().p_2().text_sm().text_color(theme::warn()).child(format!(
-                    "途中で止まった操作のうち {unsure} 件は、元と先のどちらにあるか決められませんでした。手で確かめてください"
+                    "途中で止まった操作のうち {unsure} 件は、元と先のどちらにあるか決められていません。NAS につながっているときにアプリを開き直すと、もう一度調べます。それでも残るものは手で確かめてください"
                 )))
             })
             .when_some(self.error().map(str::to_owned), |d, e| {

@@ -490,7 +490,7 @@ pub fn undo_merge(
     let away = merged_by(conn, settings, batch)?;
     let report = pmm_fs::undo(conn, settings, batch)?;
     // a folder the move made may stay (something came into it since); what moved must all be back
-    if report.failed.iter().any(|f| f.action != Action::Mkdir) {
+    if report.stopped || report.failed.iter().any(|f| f.action != Action::Mkdir) {
         return Ok((report, Vec::new()));
     }
     let back = part(conn, settings, batch, away)?;

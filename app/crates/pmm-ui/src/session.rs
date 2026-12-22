@@ -21,7 +21,7 @@ use rusqlite::Connection;
 use pmm_core::config::Settings;
 use pmm_domain::people::{self, TakeOut};
 use pmm_domain::sorting::SortIndex;
-use pmm_fs::{Plan, Report, Unsure, plan_moves};
+use pmm_fs::{Plan, Report, plan_moves};
 use pmm_worker_client::{
     Hold, JobId, Outcome, Queue, ServeError, Server, Slot, Spec, State, Status,
 };
@@ -51,7 +51,8 @@ pub struct Parts {
     /// the screens' reads
     pub ro: Connection,
     pub dry_moves: bool,
-    pub unsure: Vec<Unsure>,
+    /// steps of `move_log` the disk could not settle
+    pub unsure: usize,
     pub worker: Option<WorkerCommand>,
     /// why today's backup of the database could not be made (the app opens anyway, and says so)
     pub backup_error: Option<String>,
@@ -76,9 +77,11 @@ pub fn open(
         .map(|e| e.to_string());
     let unsure = if dry_moves {
         // a dry run moves nothing, so it leaves the record as it is
-        Vec::new()
+        0
     } else {
-        people::recover(&mut db, &settings).map_err(|e| e.to_string())?
+        people::recover(&mut db, &settings)
+            .map_err(|e| e.to_string())?
+            .len()
     };
     let ro = pmm_db::open_read_only(&db_path).map_err(|e| e.to_string())?;
     Ok(Parts {
@@ -408,7 +411,8 @@ pub struct Session {
     pub note: Option<Note>,
     /// a move or an undo is running
     pub busy: bool,
-    pub unsure: Vec<Unsure>,
+    /// steps of `move_log` whose file may be at either place (told on 「記録」)
+    pub unsure: usize,
     /// the outliers passed over (`S` on 混入候補), until the app is closed. Not the `skip` of 振り分け: a file taken
     /// out later must come up there
     pub passed: Arc<HashSet<i64>>,
@@ -909,20 +913,24 @@ impl Session {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let ro = self.ro.clone();
         let settings = self.settings.clone();
+        // while an operation runs its steps are `planned` too; it reads again when it ends
+        let count = !self.busy && !self.dry_moves;
         let read = cx.background_executor().spawn(async move {
             let conn = ro.lock().unwrap();
+            let unsure = count.then(|| pmm_fs::unsettled(&conn)).transpose()?;
             let v = pmm_db::data_version(&conn)?;
             let behind = pmm_db::reads::candidates_behind(&conn)?;
-            Ok::<_, rusqlite::Error>((SortIndex::load(&conn, &settings)?, v, behind))
+            Ok::<_, rusqlite::Error>((SortIndex::load(&conn, &settings)?, v, behind, unsure))
         });
         cx.spawn(async move |this, cx| {
             let got = read.await;
             let _ = this.update(cx, |s, cx| {
                 match got {
-                    Ok((index, v, behind)) => {
+                    Ok((index, v, behind, unsure)) => {
                         s.index = Arc::new(index);
                         s.data_version = v;
                         s.candidates_behind = behind;
+                        s.unsure = unsure.unwrap_or(s.unsure);
                     }
                     Err(e) => s.error = Some(format!("DB を読めません: {e}")),
                 }
@@ -1173,6 +1181,15 @@ impl Session {
                         }
                         s.set_note(t, None, false);
                     }
+                    Ok((r, _)) if r.stopped => s.set_note(
+                        format!(
+                            "操作 {batch} を途中まで戻しました（{} 件）。つながってからもう一度戻すと、続きから戻します: {}",
+                            r.undone,
+                            r.failed[r.failed.len() - 1].error
+                        ),
+                        None,
+                        true,
+                    ),
                     Ok((r, _)) => s.set_note(
                         format!(
                             "操作 {batch} を戻しました（{} 件）。{} 件は戻せませんでした: {}",

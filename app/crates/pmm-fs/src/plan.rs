@@ -10,7 +10,7 @@ use pmm_core::config::Settings;
 use pmm_core::naming::{MAX_NAME_BYTES, NUMBERING_LIMIT, name_key, numbered};
 use pmm_core::paths::{normpath, path_key};
 
-use crate::win::{MoveError, io_message};
+use crate::win::{MoveError, exists, io_message, not_there};
 use crate::{Action, folder};
 
 /// One file to move (or retreat) into a folder, with the sidecars that go with it.
@@ -97,7 +97,8 @@ impl Names {
     fn of(&mut self, dir: &str) -> io::Result<&mut HashMap<String, Entry>> {
         let key = path_key(dir);
         if !self.taken.contains_key(&key) {
-            let names = match std::fs::read_dir(self.now(dir)) {
+            let now = self.now(dir);
+            let names = match std::fs::read_dir(&now) {
                 Ok(entries) => entries
                     .map(|e| {
                         let e = e?;
@@ -106,7 +107,7 @@ impl Names {
                         Ok((name_key(&name), Entry { name, is_dir }))
                     })
                     .collect::<io::Result<HashMap<String, Entry>>>()?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => HashMap::new(),
+                Err(e) if not_there(&now, &e) => HashMap::new(),
                 Err(e) => return Err(e),
             };
             self.taken.insert(key.clone(), names);
@@ -166,7 +167,7 @@ pub fn plan_moves(items: &[Item]) -> Plan {
 pub fn plan_dir(settings: &Settings, action: Action, src: &str, dst: &str) -> Plan {
     let (src, dst) = (normpath(src), normpath(dst));
     let refused = folder::check(settings, &src, &dst).and_then(|()| {
-        if folder::name_taken(&src, &dst)? {
+        if folder::name_taken(&src, &dst).map_err(|e| io_message(&e))? {
             return Err(MoveError::Exists.to_string());
         }
         Ok(())
@@ -246,7 +247,7 @@ impl Planner {
         let mut p = Some(Path::new(dir));
         while let Some(d) = p {
             let path = d.to_string_lossy().into_owned();
-            if Path::new(&self.names.now(&path)).exists() {
+            if exists(&self.names.now(&path)) != Some(false) {
                 break;
             }
             missing.push(path);

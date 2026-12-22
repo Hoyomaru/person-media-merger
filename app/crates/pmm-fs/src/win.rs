@@ -5,7 +5,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
 use windows::core::HSTRING;
@@ -32,6 +32,18 @@ pub enum MoveError {
     CrossDevice,
     /// any other Windows error code
     Other(u32),
+}
+
+impl MoveError {
+    /// The Windows error code; none for [`MoveError::NotFound`], which is two of them.
+    pub(crate) fn code(self) -> Option<u32> {
+        match self {
+            MoveError::Exists => Some(ERROR_ALREADY_EXISTS),
+            MoveError::NotFound => None,
+            MoveError::CrossDevice => Some(ERROR_NOT_SAME_DEVICE),
+            MoveError::Other(code) => Some(code),
+        }
+    }
 }
 
 impl fmt::Display for MoveError {
@@ -98,9 +110,41 @@ pub fn move_no_replace(src: &str, dst: &str) -> Result<(), MoveError> {
 pub fn exists(path: &str) -> Option<bool> {
     match std::fs::symlink_metadata(Path::new(path)) {
         Ok(_) => Some(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(e) if not_there(path, &e) => Some(false),
         Err(_) => None,
     }
+}
+
+/// Whether the error `e` of looking at `path` says that nothing is there. `ErrorKind::NotFound` alone does not: std
+/// gives it for a server or a share that cannot be reached too (53, 67), and a drive that is not connected is a
+/// "path not found" (3).
+pub(crate) fn not_there(path: &str, e: &io::Error) -> bool {
+    match e.raw_os_error().map(|c| c as u32) {
+        Some(ERROR_FILE_NOT_FOUND) => true,
+        Some(ERROR_PATH_NOT_FOUND) => {
+            volume(path).is_none_or(|v| std::fs::symlink_metadata(v).is_ok())
+        }
+        _ => false,
+    }
+}
+
+/// The drive or the share `path` is on (`C:\`, `\\nas\share\`).
+pub(crate) fn volume(path: &str) -> Option<PathBuf> {
+    match Path::new(path).components().next()? {
+        c @ Component::Prefix(_) => Some([c, Component::RootDir].iter().collect()),
+        _ => None,
+    }
+}
+
+/// Whether a call that failed with `code` surely changed nothing. Other errors (a lost connection: 59, 64, 121 and
+/// more) may come after the server has done it.
+pub(crate) fn changed_nothing(code: u32) -> bool {
+    // access denied, sharing and lock violations, already there, bad parameter or name, disk full, not empty,
+    // too long, not a folder
+    matches!(
+        code,
+        5 | 17 | 32 | 33 | 80 | 87 | 112 | 123 | 145 | 183 | 206 | 267
+    )
 }
 
 /// Whether something at `path` has its name spelled exactly so (case too): `None` when the disk does not answer.
@@ -115,7 +159,7 @@ pub(crate) fn spelled(path: &str) -> Option<bool> {
             }
             Some(false)
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(e) if not_there(&path.parent()?.to_string_lossy(), &e) => Some(false),
         Err(_) => None,
     }
 }
@@ -136,6 +180,22 @@ mod tests {
     fn short_paths_stay() {
         assert_eq!(extended(r"C:\a\b.jpg"), r"C:\a\b.jpg");
         assert_eq!(extended(r"\\?\C:\a"), r"\\?\C:\a");
+    }
+
+    #[test]
+    fn a_disk_that_cannot_be_reached_is_not_an_empty_place() {
+        let here = std::env::temp_dir();
+        let missing = here.join("pmm-no-such-folder").join("x.jpg");
+        assert_eq!(exists(&here.to_string_lossy()), Some(true));
+        assert_eq!(exists(&missing.to_string_lossy()), Some(false));
+        assert_eq!(spelled(&missing.to_string_lossy()), Some(false));
+        let share = r"\\127.0.0.1\pmm-no-such-share\a\x.jpg";
+        assert_eq!(exists(share), None);
+        assert_eq!(spelled(share), None);
+        // a drive that is not connected
+        if let Some(d) = ('D'..='Z').find(|d| !Path::new(&format!("{d}:\\")).exists()) {
+            assert_eq!(exists(&format!("{d}:\\a\\x.jpg")), None);
+        }
     }
 
     #[test]

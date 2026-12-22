@@ -11,7 +11,7 @@ use pmm_core::paths::{normpath, path_key, split};
 
 use crate::log::{GONE, folder_present};
 use crate::run::parent_dir;
-use crate::win::io_message;
+use crate::win::{io_message, not_there};
 
 fn base_name(path: &str) -> &str {
     path.rsplit('\\').next().unwrap_or(path)
@@ -55,17 +55,17 @@ pub(crate) fn check(settings: &Settings, from: &str, to: &str) -> Result<(), Str
 /// names; Windows itself lets names through that differ only in how they are composed). The folder at `from`
 /// does not count: changing only the case of its name is a rename. A missing parent has no names (the move
 /// then fails and says so).
-pub(crate) fn name_taken(from: &str, to: &str) -> Result<bool, String> {
+pub(crate) fn name_taken(from: &str, to: &str) -> io::Result<bool> {
     let (from, to) = (normpath(from), normpath(to));
     let same_parent = path_key(parent_dir(&from)) == path_key(parent_dir(&to));
     let key = name_key(base_name(&to));
     let entries = match std::fs::read_dir(parent_dir(&to)) {
         Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(io_message(&e)),
+        Err(e) if not_there(parent_dir(&to), &e) => return Ok(false),
+        Err(e) => return Err(e),
     };
     for e in entries {
-        let name = e.map_err(|e| io_message(&e))?.file_name();
+        let name = e?.file_name();
         let name = name.to_string_lossy();
         let itself = same_parent && path_key(&name) == path_key(base_name(&from));
         if !itself && name_key(&name) == key {
@@ -77,7 +77,7 @@ pub(crate) fn name_taken(from: &str, to: &str) -> Result<bool, String> {
 
 /// Whether the folder `dir` has something called `name`, by `name_key`. A missing folder has nothing.
 pub fn has_name(dir: &str, name: &str) -> Result<bool, String> {
-    name_taken("", &format!("{}\\{name}", normpath(dir)))
+    name_taken("", &format!("{}\\{name}", normpath(dir))).map_err(|e| io_message(&e))
 }
 
 /// The rows of `table` strictly below the folder `rel`, as (id, path).
