@@ -71,6 +71,30 @@ fn primary(conn: &Connection, settings: &Settings, person: i64) -> Result<(Strin
     Ok((name, home(settings, root, rel)?))
 }
 
+/// Whether the folder `path` of the person `name`, as the database has it, is on the disk. When it was renamed or
+/// moved outside the app, moving files there would make an empty folder of the old name again, beside the real one:
+/// a scan has to find the real one first.
+pub fn check_home(name: &str, path: &str) -> Result<(), String> {
+    match pmm_fs::win::exists(path) {
+        Some(true) => Ok(()),
+        Some(false) => Err(format!(
+            "「{name}」のフォルダが見つかりません（{path}）。名前か場所が変わったようなので、「処理」で走査してからやり直してください"
+        )),
+        None => Err(format!("ディスク（NAS）が答えません: {path}")),
+    }
+}
+
+/// [`primary`], on the disk too.
+fn primary_there(
+    conn: &Connection,
+    settings: &Settings,
+    person: i64,
+) -> Result<(String, Home), String> {
+    let (name, at) = primary(conn, settings, person)?;
+    check_home(&name, &at.path)?;
+    Ok((name, at))
+}
+
 /// The absolute path of the category folder (`root`, `rel`).
 fn category(
     conn: &Connection,
@@ -290,7 +314,7 @@ pub fn plan_merge(
     keep: i64,
     away: i64,
 ) -> Result<Plan, String> {
-    let (_, to) = primary(conn, settings, keep)?;
+    let (_, to) = primary_there(conn, settings, keep)?;
     let ids = with_merged(conn, away).map_err(db_error)?;
     if ids.contains(&keep) {
         return Err("同じ人物どうしは統合できません".to_owned());
@@ -570,7 +594,7 @@ pub fn plan_take_out(
     to: &TakeOut,
 ) -> Result<Plan, String> {
     let dest = match to {
-        TakeOut::Person(p) => primary(conn, settings, *p)?.1.path,
+        TakeOut::Person(p) => primary_there(conn, settings, *p)?.1.path,
         TakeOut::New { root, parent, name } => {
             check_name(name).map_err(|e| e.to_string())?;
             let dir = category(conn, settings, root, parent)?;

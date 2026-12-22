@@ -534,3 +534,22 @@ fn files_are_taken_out_to_a_person_a_new_one_or_the_sorting_root() {
     }
     assert_eq!((env.tree(), env.rows()), (tree, rows));
 }
+
+#[test]
+fn a_persons_folder_renamed_outside_is_not_made_again() {
+    let mut env = Env::new();
+    two(&env);
+    env.file(r"p\g1\Alice\a.jpg");
+    let b = env.file(r"p\g2\Bob\b.jpg");
+    env.scan();
+    std::fs::rename(env.p(r"p\g1\Alice"), env.p(r"p\g1\Alice 2")).unwrap();
+    let tree = env.tree();
+    let e = people::plan_take_out(&env.conn, &env.settings, &[b], &TakeOut::Person(1)).unwrap_err();
+    assert!(e.contains("走査"), "{e}");
+    let e = people::plan_merge(&env.conn, &env.settings, 1, 2).unwrap_err();
+    assert!(e.contains("Alice"), "{e}");
+    // the decision holds, and its move waits for the scan
+    let m = people::merge_and_move(&mut env.conn, &env.settings, 1, 2, false).unwrap();
+    assert!(m.waits && m.moved == 0 && m.why.unwrap().contains("走査"));
+    assert_eq!(env.tree(), tree);
+}
