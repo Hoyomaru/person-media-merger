@@ -26,7 +26,7 @@ pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、
 
 - 大原則は **消さない・全部記録・取り消せる**（PRODUCT.md）。写真・動画を消す・上書きする処理を足さない。動かすのは持ち主が確かめたものだけで、記録（`move_log`）を残し、取り消せるようにする。
 - 本物の写真・動画・data_dir・DB に触るテストやデモを書かない。デモは `pmm-worker demo --to 空のフォルダ` の作り物だけを使う。
-- 本番の data_dir は、毎晩の取り込み（`scripts\nightly_app.ps1`）も使う。ワーカーはこのリポジトリのものがそのまま動くので、DB の版を上げる変更を入れたら、`app\` で `cargo build --release -p pmm-app` もして、アプリとワーカーの版をそろえる。
+- 本番は、`scripts\install_app.ps1` でリポジトリの外の 1 つのフォルダに入れたもの（アプリ・ワーカー・data_dir・毎晩の取り込みが全部そこにある。docs/design.md 6.6）。リポジトリの変更は入れ直すまで本番に届かない。入れ直すのは main にマージしたあとで、アプリが閉じていて毎晩の取り込みが動いていないときにする。
 - 部品は `worker\` の中で `uv add 名前`（テスト・lint 用は `uv add --dev 名前`）のあと `scripts\setup_env.ps1`。CPU 版の `onnxruntime`・`opencv-python` は入れない（`[tool.uv] exclude-dependencies`。`worker/tests/test_uv_lock.py` が確かめる）。
 - GPU とモデルが要るテストには、Python は `@pytest.mark.gpu`、Rust は `#[ignore]` を付ける。マーカーの書き間違いはエラーになる（`--strict-markers`）。
 - テストにドライブ文字を決め打ちしない。

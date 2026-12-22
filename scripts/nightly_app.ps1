@@ -1,6 +1,8 @@
 ﻿# Runs the app's 「全部まとめて」 unattended: pmm.exe --data-dir DIR --run-all (scan → analysis → roles → persons →
 # candidates → frame-grab search; nothing is moved). The nightly task made by scripts\register_nightly_app.ps1 calls this.
-#   powershell -ExecutionPolicy Bypass -File scripts\nightly_app.ps1 -DataDir D:\Tools\pmm-data
+#   powershell -ExecutionPolicy Bypass -File scripts\nightly_app.ps1 -DataDir D:\Apps\pmm\data
+# - In an install (scripts\install_app.ps1) it runs the pmm.exe next to its scripts folder; in the repository,
+#   app\target\release\pmm.exe.
 # - What it did is in DIR\logs\run-all.log (the workers' own log in DIR\logs\worker.log).
 # - It does not start while the app is open (the owner may be moving files; a scan meanwhile could cross a move).
 # - If a step stops, a message is shown to the logged-on user (msg.exe) with the log's place.
@@ -8,7 +10,8 @@
 param([Parameter(Mandatory = $true)][string]$DataDir)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
-$pmm = Join-Path $project 'app\target\release\pmm.exe'
+$pmm = Join-Path $project 'pmm.exe'  # an install made by scripts\install_app.ps1
+if (-not (Test-Path -LiteralPath $pmm)) { $pmm = Join-Path $project 'app\target\release\pmm.exe' }  # the repository
 $logs = Join-Path $DataDir 'logs'
 $statePath = Join-Path $logs 'nightly.json'
 $logPath = Join-Path $logs 'run-all.log'

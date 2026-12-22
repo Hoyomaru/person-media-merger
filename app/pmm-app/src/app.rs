@@ -2,8 +2,8 @@
 //! session (design doc 6.3); closing the main window ends the app.
 //!
 //! `--dry-moves` plans moves without moving anything. `--worker EXE`
-//! names pmm-worker; without it the repository's `worker\.venv\Scripts\pmm-worker.exe` is looked for above the
-//! executable and the current folder. Window positions go to `%APPDATA%\pmm\window.json`, or `--window-store`.
+//! names pmm-worker; without it `worker\.venv\Scripts\pmm-worker.exe` is looked for above the executable and the
+//! current folder: the repository's, or an install's (scripts\install_app.ps1, design doc 6.6). Window positions go to `%APPDATA%\pmm\window.json`, or `--window-store`.
 
 use std::path::{Path, PathBuf};
 

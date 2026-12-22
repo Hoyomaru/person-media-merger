@@ -1,10 +1,12 @@
-﻿# Puts a "pmm" shortcut on the desktop that opens the app (app\target\release\pmm.exe) on a data_dir. Run once:
-#   powershell -ExecutionPolicy Bypass -File scripts\make_app_shortcut.ps1 -DataDir D:\Tools\pmm-data
+﻿# Puts a "pmm" shortcut on the desktop that opens the app on a data_dir: the pmm.exe of the install whose scripts
+# folder this is (scripts\install_app.ps1), or else the repository's app\target\release\pmm.exe. Run once:
+#   powershell -ExecutionPolicy Bypass -File D:\Apps\pmm\scripts\make_app_shortcut.ps1 -DataDir D:\Apps\pmm\data
 param([Parameter(Mandatory = $true)][string]$DataDir)
 $ErrorActionPreference = 'Stop'
 $DataDir = (Resolve-Path -LiteralPath $DataDir).Path
 $project = Split-Path -Parent $PSScriptRoot
-$target = Join-Path $project 'app\target\release\pmm.exe'
+$target = Join-Path $project 'pmm.exe'  # an install made by scripts\install_app.ps1
+if (-not (Test-Path -LiteralPath $target)) { $target = Join-Path $project 'app\target\release\pmm.exe' }  # the repository
 if (-not (Test-Path -LiteralPath $target)) { Write-Error "pmm.exe が見つかりません: $target"; exit 1 }
 if (-not (Test-Path -LiteralPath (Join-Path $DataDir 'pmm.sqlite'))) { Write-Error "pmm.sqlite がありません: $DataDir"; exit 1 }
 $desktop = [Environment]::GetFolderPath('Desktop')
