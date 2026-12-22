@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
-from pmm_worker import config, db, demo, init, locks, migrate, probe, scan
+from pmm_worker import config, db, demo, init, locks, probe, scan
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 from pmm_worker.protocol import Emitter, take_stdout
@@ -41,7 +41,7 @@ class Context:
 class Command:
     run: Callable[[Context], dict[str, Any]]
     lock: str | None  # a key of locks.LOCK_FILES, or None
-    # False: the command makes its own DB (init, migrate, demo) or needs none (probe). No DB is opened, `hello` has run_id
+    # False: the command makes its own DB (init, demo) or needs none (probe). No DB is opened, `hello` has run_id
     # null and a command that makes a DB records its own worker_runs row; Context.conn is None and Context.run_id 0
     opens_db: bool = True
     # True: it reads requests on stdin itself (no cancel watch) and writes nothing, so no worker_runs row; `hello`
@@ -79,20 +79,6 @@ def _scan(ctx: Context) -> dict[str, Any]:
     settings = config.load(ctx.config)
     roots = scan.pick_roots(settings, ctx.args.roots)
     return scan.scan_roots(ctx.conn, settings, ctx.emit, ctx.cancel, roots).summary()
-
-
-def _migrate(ctx: Context) -> dict[str, Any]:
-    a = ctx.args
-    return migrate.migrate(
-        a.from_db,
-        a.from_data,
-        ctx.data_dir,
-        config.load(ctx.config),
-        ctx.emit,
-        ctx.cancel,
-        _args_json(a),
-        dry_run=a.dry_run,
-    )
 
 
 def _demo(ctx: Context) -> dict[str, Any]:
@@ -292,7 +278,7 @@ def _serve(ctx: Context) -> dict[str, Any]:
 
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
-    # writes nothing, so no DB (it can run before migrate); the GPU lock keeps it off a running analysis
+    # writes nothing, so no DB (it can run before there is one); the GPU lock keeps it off a running analysis
     "probe": Command(_probe, lock="gpu", opens_db=False),
     "scan": Command(_scan, lock="fs"),
     "analyze": Command(_analyze, lock="gpu"),
@@ -308,7 +294,6 @@ COMMANDS: dict[str, Command] = {
     "crops": Command(_crops, lock=None),
     # no lock: it only reads; the app stops it before a GPU command starts (design doc 4.5)
     "serve": Command(_serve, lock=None, serves=True),
-    "migrate": Command(_migrate, lock="fs", opens_db=False),
     # no lock: a lock file would be written into the folder that has to stay empty until demo (init) checks it
     "demo": Command(_demo, lock=None, opens_db=False),
     "init": Command(_init, lock=None, opens_db=False),
@@ -392,16 +377,6 @@ def _parser() -> argparse.ArgumentParser:
         parents=[common],
         help="常駐して stdin の要求に答える（検索の顔の切り出し・人物とファイルを探す・同じ中身。何も書かない）",
     )
-    mg = sub.add_parser(
-        "migrate",
-        parents=[config_arg],
-        help="旧 pmm（版 25）の DB と data_dir から新しい data_dir を作る（旧には書かない）",
-    )
-    mg.add_argument("--from", dest="from_db", type=Path, required=True, help="旧 pmm.sqlite")
-    mg.add_argument("--from-data", type=Path, required=True, help="旧 data_dir")
-    # the new data_dir is this command's --data-dir: an existing folder without pmm.sqlite (the config may be in it)
-    mg.add_argument("--to-data", dest="data_dir", type=Path, required=True, help="新しい data_dir（あるフォルダ）")
-    mg.add_argument("--dry-run", action="store_true", help="検査と件数だけ（何も作らない）")
     dm = sub.add_parser("demo", help="作り物のデモ（data_dir と最上位フォルダ）を空のフォルダに作る")
     # the folder is this command's --data-dir; the data_dir itself is made inside it (<to>\data)
     dm.add_argument("--to", dest="data_dir", type=Path, required=True, help="空のフォルダ（あるもの）")

@@ -110,7 +110,7 @@ def test_cancel_stops_between_models(tmp_path, out: Lines):
 
 
 def test_cli_without_models_is_exit_code_4_and_writes_nothing(protocol, tmp_path):
-    # no DB and no settings either: probe can run before migrate
+    # no DB and no settings either: probe can run before there is any
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     code, lines, err = run_worker(protocol, "probe", "--data-dir", data_dir)

@@ -6,26 +6,18 @@
 //! it is no part of 「全部まとめて」. Nor is `compare-models` (3.20), whose last result is shown as a table
 //! (`compared`); under it the owner switches to the new face model (3.22), asked once more as there is no way back.
 //! `framegrab --measure` (M4 plan 4.2) is run from its own button too, its last result shown as a table (`measured`).
-//! It also runs the migration rehearsal (design doc 2.6): first a
-//! pmm.toml drafted from the old config.toml (`config::draft_from_old`), for the owner to check, then
-//! `migrate --dry-run` (checks and counts only), then `migrate`. The old pmm's files are only read.
-
-use std::ffi::OsString;
-use std::path::PathBuf;
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Task,
     Window, div, prelude::*, px,
 };
 
-use pmm_core::config::draft_from_old;
 use pmm_db::reads::Run;
 use pmm_worker_client::{State, Status};
 
 use crate::compared::{self, Compared};
 use crate::measured::{self, Measured};
 use crate::session::{Chain, ChainState, Job, JobKind, Session};
-use crate::text_input::TextInput;
 use crate::theme;
 use pmm_worker_client::JobId;
 
@@ -46,21 +38,9 @@ pub struct Left {
     pub speed: Option<f64>,
 }
 
-/// The rehearsal's four places.
-pub struct MigrateInputs {
-    pub old_config: Entity<TextInput>,
-    pub old_db: Entity<TextInput>,
-    pub old_data: Entity<TextInput>,
-    pub new_data: Entity<TextInput>,
-}
-
 pub struct ProcessScreen {
     session: Entity<Session>,
     runs: Vec<Run>,
-    pub inputs: MigrateInputs,
-    /// the draft (or the pmm.toml already there), and what happened to it
-    pub draft: Option<(String, String)>,
-    pub draft_error: Option<String>,
     generation: u64,
     /// `None`: not counted yet, or why it cannot be
     pub left: Option<Result<Left, String>>,
@@ -89,20 +69,10 @@ impl ProcessScreen {
             }
             cx.notify();
         });
-        let input = |cx: &mut Context<Self>| cx.new(|cx| TextInput::new("", cx));
-        let inputs = MigrateInputs {
-            old_config: input(cx),
-            old_db: input(cx),
-            old_data: input(cx),
-            new_data: input(cx),
-        };
         let mut p = ProcessScreen {
             generation: session.read(cx).generation,
             session,
             runs: Vec::new(),
-            inputs,
-            draft: None,
-            draft_error: None,
             left: None,
             left_old: true,
             counting: None,
@@ -175,103 +145,11 @@ impl ProcessScreen {
         }));
     }
 
-    fn text(e: &Entity<TextInput>, cx: &App) -> String {
-        e.read(cx).text().trim().trim_matches('"').to_owned()
-    }
-
-    /// The four places as typed (quotes from 「パスのコピー」 taken off).
-    pub fn places(&self, cx: &App) -> [String; 4] {
-        let i = &self.inputs;
-        [&i.old_config, &i.old_db, &i.old_data, &i.new_data].map(|e| Self::text(e, cx))
-    }
-
-    /// Writes the draft pmm.toml into the new data_dir, unless one is already there (then shows that one).
-    pub fn make_draft(&mut self, cx: &mut Context<Self>) {
-        let [old_config, _, _, new_data] = self.places(cx);
-        self.draft = None;
-        self.draft_error = None;
-        if old_config.is_empty() || new_data.is_empty() {
-            self.draft_error = Some("旧 config.toml と新しい data_dir を書いてください".into());
-            cx.notify();
-            return;
-        }
-        let target = PathBuf::from(&new_data).join("pmm.toml");
-        if let Ok(existing) = std::fs::read_to_string(&target) {
-            self.draft = Some((
-                format!(
-                    "{} はもうあるので書きませんでした。今の中身:",
-                    target.display()
-                ),
-                existing,
-            ));
-            cx.notify();
-            return;
-        }
-        let made = std::fs::read_to_string(&old_config)
-            .map_err(|e| format!("旧 config.toml を読めません: {e}"))
-            .and_then(|old| draft_from_old(&old, &new_data).map_err(|e| e.to_string()))
-            .and_then(|text| {
-                std::fs::create_dir_all(&new_data)
-                    .and_then(|()| std::fs::write(&target, &text))
-                    .map_err(|e| format!("{} に書けません: {e}", target.display()))?;
-                Ok(text)
-            });
-        match made {
-            Ok(text) => {
-                self.draft = Some((
-                    format!(
-                        "{} に下書きを書きました。確かめてから移行してください:",
-                        target.display()
-                    ),
-                    text,
-                ))
-            }
-            Err(e) => self.draft_error = Some(e),
-        }
-        cx.notify();
-    }
-
-    /// Whether the rehearsal can start, or what is missing.
-    pub fn migrate_ready(&self, cx: &App) -> Result<(), String> {
-        let [_, old_db, old_data, new_data] = self.places(cx);
-        if old_db.is_empty() || old_data.is_empty() || new_data.is_empty() {
-            return Err("旧 pmm.sqlite・旧 data_dir・新しい data_dir を書いてください".into());
-        }
-        if !PathBuf::from(&new_data).join("pmm.toml").is_file() {
-            return Err("先に pmm.toml の下書きを作ってください".into());
-        }
-        Ok(())
-    }
-
-    pub fn start_migrate(&mut self, dry_run: bool, cx: &mut Context<Self>) {
-        if self.migrate_ready(cx).is_err() {
-            return;
-        }
-        let [_, old_db, old_data, new_data] = self.places(cx);
-        let mut args: Vec<OsString> = vec![
-            "migrate".into(),
-            "--from".into(),
-            old_db.into(),
-            "--from-data".into(),
-            old_data.into(),
-            "--to-data".into(),
-            new_data.into(),
-        ];
-        let kind = if dry_run {
-            args.push("--dry-run".into());
-            JobKind::MigrateCheck
-        } else {
-            JobKind::Migrate
-        };
-        self.session.update(cx, |s, cx| s.start_job(kind, args, cx));
-    }
-
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         if k.modifiers.control || k.modifiers.alt {
             return;
         }
-        // only when no input has the focus (typed letters reach the inputs first)
         match k.key.as_str() {
             "s" => self.session.update(cx, |s, cx| s.start_scan(cx)),
             "a" => self.session.update(cx, |s, cx| s.start_all(cx)),
@@ -279,23 +157,6 @@ impl ProcessScreen {
             _ => return,
         }
         cx.stop_propagation();
-    }
-
-    fn input_row(label: &'static str, input: &Entity<TextInput>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .w(px(130.))
-                    .text_xs()
-                    .text_color(theme::dim())
-                    .child(label),
-            )
-            // the input draws its own frame (blue only while it has the focus)
-            .child(div().flex_1().child(input.clone()))
     }
 }
 
@@ -483,7 +344,7 @@ pub fn job_lines(job: &Job) -> Vec<String> {
     out
 }
 
-/// A result's numbers, and the numbers one level down (migrate's `counts` and `thumbs`) as `outer.inner`.
+/// A result's numbers, and the numbers one level down (`timings`) as `outer.inner`.
 fn result_numbers(r: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
     let mut parts = Vec::new();
     for (k, v) in r {
@@ -611,7 +472,6 @@ impl Render for ProcessScreen {
         // something to stop: a job running or waiting
         let running =
             s.jobs.iter().any(|j| !j.over()) || s.chain.as_ref().is_some_and(Chain::running);
-        let migrate_queued = s.queued(JobKind::Migrate) || s.queued(JobKind::MigrateCheck);
         let all_running = s.chain.as_ref().is_some_and(Chain::running);
         let chain = s.chain.as_ref().map(chain_line);
         let runnable: Vec<(JobKind, bool)> =
@@ -633,7 +493,6 @@ impl Render for ProcessScreen {
         let no_worker = s.worker.is_none();
         let error = s.error.clone();
         let stale = s.stale_candidates();
-        let ready = self.migrate_ready(cx);
         let section = |title: &'static str| {
             div()
                 .pt_2()
@@ -896,55 +755,6 @@ impl Render for ProcessScreen {
                                         cx.listener(|this, _, _, cx| this.answer_switch(false, cx)),
                                     )),
                             )
-                    })
-                    .child(section("移行のリハーサル"))
-                    .child(div().text_xs().text_color(theme::dim()).child(
-                        "旧 pmm の DB と data_dir から新しい data_dir を作ります。旧には書きません。新しい data_dir は旧と同じドライブに作ってください（サムネをハードリンクで写すため）",
-                    ))
-                    .child(Self::input_row("旧 config.toml", &self.inputs.old_config))
-                    .child(Self::input_row("旧 pmm.sqlite", &self.inputs.old_db))
-                    .child(Self::input_row("旧 data_dir", &self.inputs.old_data))
-                    .child(Self::input_row("新しい data_dir", &self.inputs.new_data))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(theme::button(
-                                "draft",
-                                "1. pmm.toml の下書きを作る",
-                                true,
-                                cx.listener(|this, _, _, cx| this.make_draft(cx)),
-                            ))
-                            .child(theme::button(
-                                "migrate-check",
-                                "2. 検査だけ（--dry-run）",
-                                !migrate_queued && !no_worker && ready.is_ok(),
-                                cx.listener(|this, _, _, cx| this.start_migrate(true, cx)),
-                            ))
-                            .child(theme::button(
-                                "migrate",
-                                "3. 移行する",
-                                !migrate_queued && !no_worker && ready.is_ok(),
-                                cx.listener(|this, _, _, cx| this.start_migrate(false, cx)),
-                            )),
-                    )
-                    .when_some(ready.err(), |d, why| {
-                        d.child(div().text_xs().text_color(theme::dim()).child(why))
-                    })
-                    .when_some(self.draft_error.clone(), |d, e| {
-                        d.child(div().text_xs().text_color(theme::bad()).child(e))
-                    })
-                    .when_some(self.draft.clone(), |d, (head, text)| {
-                        d.child(div().text_xs().text_color(theme::good()).child(head)).child(
-                            div()
-                                .p_1()
-                                .bg(theme::panel())
-                                .text_xs()
-                                .flex()
-                                .flex_col()
-                                .children(text.lines().take(60).map(|l| div().child(l.to_owned()))),
-                        )
                     })
                     .child(section("履歴"))
                     .when(self.runs.is_empty(), |d| {

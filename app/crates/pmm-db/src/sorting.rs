@@ -217,10 +217,6 @@ pub fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
         .optional()
 }
 
-/// The `meta` key set once the owner pressed 「実際に動かす」 on a migrated database: real moves from then on
-/// (the value is when, in seconds since 1970).
-pub const REAL_MOVES_KEY: &str = "real_moves_confirmed";
-
 /// Sets a `meta` value (made or replaced).
 pub fn set_meta(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
     conn.execute(
@@ -342,6 +338,6 @@ mod tests {
             meta(&c, "schema_version").unwrap().as_deref(),
             Some(crate::SCHEMA_VERSION)
         );
-        assert_eq!(meta(&c, "migrated_from_v25").unwrap(), None);
+        assert_eq!(meta(&c, "no such key").unwrap(), None);
     }
 }

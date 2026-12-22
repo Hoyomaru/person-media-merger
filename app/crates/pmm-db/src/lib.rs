@@ -3,7 +3,7 @@
 //! The schema's master copy is `schema/pmm.sql` (design doc 2.3), built in with `include_str!`. This crate owns
 //! its versions; pmm-worker only checks `meta.schema_version` and stops on a mismatch.
 //!
-//! The app opens an existing database (pmm-worker `migrate` or `demo` makes it): [`open`] for writing, which
+//! The app opens an existing database (pmm-worker `init` or `demo` makes it): [`open`] for writing, which
 //! upgrades an older version first, and [`open_read_only`] for the screens' reads (design doc 5.1).
 
 use std::fmt;
@@ -123,7 +123,7 @@ pub const UPGRADES: &[Upgrade] = &[
 /// Why the database could not be used. `Display` is the message shown on screen (Japanese).
 #[derive(Debug)]
 pub enum DbError {
-    /// No database at the path (the app never makes one: `pmm-worker migrate` or `demo` does).
+    /// No database at the path (the app never makes one: `pmm-worker init` or `demo` does).
     Missing(PathBuf),
     /// No `meta.schema_version`: not a pmm database, or the old pmm's.
     NoVersion,

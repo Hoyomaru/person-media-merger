@@ -179,7 +179,6 @@ impl Focusable for MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
-        let ask_real = s.migrated && !s.dry_moves && !s.moves_confirmed;
         let dry = s.dry_moves;
         let mut band: Vec<String> = s.running_jobs().map(|j| job_lines(j).join("　")).collect();
         if let Some(c) = s.chain.as_ref().filter(|c| c.running()) {
@@ -224,29 +223,6 @@ impl Render for MainWindow {
                 d.child(div().px_2().py_1().text_sm().bg(gpui::rgb(0x3e2f10)).text_color(theme::warn()).child(
                     "--dry-moves: ファイルは動かしません。移動は計画を出すだけで、記録にも書きません",
                 ))
-            })
-            .when(ask_real, |d| {
-                d.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .bg(gpui::rgb(0x3e2f10))
-                        .text_sm()
-                        .text_color(theme::warn())
-                        .child("この DB は移行のリハーサルで作ったものです。いまはファイルを動かしません（計画だけ）")
-                        .child(theme::button(
-                            "confirm-real",
-                            "実際に動かす",
-                            true,
-                            cx.listener(|this, _, _, cx| {
-                                this.session.update(cx, |s, cx| s.confirm_real_moves(cx))
-                            }),
-                        )),
-                )
             })
             .child(
                 div()
