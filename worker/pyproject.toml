@@ -32,6 +32,7 @@ dev = [
     "pytest",
     "ruff",  # lint (scripts/check.ps1; settings below)
     "jsonschema",  # the tests check every stdout line against schema/worker_protocol.json
+    "pytest-xdist",  # runs the tests in parallel (scripts/check.ps1)
 ]
 
 [project.scripts]

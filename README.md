@@ -100,7 +100,7 @@ powershell -ExecutionPolicy Bypass -File scripts\register_nightly_app.ps1 -DataD
 
 ## 開発メモ
 
-- まとめて確かめる：`pwsh -File scripts\check.ps1`（ruff、`app/` の `cargo fmt`・`clippy`・`test`、`worker/` の GPU の要らないテスト。約 2〜5 分。初回のビルドだけ長くかかります）
+- まとめて確かめる：`pwsh -File scripts\check.ps1`（ruff、`app/` の `cargo fmt`・`clippy`・`test`、`worker/` の GPU の要らないテスト。約 30 秒。初回のビルドだけ長くかかります）
 - push の前に自動で：`setup_env.ps1` が git の pre-push フックを有効にし、push のたびに `check.ps1` が走ります。通らなければ push しません
 - GPU とモデルの要るテスト：`$env:PMM_MODELS_DIR="<モデルのフォルダ>"; worker\.venv\Scripts\python -m pytest worker\tests -m gpu`
 - Python の部品を足す：`worker\` の中で `uv add 名前`（テスト・lint 用は `uv add --dev 名前`）のあと `scripts\setup_env.ps1`
