@@ -313,6 +313,12 @@ pub enum Written {
         person: i64,
         who: String,
     },
+    /// `D` on 振り分け: the files are not the person's
+    NotMember {
+        files: Vec<i64>,
+        person: i64,
+        who: String,
+    },
     /// `N`: two different people
     Different { a: Named, b: Named },
     /// `away` was merged into `into` (`on`) while nothing of theirs moved, or that was taken back
@@ -345,6 +351,15 @@ impl Written {
                     format!("{n} 件を「{who} で合っている」にしました（Ctrl+Z で戻せます）")
                 } else {
                     format!("{n} 件の「{who} で合っている」を取り消しました")
+                }
+            }
+            Written::NotMember { files, person, who } => {
+                let says = on.then_some(pmm_db::verdicts::Says::NotMember);
+                let n = pmm_db::verdicts::set_member(conn, files, *person, says).map_err(db)?;
+                if on {
+                    format!("{n} 件を「{who} ではない」にしました（Ctrl+Z で戻せます）")
+                } else {
+                    format!("{n} 件の「{who} ではない」を取り消しました")
                 }
             }
             Written::Different { a, b } => {
