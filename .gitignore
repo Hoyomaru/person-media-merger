@@ -1,4 +1,6 @@
 .venv/
+# the owner's copy of the models (scripts/copy_models.py, the gpu tests); too large and not ours to publish
+/models/
 *.sqlite
 __pycache__/
 .pytest_cache/
