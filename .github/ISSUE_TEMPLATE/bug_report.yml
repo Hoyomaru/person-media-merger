@@ -1,0 +1,50 @@
+name: 不具合・困っていること
+description: うまく動かない、思ったのとちがう、など
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        知らせてくださってありがとうございます。わからない欄は空のままで出してください。
+
+        **ここはだれでも見られます。** 人物の名前・写真・フォルダやファイルのパスは、消すか「人物A」のように書きかえてください。顔の写った画面の画像は貼らないでください（作り物のデモ `pmm-worker demo` の画面なら貼れます）。
+
+        作者の環境に合わせた個人用のツールなので、対応できるとは限りません。
+  - type: textarea
+    id: what
+    attributes:
+      label: 何をしたら、何が起きたか
+      description: 押したキーやボタンの順に書いてください。どうなってほしかったかもあると助かります
+      placeholder: |
+        1. 「振り分け」で 1 を押した
+        2. 「動かせませんでした」と出た
+        → 候補の人物へ移ってほしかった
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: どこで起きたか
+      options:
+        - アプリの画面（pmm.exe）
+        - 移動・取り消し
+        - 走査・解析・候補作り（ワーカー）
+        - 毎晩の取り込み
+        - インストール
+        - わからない
+  - type: input
+    id: version
+    attributes:
+      label: 使っているコミット
+      description: リポジトリのフォルダで `git rev-parse --short HEAD` を実行すると出ます
+  - type: input
+    id: env
+    attributes:
+      label: Windows と GPU
+      placeholder: Windows 11 Pro 24H2、RTX 2080
+  - type: textarea
+    id: log
+    attributes:
+      label: ログ（あれば）
+      description: data_dir の `logs\worker.log` か `logs\run-all.log` の、そのときの所。名前とパスは消してから貼ってください
+      render: text
