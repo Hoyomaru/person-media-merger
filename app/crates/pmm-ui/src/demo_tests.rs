@@ -115,6 +115,28 @@ fn go_to_person(app: &mut TestApp, win: &mut TestAppWindow<MainWindow>, name: &s
 }
 
 #[test]
+fn a_data_dir_made_by_init_opens() {
+    let t = Temp(std::env::temp_dir().join(format!("pmm-ui-test-init-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&t.0);
+    std::fs::create_dir_all(t.data()).unwrap();
+    std::fs::create_dir_all(t.nas()).unwrap();
+    let (data, nas) = (
+        t.data().display().to_string(),
+        t.nas().display().to_string(),
+    );
+    worker(&["init", "--data-dir", &data, "--person-root", &nas]);
+    let parts = session::open(&t.data(), false, None).unwrap();
+    assert_eq!(parts.settings.roots.len(), 1);
+    assert_eq!(parts.settings.data_dir.as_deref(), Some(data.as_str()));
+    let mut app = TestApp::new();
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    app.read(|cx| {
+        let s = s.read(cx);
+        assert!(s.error.is_none() && s.index.is_empty() && s.moves_for_real());
+    });
+}
+
+#[test]
 fn the_demo_is_decided_by_keys_and_undone_to_what_it_was() {
     let t = Temp(std::env::temp_dir().join(format!("pmm-ui-test-demo-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&t.0);
