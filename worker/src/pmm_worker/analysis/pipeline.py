@@ -30,7 +30,7 @@ Carried over from the old pmm (design doc 4.1). What changed: progress goes out 
 `progress`, an `item` per error or retry) instead of callbacks; a cancel request stops the run between two files and
 keeps what was written; the timings go into the result instead of a bench report under data_dir/reports; a file whose
 row or size/mtime changed between being read and being written is left pending instead (design doc 5.3).
-The vectors are the models plan's (docs/rewrite-models-plan.md): KPRPE's per face, SigLIP2's and DINOv3's per picture or
+The vectors are the models plan's (docs/models.md): KPRPE's per face, SigLIP2's and DINOv3's per picture or
 frame (dims.KIND_DIMS).
 """
 

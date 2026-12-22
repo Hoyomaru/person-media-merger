@@ -1,10 +1,10 @@
 # M1 計画：移行・走査・watch 小窓・基本の移動・move_log
 
 - 日付: 2026-12-15
-- 元の設計書: [rewrite-design.md](rewrite-design.md)（7 章 M1。中身は 2.6・4・5・6 章）
+- 元の設計書: [rewrite-design.md](../rewrite-design.md)（7 章 M1。中身は 2.6・4・5・6 章）
 - M0 の結果: [rewrite-m0-result.md](rewrite-m0-result.md)（画面の基盤は GPUI に決まった。設計書 12 章）
 - 期間の目安: 4〜6 週（見込み。M0 の回り道の部品で 1 週、ワーカーで 1〜2 週、Rust の中身で 1〜2 週、画面で 1 週）
-- 状態: 計画（まだ始めていない）
+- 状態: **済み（2026-12-16）**
 
 ## 1. 何を作るか
 

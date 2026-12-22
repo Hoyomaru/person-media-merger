@@ -1,4 +1,4 @@
-"""Copy the new models' files (docs/rewrite-models-plan.md 3.4 and 3.19) into the folder analysis reads them from:
+"""Copy the new models' files (docs/models.md) into the folder analysis reads them from:
 [analysis] models_dir of <data-dir>\\pmm.toml, or <data-dir>\\models.
 
     worker\\.venv\\Scripts\\python scripts\\copy_models.py --data-dir D:\\Tools\\pmm-data

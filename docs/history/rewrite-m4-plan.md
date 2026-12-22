@@ -1,7 +1,7 @@
 # M4 計画：切り抜きと検索
 
 - 日付: 2026-12-21
-- 元の設計書: [rewrite-design.md](rewrite-design.md)（7 章 M4。中身は 2.3 節の `framegrab_matches`・`framegrab_checked`、4.3 節の `framegrab`・`serve`、4.5 節、6.3 節の「切り抜き」「検索」、6.5 節の退避）
+- 元の設計書: [rewrite-design.md](../rewrite-design.md)（7 章 M4。中身は 2.3 節の `framegrab_matches`・`framegrab_checked`、4.3 節の `framegrab`・`serve`、4.5 節、6.3 節の「切り抜き」「検索」、6.5 節の退避）
 - M3 の計画: [rewrite-m3-plan.md](rewrite-m3-plan.md)（済み）
 - モデルの計画: [rewrite-models-plan.md](rewrite-models-plan.md)（済み。2026-12-21 に新しい顔のモデルに切り替えた。DINOv3 の特徴は全部のファイルにそろっている）
 - 期間の目安: 4〜6 週（見込み。切り抜きのワーカーで 1 週、切り抜きの画面で 1〜2 週、検索で 2 週、本物での確かめで数日）

@@ -745,7 +745,7 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 
 到達点: 作り物のデータ（とリハーサルの新 DB）で、watch 小窓から振り分ける側のファイルを人物フォルダへ移し、記録し、取り消せる。走査で DB が NAS に追いつく。
 
-順番と確かめ方は [rewrite-m1-plan.md](rewrite-m1-plan.md)。下の表より先に、M0 で要った回り道（IME の候補の窓・画像を手放す数・短い名前を長い名前に直す・窓の部品）と TestApp のテストを共通の部品にする（計画書の段 A）。
+順番と確かめ方は [rewrite-m1-plan.md](history/rewrite-m1-plan.md)。下の表より先に、M0 で要った回り道（IME の候補の窓・画像を手放す数・短い名前を長い名前に直す・窓の部品）と TestApp のテストを共通の部品にする（計画書の段 A）。
 
 | # | タスク | 場所 | 確かめ方 |
 |---|---|---|---|
@@ -771,7 +771,7 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 
 ### M2 解析・役割・候補 ＋ 振り分け画面 → **本番の切り替え**
 
-順番と確かめ方は [rewrite-m2-plan.md](rewrite-m2-plan.md)。
+順番と確かめ方は [rewrite-m2-plan.md](history/rewrite-m2-plan.md)。
 
 - `pmm-worker` に `analyze`・`folder-stats`・`match-people`（pre）・`thumbs`・`crops`・`probe` を切り出す
 - 人物の行の同期（`folder-stats` の後）と「フォルダの役割」画面
@@ -781,28 +781,28 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 
 ### M3 人物の品質
 
-順番と確かめ方は [rewrite-m3-plan.md](rewrite-m3-plan.md)。
+順番と確かめ方は [rewrite-m3-plan.md](history/rewrite-m3-plan.md)。
 
 - 人物画面（名前を変える、分類を変える、統合、外へ出す）
 - 統合候補・混入候補の画面と `verdicts`
 - `match-people` の `pairs`・`outliers`
-- モデルの切り替え（顔は AdaFace ViT-B KPRPE、場面の候補は SigLIP2-base、M4 の切り抜き探しは DINOv3-base）。場面の候補は `match-people` の `pre` に入れる。順番と確かめ方は [rewrite-models-plan.md](rewrite-models-plan.md)（2026-12-20 に決めた）
+- モデルの切り替え（顔は AdaFace ViT-B KPRPE、場面の候補は SigLIP2-base、M4 の切り抜き探しは DINOv3-base）。場面の候補は `match-people` の `pre` に入れる。順番と確かめ方は [rewrite-models-plan.md](history/rewrite-models-plan.md)（2026-12-20 に決めた）
 
 ### M4 切り抜きと検索
 
-順番と確かめ方は [rewrite-m4-plan.md](rewrite-m4-plan.md)。
+順番と確かめ方は [rewrite-m4-plan.md](history/rewrite-m4-plan.md)。
 
 - `pmm-worker framegrab`、切り抜き画面と退避
 - `pmm-worker serve`、検索画面
 
 ### M5 片付け
 
-順番と確かめ方は [rewrite-m5-plan.md](rewrite-m5-plan.md)。
+順番と確かめ方は [rewrite-m5-plan.md](history/rewrite-m5-plan.md)。
 
 - 旧 `src/pmm/`・旧テスト・旧 `DESIGN.md`・旧 docs を取り除く（消す前にタグ `v25-final`）
 - `README.md`・`PRODUCT.md`・`CLAUDE.md` を書き直す
 - 移行スクリプトを取り除く
-- 使わなくなったモデルと特徴（buffalo_l の `w600k_r50`、DINOv2）と、設定の `use_fp16` を取り除く（[rewrite-models-plan.md](rewrite-models-plan.md) の 2 章）
+- 使わなくなったモデルと特徴（buffalo_l の `w600k_r50`、DINOv2）と、設定の `use_fp16` を取り除く（[rewrite-models-plan.md](history/rewrite-models-plan.md) の 2 章）
 
 ---
 
@@ -811,7 +811,7 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 - 本物の写真・動画・設定・DB に触るテストやデモは書かない。作り物の DB・フォルダ木・動画（`%TEMP%\pmm-test-clips` の考えを引き継ぐ）だけを使う
 - GPU が要るテストは Python は `@pytest.mark.gpu`、Rust は `#[ignore]` ＋ `cargo test -- --ignored` で分ける
 - Rust と Python で答えが同じであるべきものは `tests/golden/` で突き合わせる（6.2 節）
-- 画面の確かめは作り物のデモ DB で行う。M0 の T9 の結果（[rewrite-m0-result.md](rewrite-m0-result.md) 13 章）から、3 つの段で確かめる:
+- 画面の確かめは作り物のデモ DB で行う。M0 の T9 の結果（[rewrite-m0-result.md](history/rewrite-m0-result.md) 13 章）から、3 つの段で確かめる:
   - 窓を出さないテスト（GPUI の `TestApp`）で、キー操作のあとの状態と描いた結果を確かめる。`cargo test` に入れ、`check.ps1` で回す
   - 本物の描画の絵（`render_to_image`）は `#[ignore]` にして、画面を大きく変えたときに持ち主の機械で撮って見比べる
   - IME・ドロップ・エクスプローラー・常に手前は、本物のキーとマウスを送る道具と手順書で確かめる
@@ -874,7 +874,7 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 | Q8 | 顔のないファイル | フォルダ単位で一緒に移す、同じ中身、「残り」一覧。場面の候補も足す（SigLIP2-base。2026-12-20 に決めた） |
 | Q9 | リポジトリ | 同じリポジトリの `app/` と `worker/`。名前は `pmm` のまま |
 | Q10 | 人物フォルダの階層 | 分類フォルダが 2 段以上ある。役割（分類・人物・中身・グループ・振り分け）を顔から推定し、持ち主が一度確かめる |
-| Q11 | 画面の基盤 | **GPUI**（2026-12-15、M0 の結果を見て持ち主が決めた）。crates.io の `gpui`・`gpui_platform` 0.3.0 を `Cargo.lock` で固定し、上げるときはまとめて直す。決め手は日本語の名前の入力（見た目の 1 文字ごとの移動と削除・変換中の下線）で、egui は劣った（[rewrite-m0-result.md](rewrite-m0-result.md) 12・14 章） |
+| Q11 | 画面の基盤 | **GPUI**（2026-12-15、M0 の結果を見て持ち主が決めた）。crates.io の `gpui`・`gpui_platform` 0.3.0 を `Cargo.lock` で固定し、上げるときはまとめて直す。決め手は日本語の名前の入力（見た目の 1 文字ごとの移動と削除・変換中の下線）で、egui は劣った（[rewrite-m0-result.md](history/rewrite-m0-result.md) 12・14 章） |
 | Q12 | モデルファイルの置き場所 | 新しい設定の `[analysis] models_dir`（空なら `data_dir/models`）。`migrate` が旧 data_dir の `models/` をハードリンクする（別のドライブならコピー）（2026-12-16） |
 | – | これまでの判断 | 例外なく引き継がない（切り抜きの「違う」も `open` に戻す） |
 

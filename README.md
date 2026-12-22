@@ -43,7 +43,7 @@ DB・特徴・サムネ・記録は、1 つのフォルダ（data_dir）に入�
    worker\.venv\Scripts\pmm-worker init --data-dir <空のフォルダ> --person-root <人物ごとのフォルダがある場所> --unsorted-root <まだ振り分けていないファイルの場所>
    ```
 
-4. モデルのファイルを、解析が読む場所（data_dir の `models`。`pmm.toml` の `[analysis] models_dir` で変えられます）に置きます。新しい 3 つのモデルの配布元と SHA-256 は [docs/rewrite-models-plan.md](docs/rewrite-models-plan.md) の 3.4 にあります。集めたフォルダから写すときは、次のコマンドが SHA-256 も確かめます。InsightFace の buffalo_l は `models\insightface\models\buffalo_l` に置きます。
+4. モデルのファイルを、解析が読む場所（data_dir の `models`。`pmm.toml` の `[analysis] models_dir` で変えられます）に置きます。新しい 3 つのモデルの配布元と SHA-256 は [docs/models.md](docs/models.md) にあります。集めたフォルダから写すときは、次のコマンドが SHA-256 も確かめます。InsightFace の buffalo_l は `models\insightface\models\buffalo_l` に置きます。
 
    ```powershell
    worker\.venv\Scripts\python scripts\copy_models.py --source <集めたフォルダ> --data-dir <data_dir>
