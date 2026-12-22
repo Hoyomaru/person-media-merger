@@ -96,6 +96,8 @@ powershell -ExecutionPolicy Bypass -File scripts\register_nightly_app.ps1 -DataD
 
 ## 旧 pmm へ戻る道
 
+> **2026-12-22 からは使えません。** 旧 data_dir と旧 `config.toml` は、持ち主が決めて消しました（[rewrite-m5-plan.md](rewrite-m5-plan.md) の 5.0）。
+
 新しいアプリで困ったとき、旧 pmm に戻す手順です。旧 pmm の DB と data_dir は、切り替えのあとも何も変わっていないので、止めたときのまま使えます。
 
 1. **新しいアプリで動かしたファイルを、どうするか決めます。**

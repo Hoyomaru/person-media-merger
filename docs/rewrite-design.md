@@ -793,6 +793,8 @@ GPUI を本命として試作で確かめる。日本語入力と常に手前の
 
 ### M5 片付け
 
+順番と確かめ方は [rewrite-m5-plan.md](rewrite-m5-plan.md)。
+
 - 旧 `src/pmm/`・旧テスト・旧 `DESIGN.md`・旧 docs を取り除く（消す前にタグ `v25-final`）
 - `README.md`・`PRODUCT.md`・`CLAUDE.md` を書き直す
 - 移行スクリプトを取り除く
