@@ -94,10 +94,12 @@ pub fn sort_folders(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>
         .collect()
 }
 
-/// The present folders whose role the owner still has to decide (`needs_check`), as (root, rel_dir).
+/// The present folders whose role the owner still has to decide (`needs_check`), as (root, rel_dir). Not a person's:
+/// it stays a person's while it waits to be checked.
 pub fn unchecked_folders(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
     let mut stmt = conn.prepare(
-        "SELECT root, rel_dir FROM folders WHERE needs_check = 1 AND present = 1 ORDER BY root, rel_dir",
+        "SELECT root, rel_dir FROM folders WHERE needs_check = 1 AND role <> 'person' AND present = 1 \
+         ORDER BY root, rel_dir",
     )?;
     stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
@@ -272,7 +274,7 @@ mod tests {
                  ('人物別', 'a\\箱2', 'sort', NULL, 0),
                  ('人物別', 'a\\箱3', 'sort', NULL, 0);
              UPDATE folders SET present = 0 WHERE rel_dir = 'a\\箱2';
-             UPDATE folders SET needs_check = 1 WHERE rel_dir = 'a\\箱3';
+             UPDATE folders SET needs_check = 1 WHERE rel_dir IN ('a\\箱3', 'a\\山田');
              INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES
                  (1, 'Pre', 'x\\1.jpg', 'image', 'done'),
                  (2, 'Pre', 'x\\1.jpg.xmp', 'sidecar', 'pending'),

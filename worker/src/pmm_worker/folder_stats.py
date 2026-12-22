@@ -6,7 +6,12 @@ estimated from the root down (design doc 2.4, 4.3):
 
 - a row the owner decided (`role_source='owner'`) is never changed; below a person, a group, a sort folder or a
   content folder (estimated or the owner's), every folder is content and nothing is estimated;
-- an estimated folder is a category when two or more distinct people are found below it (through categories), and
+- an estimated folder that has a person (`person_id`: the app made one of it after an earlier estimate) stays a
+  person. The owner's decisions about files, different people and merges hang on that person, and a subfolder of
+  scenery or of a friend is enough to make a folder look like a category. When it looks like one, it is only marked
+  to be checked. A folder with such a person below it is a category, however few they are: as a person it would make
+  their folders its content;
+- any other estimated folder is a category when two or more distinct people are found below it (through categories), and
   otherwise a person, not checked: as in the old pmm, a folder in a person root stands for the person named by it,
   however its faces split. In the rehearsal, edited photos split one person's faces into several groups, so
   estimating sort folders from the shares (the largest group under `cluster_majority`, or two groups of
@@ -67,6 +72,7 @@ class Node:
     rel_dir: str
     role: str
     owner: bool
+    linked: bool = False  # estimated, and a person's folder with its person already
     children: list[Node] = field(default_factory=list)
     stats: Stats = field(default_factory=Stats)
     guess: tuple[str, int] = ("unset", 0)  # (role, needs_check) as if nothing above it were known
@@ -142,6 +148,11 @@ def _persons_below(node: Node) -> list[np.ndarray | None]:
     return out
 
 
+def _linked_below(node: Node) -> bool:
+    """Whether a child, or a folder in a category child, is a person's that stays one."""
+    return any(c.linked or (c.guess[0] == "category" and _linked_below(c)) for c in node.children)
+
+
 def _distinct(persons: list[np.ndarray | None], sim: float) -> int:
     """How many different people these are: centroids this alike or more are one person; a person without faces is
     one of their own."""
@@ -159,7 +170,12 @@ def _distinct(persons: list[np.ndarray | None], sim: float) -> int:
 def _guess(node: Node, people: People) -> tuple[str, int]:
     """The role of an estimated folder, from its own statistics and its children's guesses (design doc 4.3)."""
     st = node.stats
-    if _distinct(_persons_below(node), people.cluster_sim) >= 2:
+    several = _distinct(_persons_below(node), people.cluster_sim) >= 2
+    if node.linked:
+        return "person", int(several)
+    if not several and _linked_below(node):
+        return "category", int(st.n_direct > 0)
+    if several:
         # checked when files are right in it, or when one person holds most of its faces: it may be that person's
         # folder with another person's subfolder in it
         dominated = (st.top_share or 0.0) >= people.cluster_majority and st.n_faced >= people.min_faced_files
@@ -189,11 +205,13 @@ def folder_stats(
     emit.phase("faces", "顔を読む", None)
     trees: dict[str, dict[str, Node]] = {name: {} for name in person_roots}
     if person_roots:
-        for fid, root, rel, role, source in conn.execute(
-            f"SELECT id, root, rel_dir, role, role_source FROM folders WHERE present=1 AND root IN ({marks})",
+        for fid, root, rel, role, source, person in conn.execute(
+            f"SELECT id, root, rel_dir, role, role_source, person_id FROM folders WHERE present=1 AND root IN ({marks})",
             person_roots,
         ):
-            trees[root][rel] = Node(fid, rel, role, source == "owner")
+            owner = source == "owner"
+            linked = not owner and role == "person" and person is not None
+            trees[root][rel] = Node(fid, rel, role, owner, linked)
     files = (
         conn.execute(
             "SELECT id, root, rel_path, kind, analysis_state FROM files"
@@ -261,7 +279,7 @@ def _take_owner_roles(conn: sqlite3.Connection, nodes: list[Node]) -> bool:
     for n in nodes:
         role = owned.get(n.id)
         if role is not None and (not n.owner or n.role != role):
-            n.owner, n.role, changed = True, role, True
+            n.owner, n.linked, n.role, changed = True, False, role, True
     return changed
 
 

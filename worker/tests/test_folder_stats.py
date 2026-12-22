@@ -272,6 +272,60 @@ def test_another_persons_subfolder_in_a_person_folder(env):
     assert roles["S\\2023"] == ("person", 0) and roles["S\\with U"] == ("person", 0)
 
 
+def link(env: Env) -> dict[str, int]:
+    """As the app does after the estimate (sync_persons): each person's folder gets its person."""
+    out = {}
+    for fid, rel in env.conn.execute("SELECT id, rel_dir FROM folders WHERE role='person'").fetchall():
+        pid = env.conn.execute("INSERT INTO persons (name, created_at) VALUES (?, 't')", (rel,)).lastrowid
+        env.conn.execute("UPDATE folders SET person_id=?, is_primary=1 WHERE id=?", (pid, fid))
+        out[rel] = pid
+    return out
+
+
+@pytest.mark.parametrize("person", [None, "F"])
+def test_a_folder_with_its_person_stays_one_and_is_checked(env, person):
+    for i in range(4):
+        env.file(f"g\\A\\a{i}.jpg", "A")
+        env.file(f"g\\A\\trip\\t{i}.jpg", "A")
+        env.file(f"g\\B\\b{i}.jpg", "B")
+    env.analyse()
+    env.run()
+    link(env)
+    env.run()
+    assert env.roles()["g\\A"] == ("person", 0)
+    # scenery, or a friend's photos, in a subfolder: it looks like a category of two people now
+    env.faces = {}
+    for i in range(2):
+        env.file(f"g\\A\\more\\m{i}.jpg", *([person] if person else []))
+    env.analyse()
+    report = env.run()
+    roles = env.roles()
+    assert roles["g\\A"] == ("person", 1)
+    assert roles["g\\A\\trip"] == roles["g\\A\\more"] == ("content", 0)
+    assert roles["g"] == ("category", 0) and report.needs_check == 1
+    # the owner says so: not asked again
+    env.own("g\\A", "person")
+    env.run()
+    assert env.roles()["g\\A"] == ("person", 0)
+
+
+def test_the_folder_of_the_last_person_left_stays_a_category(env):
+    for i in range(4):
+        env.file(f"g\\sub\\A\\a{i}.jpg", "A")
+        env.file(f"g\\sub\\B\\b{i}.jpg", "B")
+        env.file(f"h\\C\\c{i}.jpg", "C")
+        env.file(f"h\\D\\d{i}.jpg", "D")
+    env.analyse()
+    env.run()
+    link(env)
+    env.conn.execute("UPDATE folders SET present=0 WHERE rel_dir IN ('g\\sub\\B', 'h\\D')")
+    env.conn.execute("UPDATE files SET present=0 WHERE rel_path LIKE 'g\\sub\\B%' OR rel_path LIKE 'h\\D%'")
+    env.run()
+    roles = env.roles()
+    assert roles["g\\sub\\A"] == roles["h\\C"] == ("person", 0)
+    assert roles[""] == roles["g"] == roles["g\\sub"] == roles["h"] == ("category", 0)
+
+
 def test_a_person_whose_faces_split_stays_a_person(env):
     # one person's folder whose faces fall into three groups (photos edited in two ways look like other faces), and
     # two photos of others: the largest group is far from cluster_majority, but no second group holds multi_share
