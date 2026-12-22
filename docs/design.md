@@ -229,7 +229,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | コマンド | 何をするか | 読む | 書く |
 |---|---|---|---|
 | `probe` | CUDA・モデルファイル・PyAV の確認。GPU 名・VRAM・各モデルの読み込み時間 | モデル | なし |
-| `scan [--roots 名前,...]` | ルートを歩いて `files` を NAS に合わせる。人物別ルートのフォルダの `folders` 行を作り、消えたフォルダは `present=0`。サイドカーは同じフォルダの写真・動画につなぐ（`x.jpg.xmp` は `x.jpg`、`x.xmp` は同じ名前の動画か写真、`x.ja.srt` のように言語の付いた字幕は `x`） | NAS | files（場所と指紋の列）, folders（行と present） |
+| `scan [--roots 名前,...]` | ルートを歩いて `files` を NAS に合わせる。人物別ルートのフォルダの `folders` 行を作り、消えたフォルダは `present=0`。ほかの場所へ動かされたファイル（エクスプローラーなどで）は、1 対 1 で中身が合えば元の行をそのまま使う。途中で止まった走査が残した行も、解析も判断もまだのものは次の走査でつなぐ（アプリが退避した行はつながない）。サイドカーは同じフォルダの写真・動画につなぐ（`x.jpg.xmp` は `x.jpg`、`x.xmp` は同じ名前の動画か写真、`x.ja.srt` のように言語の付いた字幕は `x`） | NAS | files（場所と指紋の列）, folders（行と present） |
 | `analyze [--file-ids <JSON>\|-] [--limit N]` | `analysis_state='pending'` を解析 | files, NAS | files（解析の列）, frames, faces, frame_vecs, face_vecs, feature_shards, thumbs/ |
 | `folder-stats` | 人物別ルートのフォルダの統計と、役割の推定（下記）。顔の特徴は `meta.face_model` のもの（`match-people` も同じ） | files, faces, face_vecs, 顔のシャード, folders | folders（統計と推定の列）, worker_runs |
 | `match-people [--what pre,pairs,outliers] [--scene]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`。`--scene` を付けると、比べられる顔のないファイルに場面の似ている人物も出す）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face_vecs, frame_vecs, シャード, folders, persons, verdicts | 上の 3 表, person_reps, worker_runs |

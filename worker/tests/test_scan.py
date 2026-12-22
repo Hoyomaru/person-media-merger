@@ -327,6 +327,77 @@ def test_image_without_hash_needs_same_name_and_mtime(tmp_path, conn, out):
     assert rows_[("P", "b.jpg")]["present"] == 0
 
 
+def test_a_file_moved_before_a_stopped_scan_is_joined_by_the_next(tmp_path, conn, out, monkeypatch):
+    r, p, s = two_roots(tmp_path)
+    put(p, "v.mp4", b"V" * 5000, mtime_ns=10**18)
+    put(p, os.path.join("a", "i.jpg"), b"img", mtime_ns=10**18)
+    put(p, "same.jpg", b"first", mtime_ns=10**18)
+    do_scan(conn, s, out)
+    ids = {k[1]: v["id"] for k, v in by_place(conn).items()}
+    conn.execute("INSERT INTO persons (id, name, created_at) VALUES (1, 'A', 't')")
+    conn.execute(
+        "INSERT INTO verdicts (kind, a_person, file_id, decided_at) VALUES ('member', 1, ?, 't')", (ids["v.mp4"],)
+    )
+    move(p, "v.mp4", r, os.path.join("x", "v.mp4"))
+    move(p, os.path.join("a", "i.jpg"), r, os.path.join("x", "i.jpg"))
+    # another file now stands where the moved one was: its row is marked gone
+    move(p, "same.jpg", r, os.path.join("x", "same.jpg"))
+    real = scan._join_moves
+
+    def stopped(*args):
+        raise Cancelled
+
+    monkeypatch.setattr(scan, "_join_moves", stopped)
+    with pytest.raises(Cancelled):
+        do_scan(conn, s, out)
+    monkeypatch.setattr(scan, "_join_moves", real)
+    assert not conn.in_transaction
+    put(p, "same.jpg", b"another one", mtime_ns=2 * 10**18)
+    rep = do_scan(conn, s, out)
+    rows_ = by_place(conn)
+    at = {k: v["id"] for k, v in rows_.items() if v["present"]}
+    for name, was in (("v.mp4", "v.mp4"), ("i.jpg", os.path.join("a", "i.jpg")), ("same.jpg", "same.jpg")):
+        assert at[("R", os.path.join("x", name))] == ids[was], name
+    assert at[("P", "same.jpg")] not in ids.values()
+    assert rep.moved == 3
+    assert min(rep.new, rep.missing) >= 0
+    # nothing more to join
+    again = do_scan(conn, s, out)
+    assert (again.moved, again.new, again.missing, again.changed) == (0, 0, 0, 0)
+
+
+def test_what_is_not_an_unfinished_move_stays_apart(tmp_path, conn, out):
+    """A retreated file's row is kept for the undo, and a row with anything of its own is no leftover."""
+    r, p, s = two_roots(tmp_path)
+    for name in ("retreated.mp4", "judged.mp4", "analysed.mp4"):
+        put(p, name, name.encode() * 500, mtime_ns=10**18)
+    do_scan(conn, s, out)
+    old = {k[1]: v["id"] for k, v in by_place(conn).items()}
+    conn.execute("UPDATE files SET present=0")
+    conn.execute(
+        "INSERT INTO move_log (batch, seq, action, file_id, src, dst, state, created_at, updated_at)"
+        " VALUES (1, 1, 'retreat', ?, 'a', 'b', 'done', 't', 't')",
+        (old["retreated.mp4"],),
+    )
+    for name in old:
+        move(p, name, r, name)
+    scan.scan_roots(conn, s, out.emit, CancelWatch(), [root for root in s.roots if root.name == "P"])
+    # as a stopped scan would have left them, then used
+    for name in old:
+        fp = conn.execute("SELECT fp FROM files WHERE id=?", (old[name],)).fetchone()[0]
+        path = os.path.join(str(r), name)
+        conn.execute(
+            "INSERT INTO files (root, rel_path, kind, size, mtime_ns, fp) VALUES ('R', ?, 'video', ?, ?, ?)",
+            (name, os.path.getsize(path), 10**18, fp),
+        )
+    new = {k[1]: v["id"] for k, v in by_place(conn).items() if k[0] == "R"}
+    conn.execute("INSERT INTO verdicts (kind, file_id, decided_at) VALUES ('skip', ?, 't')", (new["judged.mp4"],))
+    conn.execute("UPDATE files SET analysis_state='done' WHERE id=?", (new["analysed.mp4"],))
+    rep = do_scan(conn, s, out)
+    assert rep.moved == 0
+    assert {k[1]: v["id"] for k, v in by_place(conn).items() if k[0] == "R"} == new
+
+
 def test_two_copies_are_not_joined(tmp_path, conn, out):
     r, p, s = two_roots(tmp_path)
     put(p, "v.mp4", b"V" * 5000, mtime_ns=10**18)
