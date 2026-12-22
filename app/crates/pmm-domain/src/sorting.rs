@@ -12,6 +12,7 @@ use rusqlite::Connection;
 use pmm_core::config::{LookupSettings, RootKind, Settings};
 use pmm_core::paths::join;
 use pmm_db::sorting::{self, Candidate};
+use pmm_db::verdicts::{self, Says};
 use pmm_fs::{Action, Item, Sidecar};
 
 use crate::lookup::{Cand, FaceRow, Level, judge, next_candidate_folder, to_pre_rel};
@@ -98,6 +99,8 @@ pub struct SortIndex {
     best: HashMap<i64, FaceRow<i64>>,
     rows: HashMap<i64, Vec<FaceRow<i64>>>,
     same: HashMap<i64, Vec<i64>>,
+    /// the files with a face row the owner has said is not the person's: they have a face, though no row is left
+    faced: HashSet<i64>,
     /// the scene candidates of the files without a face, most alike first: shown, never counted
     scenes: HashMap<i64, Vec<SceneRow>>,
     under: HashMap<Key, Vec<i64>>,
@@ -167,6 +170,11 @@ impl SortIndex {
             .iter()
             .map(|r| (r.name.clone(), r.path.clone()))
             .collect();
+        // whom the owner has said a file is not: match-people leaves them out from its next run on, this from now
+        let said = verdicts::members(conn)?;
+        let (denied, candidates): (Vec<Candidate>, Vec<Candidate>) = sorting::candidates(conn)?
+            .into_iter()
+            .partition(|c| said.get(&(c.file_id, c.person_id)) == Some(&Says::NotMember));
         let mut ix = SortIndex::build(
             roots,
             places,
@@ -174,11 +182,16 @@ impl SortIndex {
                 .into_iter()
                 .map(|f| (f.id, f.root, f.rel_path, f.analysed))
                 .collect(),
-            sorting::candidates(conn)?,
+            candidates,
             persons,
             settings.lookup,
         );
-        ix.set_skipped(pmm_db::verdicts::skipped(conn)?);
+        ix.faced = denied
+            .iter()
+            .filter(|c| c.via == "face")
+            .map(|c| c.file_id)
+            .collect();
+        ix.set_skipped(verdicts::skipped(conn)?);
         ix.set_unchecked(sorting::unchecked_folders(conn)?);
         Ok(ix)
     }
@@ -435,7 +448,21 @@ impl SortIndex {
 
     /// The file has a face that was matched against the persons.
     pub fn has_face(&self, file: i64) -> bool {
-        self.best.contains_key(&file)
+        self.best.contains_key(&file) || self.faced.contains(&file)
+    }
+
+    /// Whether `person` is a candidate of the file, by a face, the same content or the scene.
+    pub fn is_candidate(&self, file: i64, person: i64) -> bool {
+        let of = |rows: Option<&Vec<FaceRow<i64>>>| {
+            rows.is_some_and(|r| r.iter().any(|r| r.person == person))
+        };
+        self.best.get(&file).is_some_and(|r| r.person == person)
+            || of(self.rows.get(&file))
+            || self.same.get(&file).is_some_and(|p| p.contains(&person))
+            || self
+                .scenes
+                .get(&file)
+                .is_some_and(|r| r.iter().any(|r| r.person == person))
     }
 
     /// The file has no face, but a person by the scene.

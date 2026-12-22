@@ -9,7 +9,8 @@
 //! with the two pictures most alike. It is a hint: `J`/`K`, 「候補あり」 and 「残り」 go as if it were not there.
 //!
 //! Keys (the tree has the focus): the tree's (`↑` `↓` `←` `→` …), `1` `2` `3` move to that candidate,
-//! `J`/`K` the next / previous folder with a candidate, `S` passes the folder over (again: takes it back),
+//! `D` then `1` `2` `3`: that candidate is not who the files are (they are not offered for them again; `D` or
+//! `Esc` lets it be), `J`/`K` the next / previous folder with a candidate, `S` passes the folder over (again: takes it back),
 //! `F` whether the files without a face go too, `L` 「残り」 (only what has no candidate), `Ctrl+Z` takes back
 //! the move just made (later, the newest operation still in effect, as on 「記録」), `/` finds a person by name to move to, `N` makes a new person (a name, then the
 //! category folder to make its folder in), `A` chooses every file (a click chooses one, `Ctrl`+click more; a
@@ -30,7 +31,7 @@ use pmm_domain::sorting::{SortIndex, View, ViewKind};
 
 use crate::faces::FaceCache;
 use crate::picker::{Choice, NO_PLACES, Picker, PickerEvent, places};
-use crate::session::Session;
+use crate::session::{Session, Written};
 use crate::theme;
 use crate::thumb_grid::{Badge, GridEvent, ThumbGrid};
 use crate::tree::{Tree, TreeNode};
@@ -156,6 +157,8 @@ pub struct SortScreen {
     picker: Option<Asking>,
     /// `Space`: the clicked file is shown large
     large: bool,
+    /// `D`: the next `1` `2` `3` (or click) says the files are not that candidate's, and moves nothing
+    denying: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -228,6 +231,7 @@ impl SortScreen {
             offer_shown: false,
             picker: None,
             large: false,
+            denying: false,
             _subs: subs,
         };
         s.rebuild(cx);
@@ -289,8 +293,11 @@ impl SortScreen {
             }
         });
         // follow_tree runs from the observer too; the view must change even when the node number did not
+        let denying = self.denying;
         self.key = None;
         self.follow_tree(cx);
+        // the same folder read again: what was asked with `D` still stands (else the next `1` would move files)
+        self.denying = denying && self.key == keep;
     }
 
     /// Shows the folder of the selected row.
@@ -306,6 +313,7 @@ impl SortScreen {
             None => empty_view(),
         };
         self.key = key;
+        self.denying = false;
         self.show_files(&index, cx);
         if self.shown.is_empty() {
             self.large = false;
@@ -412,6 +420,52 @@ impl SortScreen {
         };
         self.session
             .update(cx, |s, cx| s.sort_move(files, person, cx));
+    }
+
+    pub fn denying(&self) -> bool {
+        self.denying
+    }
+
+    /// `D`: asks which candidate is not who the files are, or lets it be.
+    pub fn toggle_deny(&mut self, cx: &mut Context<Self>) {
+        self.denying =
+            !self.denying && self.view.kind == ViewKind::Ready && !self.view.cands.is_empty();
+        cx.notify();
+    }
+
+    /// `1` `2` `3` and a click on a candidate: moves the files there, or, after `D`, says they are not theirs.
+    pub fn choose(&mut self, n: usize, cx: &mut Context<Self>) {
+        if self.denying {
+            self.deny(n, cx);
+        } else {
+            self.move_to(n, cx);
+        }
+    }
+
+    /// The files (the chosen ones, or, when none is, those shown that have the `n`th candidate) are not that person's.
+    fn deny(&mut self, n: usize, cx: &mut Context<Self>) {
+        let Some(person) = self.view.cands.get(n).map(|c| c.person) else {
+            return; // no such candidate: still asked
+        };
+        self.denying = false;
+        cx.notify();
+        let index = self.session.read(cx).index.clone();
+        let chosen = self.grid.read(cx).selected_items();
+        let files: Vec<i64> = if chosen.is_empty() {
+            let of = |f: &i64| index.is_candidate(*f, person);
+            self.shown.iter().copied().filter(of).collect()
+        } else {
+            chosen.into_iter().map(i64::from).collect()
+        };
+        if files.is_empty() {
+            return;
+        }
+        let who = index
+            .person(person)
+            .map_or_else(|| format!("人物 {person}"), |p| p.name.clone());
+        self.session.update(cx, |s, cx| {
+            s.decide(Written::NotMember { files, person, who }, cx)
+        });
     }
 
     /// `/`: find a person by name to move the files to.
@@ -631,8 +685,10 @@ impl SortScreen {
             (false, "a") => self.select_all(cx),
             (false, "1" | "2" | "3") => {
                 let n: usize = k.key.parse().unwrap_or(1);
-                self.move_to(n - 1, cx);
+                self.choose(n - 1, cx);
             }
+            (false, "d") => self.toggle_deny(cx),
+            (false, "escape") if self.denying => self.toggle_deny(cx),
             (false, "j") => self.step(true, cx),
             (false, "k") => self.step(false, cx),
             (false, "s") => self.skip(cx),
@@ -670,7 +726,8 @@ impl SortScreen {
         if !has_dest {
             detail.push("移す先なし".to_owned());
         }
-        let enabled = !busy && has_dest;
+        let denying = self.denying;
+        let enabled = !busy && (has_dest || denying);
         let pair = crate::faces::pair_boxes(&self.faces, c, FACE_SHOWN, cx);
         div()
             .id(("sort-cand", i))
@@ -683,12 +740,14 @@ impl SortScreen {
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .hover(|h| h.bg(theme::selected()))
-                    .on_click(cx.listener(move |w, _, _, cx| w.move_to(i, cx)))
+                    .on_click(cx.listener(move |w, _, _, cx| w.choose(i, cx)))
             })
             .child(
                 div()
                     .w(px(14.))
-                    .text_color(if enabled {
+                    .text_color(if enabled && denying {
+                        theme::warn()
+                    } else if enabled {
                         theme::accent()
                     } else {
                         theme::dim()
@@ -794,6 +853,7 @@ impl Render for SortScreen {
             .enumerate()
             .map(|(i, c)| self.cand_row(i, c, busy, cx))
             .collect();
+        let (denying, has_cands) = (self.denying, !v.cands.is_empty());
         let rest = self.rest;
         let faceless = self.with_faceless;
         let chosen = self.grid.read(cx).selected_items().len();
@@ -903,7 +963,23 @@ impl Render for SortScreen {
                             .when_some(blocked, |d, why| {
                                 d.child(div().text_xs().text_color(theme::warn()).child(why))
                             })
+                            .when(denying, |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::warn())
+                                        .child("この人ではない候補を 1 2 3 で選んでください（動かしません。Esc でやめる）"),
+                                )
+                            })
                             .children(cands)
+                            .when(has_cands, |d| {
+                                d.child(theme::button(
+                                    "deny",
+                                    if denying { "やめる (Esc)" } else { "この人ではない (D)" },
+                                    true,
+                                    cx.listener(|w, _, _, cx| w.toggle_deny(cx)),
+                                ))
+                            })
                             .child(div().flex_1())
                             .when_some(offer, |d, _| {
                                 d.child(theme::button(
@@ -918,6 +994,7 @@ impl Render for SortScreen {
             .child(theme::key_hints(&[
                 ("↑↓←→", "木"),
                 ("1 2 3", "候補へ移す"),
+                ("D 1 2 3", "この人ではない"),
                 ("J K", "次・前の候補ありフォルダ"),
                 ("S", "見送る"),
                 ("F", "顔のないファイルも"),

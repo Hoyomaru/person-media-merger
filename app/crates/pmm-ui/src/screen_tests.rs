@@ -1158,6 +1158,74 @@ fn the_sort_screen_moves_steps_passes_over_and_shows_the_rest() {
 }
 
 #[test]
+fn d_says_the_files_are_not_a_candidates_and_ctrl_z_takes_it_back() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = sort_screen_with(&mut app, "sort-deny", |t, parts| {
+        std::fs::create_dir_all(t.nas().join("人物別").join("佐藤")).unwrap();
+        parts
+            .db
+            .execute_batch(
+                "INSERT INTO persons (id, name, created_at) VALUES (2, '佐藤', 't');
+                 INSERT INTO match_candidates VALUES (1, 2, 2, 0.7, 'face', NULL, NULL, 1);",
+            )
+            .unwrap();
+    });
+    let shoot = t.nas().join("Pre").join("撮影");
+    let cands = |win: &TestAppWindow<SortScreen>| -> Vec<(i64, usize)> {
+        win.read(|w, _| {
+            let c = w.view().cands.iter();
+            c.map(|c| (c.person, c.n_files)).collect()
+        })
+    };
+    let said = |app: &TestApp| -> Vec<(i64, i64)> {
+        app.read(|cx| {
+            let ro = s.read(cx).ro();
+            let said = pmm_db::verdicts::members(&ro.lock().unwrap()).unwrap();
+            let mut v: Vec<(i64, i64)> = said.into_keys().collect();
+            v.sort_unstable();
+            v
+        })
+    };
+    win.simulate_keystrokes("j j");
+    assert_eq!(sort_folder(&win).as_deref(), Some("撮影"));
+    assert_eq!(cands(&win)[0].0, 1);
+
+    // Esc lets it be; a folder read again meanwhile does not turn the next 1 into a move
+    win.simulate_keystrokes("d");
+    assert!(win.read(|w, _| w.denying()));
+    win.draw();
+    win.simulate_keystrokes("escape");
+    assert!(!win.read(|w, _| w.denying()));
+    win.simulate_keystrokes("d");
+    app.update(|cx| s.update(cx, |s, cx| s.reload(cx)));
+    app.run_until_parked();
+    assert!(win.read(|w, _| w.denying()));
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(shoot.join("a.jpg").is_file() && shoot.join("b.jpg").is_file());
+    assert_eq!(said(&app), [(1, 1), (2, 1)]);
+    let note = app.read(|cx| s.read(cx).note.clone().unwrap().text);
+    assert!(note.contains("2 件を「山田 ではない」"), "{note}");
+    // gone at once, before match-people runs again; the files still have their faces
+    assert_eq!(cands(&win), [(2, 1)]);
+    win.read(|w, _| assert_eq!((w.view().n_face, w.view().n_faceless), (2, 0)));
+    assert!(!win.read(|w, _| w.denying()));
+
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert_eq!(said(&app), []);
+    assert_eq!(cands(&win)[0].0, 1);
+
+    // only the chosen file; another folder ends the asking
+    win.update(|w, _, cx| w.grid.update(cx, |g, cx| g.click(0, false, cx)));
+    win.simulate_keystrokes("d 1");
+    app.run_until_parked();
+    assert_eq!(said(&app), [(1, 1)]);
+    win.simulate_keystrokes("d j");
+    assert!(!win.read(|w, _| w.denying()));
+}
+
+#[test]
 fn the_rest_shows_every_file_of_a_folder_without_a_decisive_candidate() {
     let mut app = TestApp::new();
     let (_t, _s, mut win) = sort_screen_with(&mut app, "rest-split", |t, parts| {
