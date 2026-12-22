@@ -418,6 +418,7 @@ fn the_record_lists_operations_and_undoes_the_chosen_one() {
         r
     });
     win.draw();
+    app.run_until_parked();
     win.read(|r, cx| {
         assert_eq!(r.batches().len(), 1);
         let b = r.selected_batch().unwrap();
@@ -447,7 +448,9 @@ fn the_record_lists_operations_and_undoes_the_chosen_one() {
         .unwrap();
     }
     win.update(|r, _, cx| r.reload(cx));
-    win.simulate_keystrokes("down");
+    app.run_until_parked();
+    win.simulate_keystrokes("home down");
+    app.run_until_parked();
     win.read(|r, cx| {
         assert_eq!(r.selected_batch().unwrap().batch, 1);
         assert_eq!(r.blockers(), [2]);
@@ -469,6 +472,7 @@ fn the_record_lists_operations_and_undoes_the_chosen_one() {
             .unwrap();
     }
     win.update(|r, _, cx| r.reload(cx));
+    app.run_until_parked();
     win.simulate_keystrokes("u");
     app.run_until_parked();
     assert!(t.nas().join("Pre").join("撮影").join("b.jpg").is_file());
@@ -477,6 +481,33 @@ fn the_record_lists_operations_and_undoes_the_chosen_one() {
         assert_eq!(b.n_done + b.n_undo_failed, 0, "{b:?}");
         assert_eq!(r.can_undo(cx).unwrap_err(), "戻すものがありません");
     });
+}
+
+#[test]
+fn ctrl_z_on_the_record_goes_on_past_a_folder_that_had_to_stay() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "record-ctrl-z");
+    let mut w = watch(&mut app, &s, &t);
+    w.simulate_keystrokes("1");
+    app.run_until_parked();
+    let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+    c.execute(
+        "INSERT INTO move_log (batch, seq, action, src, dst, state, error, reason, created_at, updated_at) \
+         VALUES (2, 1, 'mkdir', 'x', 'x', 'undo_failed', 'not empty', 'sort', 't', 't')",
+        [],
+    )
+    .unwrap();
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| {
+        let r = RecordScreen::new(s2, cx);
+        window.focus(&r.focus_handle(cx), cx);
+        r
+    });
+    app.run_until_parked();
+    win.draw();
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert!(t.nas().join("Pre").join("撮影").join("a.jpg").is_file());
 }
 
 #[test]
@@ -2362,7 +2393,9 @@ fn the_record_reads_afresh_when_shown_again() {
     let mut win = app.open_window(move |window, cx| MainWindow::new(s, window, cx));
     win.draw();
     win.simulate_keystrokes("ctrl-8");
+    app.run_until_parked();
     win.simulate_keystrokes("down");
+    app.run_until_parked();
     win.read(|m, cx| {
         let r = m.record.read(cx);
         assert_eq!(r.selected_batch().unwrap().batch, 1);
@@ -2372,6 +2405,7 @@ fn the_record_reads_afresh_when_shown_again() {
         .unwrap();
     win.simulate_keystrokes("ctrl-9");
     win.simulate_keystrokes("ctrl-8");
+    app.run_until_parked();
     win.read(|m, cx| {
         let r = m.record.read(cx);
         assert_eq!(r.batches().len(), 1);

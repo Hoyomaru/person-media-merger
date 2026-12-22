@@ -146,13 +146,18 @@ pub fn batches(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<Batch>> 
     .collect()
 }
 
-/// The newest operation with a step still in effect (done, or an undo that failed): what `Ctrl+Z` takes back.
+/// The newest operation with a step still `done`, or whose undo stopped half way: what `Ctrl+Z` takes back. One whose
+/// undo was tried to the end is passed over, though a step of it could not be undone (a folder something came into
+/// since): trying it again and again would never get to the one before. 「記録」 can still try it.
 pub fn newest_in_effect(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    use rusqlite::OptionalExtension;
     conn.query_row(
-        "SELECT MAX(batch) FROM move_log WHERE state IN ('done', 'undo_failed')",
-        [],
+        "SELECT batch FROM move_log WHERE state = 'done' OR (state = 'undo_failed' AND error = ?1) \
+         ORDER BY batch DESC LIMIT 1",
+        [pmm_core::UNDOING],
         |r| r.get(0),
     )
+    .optional()
 }
 
 /// One step of an operation (a `move_log` row).

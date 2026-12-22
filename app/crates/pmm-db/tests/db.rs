@@ -335,6 +335,26 @@ fn the_record_by_operation() {
     assert_eq!((planned[0].batch, planned[0].seq), (2, 2));
 }
 
+#[test]
+fn ctrl_z_passes_over_an_operation_whose_undo_was_tried() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    pmm_db::create_schema(&mut conn).unwrap();
+    assert_eq!(reads::newest_in_effect(&conn).unwrap(), None);
+    add_step(&conn, 1, 1, "done", "sort", "t");
+    add_step(&conn, 2, 1, "undo_failed", "sort", "t"); // the folder it made, not empty any more
+    add_step(&conn, 2, 2, "undone", "sort", "t");
+    add_step(&conn, 3, 1, "failed", "sort", "t");
+    add_step(&conn, 4, 1, "planned", "sort", "t");
+    assert_eq!(reads::newest_in_effect(&conn).unwrap(), Some(1));
+    // its undo stopped there: it goes on first
+    conn.execute(
+        "UPDATE move_log SET error = ?1 WHERE batch = 2 AND seq = 1",
+        [pmm_core::UNDOING],
+    )
+    .unwrap();
+    assert_eq!(reads::newest_in_effect(&conn).unwrap(), Some(2));
+}
+
 // ---------------------------------------------------------------- backups (M3 plan 3.0a)
 
 fn names_in(dir: &Path) -> Vec<String> {

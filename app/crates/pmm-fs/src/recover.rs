@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use rusqlite::{Connection, params};
 
+use pmm_core::UNDOING;
 use pmm_core::config::Settings;
 use pmm_core::paths::path_key;
 
@@ -40,10 +41,6 @@ impl Unsure {
 }
 
 const STOPPED: &str = "途中で止まりました";
-
-/// `move_log.error` of the one step an undo is taking back right now, written (with `undo_failed`) before its file
-/// moves. Still there afterwards: the undo stopped in the middle of that step.
-pub const UNDOING: &str = "戻している途中です";
 
 /// Why the disk cannot tell where a file is, when it is not there to be asked.
 pub(crate) const NO_ANSWER: &str = "ディスク（NAS）が答えません";

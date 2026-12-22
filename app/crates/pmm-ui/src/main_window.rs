@@ -128,6 +128,9 @@ impl MainWindow {
             Screen::People | Screen::Pairs | Screen::Outliers | Screen::Search
         );
         self.everyone.update(cx, |e, cx| e.set_shown(needed, cx));
+        if screen != Screen::Record {
+            self.record.update(cx, |r, _| r.hide());
+        }
         let focus = match screen {
             Screen::Sort => self.sort.focus_handle(cx),
             Screen::People => self.people.focus_handle(cx),

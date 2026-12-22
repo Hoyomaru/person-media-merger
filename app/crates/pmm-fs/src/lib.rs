@@ -42,7 +42,8 @@ pub use plan::{
     Contents, FileRow, Item, Plan, Refused, Sidecar, Step, plan_contents, plan_dir, plan_moves,
     sidecar_name,
 };
-pub use recover::{UNDOING, Unsure, recover_planned, unsettled};
+pub use pmm_core::UNDOING;
+pub use recover::{Unsure, recover_planned, unsettled};
 pub use run::{begin, run};
 pub use undo::{UndoError, UndoReport, blockers, undo};
 
