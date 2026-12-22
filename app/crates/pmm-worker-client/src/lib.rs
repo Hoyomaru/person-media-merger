@@ -12,10 +12,13 @@
 //!   screen.
 //! - A line off the protocol is counted and otherwise ignored; it never ends the reading.
 //! - [`Queue`] runs workers one per slot (GPU, files, CPU), the others waiting (design doc 5.4).
+//! - [`Server`] is the resident `serve`: requests on stdin, each answered by a `reply` line (design doc
+//!   4.5). The queue keeps it in the GPU slot and stops it when a GPU job is to start.
 
 mod job;
 pub mod protocol;
 pub mod queue;
+pub mod server;
 
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -27,8 +30,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-pub use protocol::{Bye, ByeStatus, ErrorLine, Hello, Item, Level, Line, Phase, Progress};
+pub use protocol::{Bye, ByeStatus, ErrorLine, Hello, Item, Level, Line, Phase, Progress, Reply};
 pub use queue::{Hold, JobId, JobView, Queue, Slot, Spec, Status};
+pub use server::{ServeError, Server};
 
 use job::Job;
 
@@ -48,6 +52,8 @@ pub struct Options {
     pub cancel_grace: Duration,
     /// Called (on a reading thread) after every change, e.g. to wake the screen.
     pub on_change: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called (on the stdout thread) with every `reply` line, which is not kept in the state.
+    pub on_reply: Option<Arc<dyn Fn(Reply) + Send + Sync>>,
 }
 
 impl Default for Options {
@@ -56,6 +62,7 @@ impl Default for Options {
             stderr_log: None,
             cancel_grace: Duration::from_secs(10),
             on_change: None,
+            on_reply: None,
         }
     }
 }
@@ -132,6 +139,8 @@ pub struct State {
     pub bye: Option<Bye>,
     /// Every line read, good or bad.
     pub lines: u64,
+    /// The `reply` lines among them (handed to [`Options::on_reply`]).
+    pub replies: u64,
     pub bad_lines: u64,
     /// Why the last bad line was not taken.
     pub last_bad: Option<String>,
@@ -151,8 +160,8 @@ impl State {
             Line::Result(r) => self.result = Some(r),
             Line::Error(e) => self.error = Some(e),
             Line::Bye(b) => self.bye = Some(b),
-            // only `serve` writes them, and a command run here is never `serve` (M4 plan 4.10 reads them)
-            Line::Reply(_) => {}
+            // handed to Options::on_reply by read_stdout
+            Line::Reply(_) => self.replies += 1,
         }
     }
 }
@@ -163,6 +172,7 @@ struct Shared {
     version: AtomicU64,
     killed: AtomicBool,
     on_change: Option<Arc<dyn Fn() + Send + Sync>>,
+    on_reply: Option<Arc<dyn Fn(Reply) + Send + Sync>>,
 }
 
 impl Shared {
@@ -209,6 +219,7 @@ impl Worker {
             version: AtomicU64::new(0),
             killed: AtomicBool::new(false),
             on_change: opts.on_change,
+            on_reply: opts.on_reply,
         });
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("piped");
@@ -308,6 +319,18 @@ impl Worker {
         });
     }
 
+    /// Writes one line (a newline is added) on the worker's stdin. Fails when the worker is gone.
+    pub fn send(&self, line: &[u8]) -> io::Result<()> {
+        let mut stdin = self.stdin.lock().unwrap();
+        let Some(stdin) = stdin.as_mut() else {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        };
+        stdin
+            .write_all(line)
+            .and_then(|()| stdin.write_all(b"\n"))
+            .and_then(|()| stdin.flush())
+    }
+
     /// Ends the worker and everything it started now.
     pub fn kill(&self) {
         if self.exit().is_none() {
@@ -356,6 +379,10 @@ fn read_stdout(stdout: impl Read, shared: &Shared) {
         let Ok(raw) = raw else { break };
         // Parse outside the lock; the screen only ever takes it briefly.
         let parsed = protocol::parse_line(&raw);
+        let reply = match &parsed {
+            Ok(Line::Reply(r)) => Some(r.clone()),
+            _ => None,
+        };
         shared.change(|s| {
             s.lines += 1;
             match parsed {
@@ -366,6 +393,9 @@ fn read_stdout(stdout: impl Read, shared: &Shared) {
                 }
             }
         });
+        if let (Some(r), Some(cb)) = (reply, &shared.on_reply) {
+            cb(r);
+        }
     }
 }
 

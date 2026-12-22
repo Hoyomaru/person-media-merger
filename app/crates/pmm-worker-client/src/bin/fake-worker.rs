@@ -9,6 +9,14 @@
 //!   fake-worker crash           hello and some progress, then exit 1 without a bye
 //!   fake-worker bad             good lines mixed with lines off the protocol; exit 0
 //!   fake-worker sleep           sleeps 60 s
+//!   fake-worker serve           hello with ready, then answers the requests on stdin, one at a time:
+//!                                 echo   {"params": <its params>, "pid": <its pid>}
+//!                                 slow   the same after params.ms milliseconds
+//!                                 refuse an error reply "作り物の誤りです"
+//!                                 mute   no reply
+//!                                 die    an error line, then exit 1 without a bye
+//!                                 shutdown, {"t":"cancel"} or the end of stdin: result and bye, exit 0
+//!   fake-worker serve-fails     hello, then an error line and bye, exit 5 (the DB's version is wrong)
 
 use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
@@ -41,6 +49,70 @@ fn bye(status: &str) {
     out(&format!(
         r#"{{"v":1,"t":"bye","ts":"TS","status":"{status}","elapsed_s":0.1}}"#
     ));
+}
+
+fn reply(id: &serde_json::Value, body: serde_json::Value) {
+    let mut line = serde_json::json!({"v": 1, "t": "reply", "ts": TS, "id": id});
+    let (serde_json::Value::Object(l), serde_json::Value::Object(b)) = (&mut line, body) else {
+        unreachable!("both are objects");
+    };
+    l.extend(b);
+    out(&line.to_string());
+}
+
+fn serve() {
+    out(&format!(
+        r#"{{"v":1,"t":"hello","ts":"TS","cmd":"serve","run_id":null,"worker_version":"0.0.0-fake","schema_version":"1","pid":{},"ready":true}}"#,
+        std::process::id()
+    ));
+    let mut requests = 0;
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
+            reply(
+                &serde_json::Value::Null,
+                serde_json::json!({"error": {"message": "読めない要求です"}}),
+            );
+            continue;
+        };
+        if msg["t"] == "cancel" {
+            break;
+        }
+        requests += 1;
+        let id = &msg["id"];
+        let params = msg.get("params").cloned().unwrap_or_default();
+        let echo = serde_json::json!({"result": {"params": params, "pid": std::process::id()}});
+        match msg["method"].as_str().unwrap_or("") {
+            "echo" => reply(id, echo),
+            "slow" => {
+                std::thread::sleep(Duration::from_millis(params["ms"].as_u64().unwrap_or(0)));
+                reply(id, echo);
+            }
+            "refuse" => reply(
+                id,
+                serde_json::json!({"error": {"message": "作り物の誤りです"}}),
+            ),
+            "mute" => {}
+            "die" => {
+                out(
+                    r#"{"v":1,"t":"error","ts":"TS","code":1,"kind":"internal","message":"作り物が落ちました","detail":"fake"}"#,
+                );
+                std::process::exit(1);
+            }
+            "shutdown" => {
+                reply(id, serde_json::json!({"result": {}}));
+                break;
+            }
+            other => reply(
+                id,
+                serde_json::json!({"error": {"message": format!("知らない要求です: {other}")}}),
+            ),
+        }
+    }
+    out(&format!(
+        r#"{{"v":1,"t":"result","ts":"TS","requests":{requests}}}"#
+    ));
+    bye("done");
 }
 
 fn main() {
@@ -132,6 +204,15 @@ fn main() {
             bye("done");
         }
         "sleep" => std::thread::sleep(Duration::from_secs(60)),
+        "serve" => serve(),
+        "serve-fails" => {
+            hello("serve");
+            out(
+                r#"{"v":1,"t":"error","ts":"TS","code":5,"kind":"db","message":"DB の版が合いません","detail":"fake"}"#,
+            );
+            bye("failed");
+            std::process::exit(5);
+        }
         other => {
             eprintln!("fake-worker: unknown mode {other}");
             std::process::exit(4);

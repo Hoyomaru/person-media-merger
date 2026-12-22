@@ -11,6 +11,11 @@
 //!
 //! A thread of the queue's own starts the jobs, so a job ends and the next one starts even when nobody
 //! looks. [`Queue::version`] changes with every change, the jobs' own progress included.
+//!
+//! The resident `serve` ([`Queue::server`]) takes the GPU slot too, but it gives way: when a GPU job
+//! waits, the queue stops it, and the job starts once it has ended. It is started again by the next
+//! search after the slot is free (design doc 4.5, M4 plan 4.10). It is not a job: [`Queue::jobs`] does
+//! not list it.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -20,7 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use crate::{Exit, Options, Worker};
+use crate::{Exit, Options, ServeError, Server, Worker};
 
 /// How many ended jobs are kept.
 pub const ENDED_KEPT: usize = 20;
@@ -148,6 +153,8 @@ struct Inner {
     /// newest first
     ended: VecDeque<JobView>,
     held: [bool; 3],
+    /// the resident `serve`, in the GPU slot, until it has ended
+    server: Option<Arc<Server>>,
     /// something changed that may let a job end or start
     dirty: bool,
     closed: bool,
@@ -155,7 +162,20 @@ struct Inner {
 
 impl Inner {
     fn taken(&self, slot: Slot) -> bool {
-        self.held[slot.index()] || self.running.iter().any(|r| r.slot == slot)
+        self.held[slot.index()]
+            || self.running.iter().any(|r| r.slot == slot)
+            || (slot == Slot::Gpu && self.server.is_some())
+    }
+
+    /// The label of what keeps the GPU slot from a new `serve`: a job running or waiting, or a hold.
+    fn gpu_busy(&self) -> Option<String> {
+        if let Some(r) = self.running.iter().find(|r| r.slot == Slot::Gpu) {
+            return Some(r.label.clone());
+        }
+        if let Some(w) = self.waiting.iter().find(|w| w.spec.slot == Slot::Gpu) {
+            return Some(w.spec.label.clone());
+        }
+        self.held[Slot::Gpu.index()].then(|| "ほかの作業".to_string())
     }
 
     fn end(&mut self, view: JobView) {
@@ -294,7 +314,40 @@ impl Queue {
         })
     }
 
-    /// Whether a job runs in `slot` or it is held.
+    /// The resident `serve`, started from `spec` (its slot is not looked at) if none runs. A GPU job
+    /// running or waiting, or a hold of the GPU slot, keeps it from starting: [`ServeError::Busy`]. One
+    /// that is being stopped for a waiting job counts as that job.
+    pub fn server(&self, spec: &Spec) -> Result<Arc<Server>, ServeError> {
+        let mut g = self.shared.lock();
+        if let Some(label) = g.gpu_busy() {
+            return Err(ServeError::Busy(label));
+        }
+        if let Some(s) = &g.server {
+            if s.worker().exit().is_none() {
+                if s.is_ending() {
+                    return Err(ServeError::Ended("止めているところです".into()));
+                }
+                return Ok(s.clone());
+            }
+            // it ended and the queue's thread has not taken it out yet: start the next one now
+            g.server = None;
+        }
+        let mut cmd = Command::new(&spec.program);
+        cmd.args(&spec.args);
+        let server = Server::start(cmd, options(spec, Arc::downgrade(&self.shared)))
+            .map_err(|e| ServeError::NotStarted(e.to_string()))?;
+        let server = Arc::new(server);
+        g.server = Some(server.clone());
+        self.shared.changed(&mut g);
+        Ok(server)
+    }
+
+    /// The resident `serve`, if one runs (or is ending).
+    pub fn running_server(&self) -> Option<Arc<Server>> {
+        self.shared.lock().server.clone()
+    }
+
+    /// Whether a job runs in `slot` (for the GPU slot, also `serve`) or it is held.
     pub fn taken(&self, slot: Slot) -> bool {
         self.shared.lock().taken(slot)
     }
@@ -330,14 +383,18 @@ impl Queue {
 impl Drop for Queue {
     /// Ends the queue's thread and the running jobs; the waiting ones never start.
     fn drop(&mut self) {
-        let workers: Vec<_> = {
+        let (workers, server): (Vec<_>, _) = {
             let mut g = self.shared.lock();
             g.closed = true;
             self.shared.wake.notify_all();
-            g.running.iter().map(|r| r.worker.clone()).collect()
+            let workers = g.running.iter().map(|r| r.worker.clone()).collect();
+            (workers, g.server.take())
         };
         for w in workers {
             w.kill();
+        }
+        if let Some(s) = server {
+            s.worker().kill();
         }
     }
 }
@@ -395,14 +452,30 @@ fn pump(shared: &Arc<Shared>) {
             return;
         }
         g.dirty = false;
-        advance(&mut g, &weak);
+        let stop = advance(&mut g, &weak);
         drop(g);
+        // Outside the lock: the worker tells of the change on this thread, and that takes the lock.
+        if let Some(s) = stop {
+            s.stop();
+        }
         shared.bump();
     }
 }
 
-/// Moves ended jobs to the ended list and starts the first waiting job of each free slot.
-fn advance(g: &mut Inner, weak: &Weak<Shared>) {
+/// Moves ended jobs to the ended list and starts the first waiting job of each free slot. Returns the
+/// `serve` to stop, when a GPU job waits for it.
+fn advance(g: &mut Inner, weak: &Weak<Shared>) -> Option<Arc<Server>> {
+    if g.server
+        .as_ref()
+        .is_some_and(|s| s.worker().exit().is_some())
+    {
+        g.server = None;
+    }
+    let stop = g
+        .server
+        .as_ref()
+        .filter(|s| !s.is_ending() && g.waiting.iter().any(|w| w.spec.slot == Slot::Gpu))
+        .cloned();
     let mut i = 0;
     while i < g.running.len() {
         match g.running[i].worker.exit() {
@@ -443,25 +516,29 @@ fn advance(g: &mut Inner, weak: &Weak<Shared>) {
             }
         }
     }
+    stop
 }
 
 fn start(spec: &Spec, weak: Weak<Shared>) -> std::io::Result<Worker> {
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args);
+    Worker::start(cmd, options(spec, weak))
+}
+
+/// `spec`'s options, with every change waking the queue's thread.
+fn options(spec: &Spec, weak: Weak<Shared>) -> Options {
     let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         if let Some(sh) = weak.upgrade() {
             let mut g = sh.lock();
             sh.changed(&mut g);
         }
     });
-    Worker::start(
-        cmd,
-        Options {
-            stderr_log: spec.stderr_log.clone(),
-            cancel_grace: spec.cancel_grace,
-            on_change: Some(on_change),
-        },
-    )
+    Options {
+        stderr_log: spec.stderr_log.clone(),
+        cancel_grace: spec.cancel_grace,
+        on_change: Some(on_change),
+        on_reply: None,
+    }
 }
 
 #[cfg(test)]
