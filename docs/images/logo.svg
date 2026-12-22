@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 560" width="640" height="560">
+  <!-- pmm のロゴ（1 人に 1 フォルダ）。docs/images/banner.png の右の印と同じ形。斜めの線はすべて 45 度 -->
+  <path fill="none" stroke="#ffffff" stroke-width="60" stroke-linejoin="miter" d="M30 30 H238 L308 100 H610 V530 H30 Z"/>
+  <circle fill="#ffffff" cx="320" cy="242" r="66"/>
+  <path fill="#ffffff" d="M178 440 V404 L250 332 H390 L462 404 V440 Z"/>
+</svg>

@@ -1,19 +1,26 @@
+![pmm — 1 人に、1 フォルダ。](docs/images/banner.png)
+
 # person-media-merger（pmm）
 
-人物ごとに分けた写真・動画のフォルダ（NAS 上）を整理する、自分用の Windows アプリです。写真と動画から顔を見つけ、似ている人物を候補に出し、1 人 1 フォルダにまとめます。**写真・動画を消すことはありません。** 移動はすべて記録され、取り消せます。何をどこへ移すかは、必ず持ち主が決めます。
+A Windows app that sorts a private photo and video collection into one folder per person, by face.
 
-何のためのものかは [PRODUCT.md](PRODUCT.md)、作りは [docs/design.md](docs/design.md)、文書の一覧は [docs/README.md](docs/README.md) にあります。
+人物ごとに分けた写真・動画のフォルダ（NAS 上）を整理する、自分用の Windows アプリです。写真と動画から顔を見つけ、似ている人物を候補に出し、1 人 1 フォルダにまとめます。
+
+![pmm の振り分けの画面。左に振り分ける場所、中央に写真と動画、右に似ている人物の候補が 3 人、顔を並べて出る（人物も写真もすべて作り物）](docs/images/sort.png)
+
+## 何ができるか
+
+- **振り分け**：新しい写真・動画に似ている人物を 3 人まで出し、`1` `2` `3` のキー 1 つでその人のフォルダへ移す
+- **小窓**：エクスプローラーで開いているフォルダに合わせて候補を出し、その場で移す
+- **人物の整理**：同じ人らしい 2 人をまとめ、別人のファイルを外へ出す
+- **切り抜き探し**：動画のコマを切り出しただけの画像を見つけて退避する
+- **検索**：画像か動画を落とすと、写っている人に似ている人物とファイルを出す
+- **毎晩の取り込み**：新しいファイルの走査から候補作りまでを、夜のうちに済ませる
+
+何をどこへ移すかは、必ず持ち主が決めます。**写真・動画を消すことはありません。** 移動はすべて記録され、取り消せます。
 
 > [!NOTE]
 > 作者の環境（Windows 11・TrueNAS・NVIDIA GPU）に合わせた個人用のツールです。ほかの環境での動作は確かめていません。不具合の報告は歓迎しますが、対応できるとは限りません。
-
-## 作り
-
-- `app/`: 画面と、ファイルの移動・取り消し・記録（Rust + GPUI。`pmm.exe`）
-- `worker/`: 走査・解析・候補作り・検索（Python 3.14 + ONNX Runtime（CUDA）。`pmm-worker`）。アプリが必要なときに起こします
-- `schema/`: DB の形、設定の既定値、アプリとワーカーのやりとりの形
-
-DB・特徴・サムネ・記録は、1 つのフォルダ（data_dir）に入ります。写真・動画のフォルダには、道具のファイルを置きません。
 
 ## 必要なもの
 
@@ -104,9 +111,17 @@ powershell -ExecutionPolicy Bypass -File scripts\register_nightly_app.ps1 -DataD
 - NAS のスナップショットは、このツールでは取りません。NAS の側で定期的に取ってください
 - ワーカーの記録は `<data_dir>\logs\worker.log`（「処理」の「ログを開く」）
 
+## 作り
+
+- `app/`: 画面と、ファイルの移動・取り消し・記録（Rust + GPUI。`pmm.exe`）
+- `worker/`: 走査・解析・候補作り・検索（Python 3.14 + ONNX Runtime（CUDA）。`pmm-worker`）。アプリが必要なときに起こします
+- `schema/`: DB の形、設定の既定値、アプリとワーカーのやりとりの形
+
+DB・特徴・サムネ・記録は、1 つのフォルダ（data_dir）に入ります。写真・動画のフォルダには、道具のファイルを置きません。
+
 ## 開発する人へ
 
-確かめ方・部品の足し方・PR の出し方は [CONTRIBUTING.md](CONTRIBUTING.md) にあります。作り直す前の pmm（Python とブラウザの画面）は、タグ `v25-final` にあります。
+何のためのものかは [PRODUCT.md](PRODUCT.md)、作りは [docs/design.md](docs/design.md)、文書の一覧は [docs/README.md](docs/README.md) にあります。確かめ方・部品の足し方・PR の出し方は [CONTRIBUTING.md](CONTRIBUTING.md) にあります。作り直す前の pmm（Python とブラウザの画面）は、タグ `v25-final` にあります。
 
 ## ライセンス
 
