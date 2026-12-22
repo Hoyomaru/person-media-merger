@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from conftest import run_worker
-from pmm_worker import config, db, demo
+from pmm_worker import config, db, demo, demo_faces, serve
 
 
 @pytest.fixture(scope="module")
@@ -84,7 +84,7 @@ def test_scanning_the_demo_again_changes_nothing(protocol, made):
 def test_the_settings_point_at_the_demo_roots(made):
     to, _ = made
     raw = tomllib.loads((to / "data" / "pmm.toml").read_text(encoding="utf-8"))
-    assert set(raw) == {"data_dir", "roots"}  # keys pmm-core's settings type knows
+    assert set(raw) == {"data_dir", "analysis", "roots"}  # keys pmm-core's settings type knows
     assert raw["data_dir"] == str((to / "data").resolve())
     settings = config.load(raw)
     assert [(r.name, r.kind) for r in settings.roots] == list(demo.ROOTS)
@@ -249,6 +249,49 @@ def test_thumbnails_are_in_the_old_layout(made):
             else:
                 assert (tw, th) == (3 * 160, 3 * round(160 * h / w))
                 assert conn.execute("SELECT COUNT(*) FROM frames WHERE file_id = ?", (file_id,)).fetchone() == (9,)
+    finally:
+        conn.close()
+
+
+def test_the_search_finds_the_drawn_faces_of_every_file(made):
+    """M4 4.12: serve on the demo finds each file's faces, and says whose they are."""
+    to, _ = made
+    data = to / "data"
+    settings = config.load(tomllib.loads((data / "pmm.toml").read_text(encoding="utf-8")))
+    conn = db.open_db(data)
+    try:
+        assert demo_faces.is_demo(conn)
+        server = serve.Server(conn, settings, data, demo_faces.load_models)
+
+        def ask(method: str, **params: Any) -> dict[str, Any]:
+            return server.handle({"id": 1, "method": method, "params": params})["result"]
+
+        names = dict(conn.execute("SELECT id, name FROM persons"))
+        for it in demo._items():
+            if it.kind == "other":
+                continue
+            found = ask("extract_faces", path=str(to / "nas" / it.root / it.rel))
+            assert len(found["faces"]) == len(it.faces), it.rel
+            who = []
+            for f in found["faces"]:
+                got = ask("search", handle=found["handle"], face_idx=f["idx"], top_k=5, floor=0.7)
+                who.append({names[p["person_id"]] for p in got["persons"]})
+            # a face in another person's folder (the outliers) is like that person's files too, so not alone
+            for p in it.faces:
+                if p == demo.STRANGER:
+                    assert set() in who, it.rel
+                else:
+                    assert any(demo.PERSONS[p][0] in w for w in who), it.rel
+        # a plain area of the faces' colour is none
+        assert demo_faces.DemoModels("buffalo_l").faces(np.full((300, 300, 3), demo_faces.SKIN, np.uint8)) == []
+    finally:
+        conn.close()
+
+
+def test_only_a_demo_gets_the_drawn_faces(data_dir):
+    conn = db.open_db(data_dir)
+    try:
+        assert not demo_faces.is_demo(conn)
     finally:
         conn.close()
 

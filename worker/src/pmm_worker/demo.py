@@ -15,6 +15,8 @@ larger than the frame (M4 4.8). Then the real code makes the rest, as the app's 
 roles (two rows are the owner's: OWNER_ROLES), the persons are made for the person folders (the app's person sync,
 done here in Python), and `match-people` makes the candidates of the files to sort (`match_candidates`), the pairs
 that may be one person (`person_pairs`) and the files that do not look like their person (`member_outliers`): M3 3.12.
+
+The database says it is a demo's (META_KEY), so `serve` finds the drawn faces without the models (demo_faces; M4 4.12).
 """
 
 import hashlib
@@ -39,6 +41,8 @@ from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 from pmm_worker.framegrab import run as framegrab_run
 from pmm_worker.fs.fingerprint import image_fp_from_bytes
 from pmm_worker.protocol import Emitter, now_ts
+
+META_KEY = "demo"  # in `meta`: only here is it written
 
 # the roots, as (name, kind): the folder of each is <to>\nas\<name>
 PERSON_ROOT = "人物別"
@@ -275,6 +279,8 @@ def _check_empty(to: Path) -> None:
 def _settings_toml(data_dir: Path, nas: Path) -> str:
     # json.dumps gives a valid TOML basic string (with \\ and \uXXXX escapes)
     lines = ["# made by `pmm-worker demo`: made-up data only", f"data_dir = {json.dumps(str(data_dir))}", ""]
+    # as the frames written say: a video's face is on one scene of a second
+    lines += ["[analysis]", "frame_interval_s = 1.0", ""]
     for name, kind in ROOTS:
         lines += [
             "[[roots]]",
@@ -532,6 +538,7 @@ def _make(
             _analysis(conn, items, pictures, data_dir, store)
             store.commit()
             db.set_made_face_model(conn, "buffalo_l")  # the made-up vectors are in faces.emb_*, its place
+            conn.execute("INSERT INTO meta (key, value) VALUES (?, '1')", (META_KEY,))
             _owner_roles(conn)
             conn.execute("COMMIT")
         except BaseException:

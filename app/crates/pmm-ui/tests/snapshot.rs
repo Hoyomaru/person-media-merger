@@ -3,11 +3,14 @@
 //! Take it again after a large change to the screens and compare by eye.
 //!
 //! Run with: cargo test -p pmm-ui --test snapshot -- --ignored --nocapture
-//! Writes %TEMP%\pmm-m1\snapshot-tree.png (a fake tree only).
+//! Writes %TEMP%\pmm-m1\snapshot-tree.png (a fake tree only), and snapshot-search.png: 検索 on a demo made in a
+//! temporary folder (it needs worker\.venv).
 
 use std::time::Duration;
 
 use gpui::{Bounds, WindowBounds, WindowOptions, point, prelude::*, px, size};
+use pmm_ui::main_window::{MainWindow, Screen};
+use pmm_ui::session::{self, Session, WorkerCommand};
 use pmm_ui::tree::{Tree, TreeNode};
 
 fn fake_nodes() -> Vec<TreeNode> {
@@ -71,5 +74,74 @@ fn snapshot_tree_with_the_real_renderer() {
         })
         .detach();
     });
+    assert!(out.exists(), "no snapshot was written");
+}
+
+#[test]
+#[ignore = "opens a real window off screen; run on demand"]
+fn snapshot_the_search_screen_on_a_demo() {
+    let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..\\..\\..\\worker\\.venv\\Scripts\\pmm-worker.exe");
+    let demo = std::env::temp_dir().join(format!("pmm-snapshot-demo-{}", std::process::id()));
+    std::fs::create_dir_all(&demo).unwrap();
+    let made = std::process::Command::new(&exe)
+        .args(["demo", "--to"])
+        .arg(&demo)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let dir = std::env::temp_dir().join("pmm-m1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("snapshot-search.png");
+    let _ = std::fs::remove_file(&out);
+    let (out2, demo2) = (out.clone(), demo.clone());
+    gpui_platform::application().run(move |cx| {
+        pmm_ui::text_input::bind_keys(cx);
+        let worker = WorkerCommand {
+            program: exe.clone(),
+            args: Vec::new(),
+        };
+        let parts = session::open(&demo2.join("data"), true, Some(worker)).unwrap();
+        let session = cx.new(|cx| Session::new(parts, cx));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(40.), px(40.)),
+                size: size(px(1280.), px(800.)),
+            })),
+            focus: false,
+            ..Default::default()
+        };
+        let task = cx.open_window(options, move |window, cx| {
+            pmm_ui::window::move_off_screen(window);
+            cx.new(|cx| MainWindow::new(session, window, cx))
+        });
+        let (out, demo) = (out2.clone(), demo2.clone());
+        cx.spawn(async move |cx| {
+            let handle = task.await.expect("open window");
+            let timer = cx.background_executor().clone();
+            let wait = |s| timer.timer(Duration::from_secs(s));
+            let given = demo.join("nas\\人物別\\集合写真\\集合_0001.jpg");
+            handle
+                .update(cx, |m, window, cx| {
+                    m.show(Screen::Search, window, cx);
+                    m.search.update(cx, |s, cx| s.give_files(&[given], cx));
+                })
+                .unwrap();
+            wait(8).await;
+            handle
+                .update(cx, |m, _, cx| m.search.update(cx, |s, cx| s.choose(0, cx)))
+                .unwrap();
+            wait(8).await;
+            let img = handle
+                .update(cx, |_, window, _| window.render_to_image())
+                .unwrap()
+                .unwrap();
+            img.save(&out).expect("save png");
+            eprintln!("saved {}", out.display());
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    let _ = std::fs::remove_dir_all(&demo);
     assert!(out.exists(), "no snapshot was written");
 }
