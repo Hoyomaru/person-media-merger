@@ -221,6 +221,12 @@ def _framegrab(ctx: Context) -> dict[str, Any]:
     return report.summary(settings)
 
 
+def _prune(ctx: Context) -> dict[str, Any]:
+    from pmm_worker import prune
+
+    return prune.prune(ctx.data_dir, config.load_models(ctx.config), ctx.emit, ctx.cancel, dry_run=ctx.args.dry_run)
+
+
 def _serve(ctx: Context) -> dict[str, Any]:
     from pmm_worker import demo_faces, serve  # numpy, OpenCV (the models only once a request needs them)
     from pmm_worker.cancel import stdin_lines
@@ -240,6 +246,8 @@ COMMANDS: dict[str, Command] = {
     "folder-stats": Command(_folder_stats, lock="gpu"),
     "match-people": Command(_match_people, lock="gpu"),
     "framegrab": Command(_framegrab, lock="gpu"),
+    # the lock keeps it off a running analysis, which writes beside what it deletes
+    "prune": Command(_prune, lock="gpu"),
     # no lock: they write only tool files under data_dir (each through a temporary file of its own), and the app
     # runs one at a time in its CPU slot (design doc 5.4)
     "thumbs": Command(_thumbs, lock=None),
@@ -317,6 +325,12 @@ def _parser() -> argparse.ArgumentParser:
         parents=[common],
         help="常駐して stdin の要求に答える（検索の顔の切り出し・人物とファイルを探す・同じ中身。何も書かない）",
     )
+    pr = sub.add_parser(
+        "prune",
+        parents=[common],
+        help="古いモデルが data_dir に残したファイルを消す（戻せない。写真・動画には触らない）",
+    )
+    pr.add_argument("--dry-run", action="store_true", help="消すものの一覧と大きさだけを出す（何も消さない）")
     dm = sub.add_parser("demo", help="作り物のデモ（data_dir と最上位フォルダ）を空のフォルダに作る")
     # the folder is this command's --data-dir; the data_dir itself is made inside it (<to>\data)
     dm.add_argument("--to", dest="data_dir", type=Path, required=True, help="空のフォルダ（あるもの）")

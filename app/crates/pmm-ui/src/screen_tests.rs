@@ -681,6 +681,61 @@ fn the_process_screen_times_the_frame_grab_search_on_a_few_images() {
     );
 }
 
+#[test]
+fn the_older_models_files_are_listed_before_they_can_be_deleted() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = process_on_fake(&mut app, "prune");
+    // the real worker, on made-up files
+    let exe = crate::demo_tests::worker_exe();
+    app.update(|cx| {
+        s.update(cx, |s, _| {
+            s.worker = Some(WorkerCommand {
+                program: exe,
+                args: Vec::new(),
+            })
+        })
+    });
+    let run = |app: &mut TestApp| {
+        until(app, "the job ends", |app| {
+            app.read(|cx| s.read(cx).jobs.iter().all(|j| j.over()))
+        });
+        app.run_until_parked();
+    };
+    let seen = |app: &TestApp| app.read(|cx| crate::process::pruned(&s.read(cx).jobs));
+    assert!(win.read(|p, _| !p.leftovers), "none: the part is not shown");
+
+    let shard = t.data().join("features").join("dino").join("00001.f16");
+    std::fs::create_dir_all(shard.parent().unwrap()).unwrap();
+    std::fs::write(&shard, vec![0u8; 3 << 20]).unwrap();
+    app.update(|cx| s.update(cx, |s, cx| s.reload(cx)));
+    app.run_until_parked();
+    win.draw();
+    assert!(win.read(|p, _| p.leftovers));
+    // nothing listed yet: the button does nothing
+    win.update(|p, _, cx| p.prune(cx));
+    assert!(app.read(|cx| s.read(cx).jobs.is_empty()));
+
+    app.update(|cx| s.update(cx, |s, cx| s.start(JobKind::PruneCheck, cx)));
+    run(&mut app);
+    let got = seen(&app).unwrap();
+    assert!(got.can_delete() && shard.is_file());
+    assert_eq!(
+        got.lines,
+        ["消せるもの: 1 個（3 MB）", "features\\dino　1 個（3 MB）"]
+    );
+    win.draw();
+    win.update(|p, _, cx| p.prune(cx));
+    run(&mut app);
+    let got = seen(&app).unwrap();
+    assert!(!got.can_delete() && !shard.parent().unwrap().exists());
+    assert_eq!(got.lines[0], "1 個（3 MB）を消しました");
+    win.draw();
+    assert!(win.read(|p, _| !p.leftovers));
+    // done: a second press does nothing
+    win.update(|p, _, cx| p.prune(cx));
+    assert_eq!(app.read(|cx| s.read(cx).jobs.len()), 2);
+}
+
 /// The 「フォルダの役割」 screen on a session whose database got `sql` first.
 fn roles(
     app: &mut TestApp,

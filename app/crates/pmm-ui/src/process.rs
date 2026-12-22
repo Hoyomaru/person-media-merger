@@ -4,6 +4,10 @@
 //! well stops the rest). The waiting jobs can be raised or taken off, and the running ones stopped, one by
 //! one.
 //! `framegrab --measure` (M4 plan 4.2) is run from its own button, its last result shown as a table (`measured`).
+//! While the older models' files are still in the data_dir, a part of the screen lists them and, once listed, deletes
+//! them (`prune`, M5 plan 5.6).
+
+use std::path::Path;
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Window,
@@ -11,7 +15,7 @@ use gpui::{
 };
 
 use pmm_db::reads::Run;
-use pmm_worker_client::{State, Status};
+use pmm_worker_client::{Outcome, State, Status};
 
 use crate::measured::{self, Measured};
 use crate::session::{Chain, ChainState, Job, JobKind, Session};
@@ -30,6 +34,8 @@ pub struct ProcessScreen {
     generation: u64,
     /// what the last `framegrab --measure` found
     pub measured: Option<Measured>,
+    /// files of the older models are still in the data_dir
+    pub leftovers: bool,
     focus: FocusHandle,
     _sub: Subscription,
 }
@@ -49,6 +55,7 @@ impl ProcessScreen {
             session,
             runs: Vec::new(),
             measured: None,
+            leftovers: false,
             focus: cx.focus_handle(),
             _sub: sub,
         };
@@ -69,6 +76,14 @@ impl ProcessScreen {
         if let Ok(m) = measured::last(&conn) {
             self.measured = m;
         }
+        self.leftovers = has_leftovers(&self.session.read(cx).data_dir);
+    }
+
+    /// Deletes what the last `prune --dry-run` listed; nothing without such a list.
+    pub fn prune(&mut self, cx: &mut Context<Self>) {
+        if pruned(&self.session.read(cx).jobs).is_some_and(|p| p.can_delete()) {
+            self.session.update(cx, |s, cx| s.start(JobKind::Prune, cx));
+        }
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -84,6 +99,65 @@ impl ProcessScreen {
         }
         cx.stop_propagation();
     }
+}
+
+/// Whether the data_dir still has a folder that was the older models' alone (pmm-worker's `prune` knows the files).
+fn has_leftovers(data_dir: &Path) -> bool {
+    [
+        "features/dino",
+        "features/face",
+        "models/dinov2-small",
+        "models/siglip2",
+    ]
+    .iter()
+    .any(|d| data_dir.join(d).is_dir())
+}
+
+/// What the newest `prune` that ended well found, or deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pruned {
+    pub dry_run: bool,
+    pub files: u64,
+    pub lines: Vec<String>,
+}
+
+impl Pruned {
+    pub fn can_delete(&self) -> bool {
+        self.dry_run && self.files > 0
+    }
+}
+
+pub fn pruned(jobs: &[Job]) -> Option<Pruned> {
+    // ended jobs are newest first; one that did not end well says so itself, and no older list stands for it
+    let job = jobs
+        .iter()
+        .find(|j| j.over() && matches!(j.kind, JobKind::PruneCheck | JobKind::Prune))?;
+    if !matches!(&job.status, Status::Ended(e) if e.outcome == Outcome::Done) {
+        return None;
+    }
+    let r = job.state.result.as_ref()?;
+    let n = |v: &serde_json::Value, k: &str| v[k].as_u64().unwrap_or(0);
+    let mb = |bytes: u64| format!("{:.0} MB", bytes as f64 / f64::from(1 << 20));
+    let all = serde_json::Value::Object(r.clone());
+    let (dry_run, files) = (job.kind == JobKind::PruneCheck, n(&all, "files"));
+    let mut lines = vec![match (dry_run, files) {
+        (true, 0) => "消すものはありません".to_owned(),
+        (true, _) => format!("消せるもの: {files} 個（{}）", mb(n(&all, "bytes"))),
+        (false, _) => format!("{files} 個（{}）を消しました", mb(n(&all, "bytes"))),
+    }];
+    for p in all["places"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "{}　{} 個（{}）",
+            p["path"].as_str().unwrap_or(""),
+            n(p, "files"),
+            mb(n(p, "bytes"))
+        ));
+    }
+    Some(Pruned {
+        dry_run,
+        files,
+        lines,
+    })
 }
 
 /// The jobs the screen runs one by one, with their buttons.
@@ -184,6 +258,8 @@ pub fn job_lines(job: &Job) -> Vec<String> {
                 n("matched"),
                 n("left")
             ));
+        } else if matches!(job.kind, JobKind::PruneCheck | JobKind::Prune) {
+            out.push("結果は下の「使わなくなったファイル」に出しました".into());
         } else {
             let parts = result_numbers(r);
             if !parts.is_empty() {
@@ -306,6 +382,8 @@ impl Render for ProcessScreen {
             Some(p.done as f32 / p.total?.max(1) as f32)
         });
         let no_worker = s.worker.is_none();
+        let can_prune = !no_worker && !s.queued(JobKind::PruneCheck) && !s.queued(JobKind::Prune);
+        let pruned = pruned(&s.jobs);
         let error = s.error.clone();
         let stale = s.stale_candidates();
         let section = |title: &'static str| {
@@ -486,6 +564,46 @@ impl Render for ProcessScreen {
                             )),
                     )
                     .when_some(self.measured.clone(), |d, m| d.child(measured_table(m)))
+                    .when(self.leftovers || pruned.is_some(), |d| {
+                        let list = pruned.filter(|_| can_prune);
+                        let delete = list.as_ref().is_some_and(Pruned::can_delete);
+                        d.child(section("使わなくなったファイル"))
+                            .child(div().text_xs().text_color(theme::dim()).child(
+                                "前に使っていた顔と場面のモデルと、その特徴のファイルが data_dir に残っています。もう読むところはありません。先に一覧と大きさを出し、それを見てから消します（写真・動画には触りません）",
+                            ))
+                            .when_some(list, |d, p| {
+                                d.child(
+                                    div()
+                                        .p_1()
+                                        .bg(theme::panel())
+                                        .text_xs()
+                                        .flex()
+                                        .flex_col()
+                                        .children(p.lines.into_iter().map(|l| div().child(l))),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(theme::button(
+                                        "prune-check",
+                                        "一覧を出す（消さない）",
+                                        can_prune && self.leftovers,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.session
+                                                .update(cx, |s, cx| s.start(JobKind::PruneCheck, cx))
+                                        }),
+                                    ))
+                                    .child(theme::button(
+                                        "prune",
+                                        "この一覧のファイルを消す（戻せません）",
+                                        delete,
+                                        cx.listener(|this, _, _, cx| this.prune(cx)),
+                                    )),
+                            )
+                    })
                     .child(section("履歴"))
                     .when(self.runs.is_empty(), |d| {
                         d.child(div().text_xs().text_color(theme::dim()).child("まだありません"))
