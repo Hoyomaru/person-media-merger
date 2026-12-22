@@ -2,10 +2,12 @@
 //! may go to, and the faces shown beside them. Read once and kept in memory (the window never reads the NAS);
 //! read again when `meta.data_version` moves.
 
-use rusqlite::{Connection, OptionalExtension, params_from_iter};
+use std::collections::HashMap;
 
-/// A photo or video still to sort: in an `unsorted` root, or under a folder whose role is `sort` (and that the
-/// owner no longer has to check: one with `needs_check` may be a group to keep, #26).
+use rusqlite::{Connection, OptionalExtension};
+
+/// A photo or video still to sort: in an `unsorted` root, or a `sort` folder's (one the owner no longer has to
+/// check: with `needs_check` it may be a group to keep, #26).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortFile {
     pub id: i64,
@@ -15,35 +17,71 @@ pub struct SortFile {
     pub analysed: bool,
 }
 
-/// The present photos and videos in the roots `unsorted_roots` and under the present `sort` folders, by id.
+/// The present folders of the person roots that are not `content`, by (root, rel_dir): whether files that are
+/// theirs are to be sorted.
+struct Owners(HashMap<String, HashMap<String, bool>>);
+
+impl Owners {
+    fn read(conn: &Connection, person_roots: &[String]) -> rusqlite::Result<Owners> {
+        let mut out: HashMap<String, HashMap<String, bool>> = HashMap::new();
+        let mut stmt = conn.prepare(
+            "SELECT root, rel_dir, role = 'sort' AND needs_check = 0 FROM folders \
+             WHERE present = 1 AND role <> 'content'",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let root: String = r.get(0)?;
+            if person_roots.contains(&root) {
+                out.entry(root).or_default().insert(r.get(1)?, r.get(2)?);
+            }
+        }
+        Ok(Owners(out))
+    }
+
+    /// The nearest folder above the file that is not `content` decides, as in the worker's `match_people.py`
+    /// (`_owner_folder`; tests/golden/files_to_sort.json): a person's or a group's folder inside a `sort` folder
+    /// is theirs.
+    fn to_sort(&self, root: &str, rel_path: &str) -> bool {
+        let Some(tree) = self.0.get(root) else {
+            return false;
+        };
+        let mut dir = rel_path;
+        while !dir.is_empty() {
+            dir = dir.rfind('\\').map_or("", |i| &dir[..i]);
+            if let Some(&sort) = tree.get(dir) {
+                return sort;
+            }
+        }
+        false
+    }
+}
+
+/// The present photos and videos in the roots `unsorted_roots`, and those of `person_roots` that are a `sort`
+/// folder's, by id.
 pub fn files_to_sort(
     conn: &Connection,
     unsorted_roots: &[String],
+    person_roots: &[String],
 ) -> rusqlite::Result<Vec<SortFile>> {
-    let marks = vec!["?"; unsorted_roots.len()].join(",");
-    let in_roots = if unsorted_roots.is_empty() {
-        "0".to_owned()
-    } else {
-        format!("f.root IN ({marks})")
-    };
-    // scan writes rel_path and rel_dir from the same walk, so the prefix compares exactly
-    let sql = format!(
-        "SELECT f.id, f.root, f.rel_path, f.analysis_state = 'done' FROM files f
-         WHERE f.present = 1 AND f.kind IN ('image', 'video') AND ({in_roots} OR EXISTS (
-             SELECT 1 FROM folders d WHERE d.role = 'sort' AND d.present = 1 AND d.needs_check = 0 AND d.root = f.root
-             AND (d.rel_dir = '' OR substr(f.rel_path, 1, length(d.rel_dir) + 1) = d.rel_dir || '\\')))
-         ORDER BY f.id"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    stmt.query_map(params_from_iter(unsorted_roots), |r| {
-        Ok(SortFile {
-            id: r.get(0)?,
-            root: r.get(1)?,
-            rel_path: r.get(2)?,
-            analysed: r.get(3)?,
-        })
-    })?
-    .collect()
+    let owners = Owners::read(conn, person_roots)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, root, rel_path, analysis_state = 'done' FROM files \
+         WHERE present = 1 AND kind IN ('image', 'video') ORDER BY id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let (root, rel) = (r.get_ref(1)?.as_str()?, r.get_ref(2)?.as_str()?);
+        if unsorted_roots.iter().any(|u| u == root) || owners.to_sort(root, rel) {
+            out.push(SortFile {
+                id: r.get(0)?,
+                root: root.to_owned(),
+                rel_path: rel.to_owned(),
+                analysed: r.get(3)?,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The present `sort` folders, as (root, rel_dir).
@@ -257,7 +295,8 @@ mod tests {
     #[test]
     fn files_to_sort_are_in_unsorted_roots_and_sort_folders() {
         let c = db();
-        let ids: Vec<i64> = files_to_sort(&c, &["Pre".to_owned()])
+        let person = ["人物別".to_owned()];
+        let ids: Vec<i64> = files_to_sort(&c, &["Pre".to_owned()], &person)
             .unwrap()
             .iter()
             .map(|f| f.id)
@@ -265,7 +304,10 @@ mod tests {
         // not the sidecar, not 箱x (only starts like 箱), not the gone folder, not the person's, not a gone file,
         // not the folder still to check (箱3)
         assert_eq!(ids, [1, 3]);
-        assert!(files_to_sort(&c, &[]).unwrap().iter().all(|f| f.id == 3));
+        let only_folders = files_to_sort(&c, &[], &person).unwrap();
+        assert_eq!(only_folders.iter().map(|f| f.id).collect::<Vec<_>>(), [3]);
+        // a root no longer in the settings
+        assert_eq!(files_to_sort(&c, &[], &[]).unwrap(), []);
         assert_eq!(
             sort_folders(&c).unwrap(),
             [("人物別".to_owned(), "a\\箱".to_owned())]

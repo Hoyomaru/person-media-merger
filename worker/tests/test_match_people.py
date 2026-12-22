@@ -1,6 +1,7 @@
 """match-people (design doc 4.3), all it makes: made-up files under tmp_path, with made-up face vectors written straight
 into the DB and the face feature store (no pictures, no models), and the folder roles set by hand."""
 
+import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -199,6 +200,22 @@ def test_each_file_to_sort_gets_its_nearest_persons(env):
     assert q_file == env.id(PRE, "撮影\\p0.jpg") and ref_rel.startswith(("女優\\A\\", "C\\"))
     assert report.summary()["pre"] == {"files": 10, "files_with_rows": 9}  # 9 Pre + 箱; p3 has no face
     assert report.persons == 2
+
+
+def test_the_files_to_sort_are_the_apps(env):
+    """tests/golden/files_to_sort.json: the app's list (pmm-db's tests/db.rs reads the same file) and the candidates
+    are of the same files."""
+    data = json.loads((Path(__file__).parents[2] / "tests/golden/files_to_sort.json").read_text(encoding="ascii"))
+    env.conn.executemany(
+        "INSERT INTO folders (root, rel_dir, role, needs_check, present) VALUES (?, ?, ?, ?, ?)",
+        [(PERSON_ROOT, f["rel_dir"], f["role"], f["needs_check"], f["present"]) for f in data["folders"]],
+    )
+    env.conn.executemany(
+        "INSERT INTO files (root, rel_path, kind) VALUES (?, ?, 'image')",
+        [(PERSON_ROOT, c["rel_path"]) for c in data["cases"]],
+    )
+    got = set(match_people._read_files(env.conn, env.settings).queries)
+    assert got == {env.id(PERSON_ROOT, c["rel_path"]) for c in data["cases"] if c["to_sort"]}
 
 
 def test_the_same_content_comes_first(env):
