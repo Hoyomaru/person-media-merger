@@ -1,7 +1,10 @@
 //! TestApp tests of the M1 screens (M1 plan 1.16: at least one per screen), on the made-up data_dir of
 //! `test_support`. The moves are real, inside that temporary folder.
 
-use gpui::{AppContext, Entity, Focusable, TestApp, TestAppWindow};
+use gpui::{
+    AppContext, ClipboardItem, Entity, ExternalPaths, FileDropEvent, Focusable, Image, ImageFormat,
+    TestApp, TestAppWindow, point, px,
+};
 use pmm_shell::Reading;
 
 use crate::faces::FaceCache;
@@ -1461,9 +1464,8 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.read(|m, _| assert_eq!(m.screen, Screen::Process));
     win.simulate_keystrokes("ctrl-8");
     win.read(|m, _| assert_eq!(m.screen, Screen::Record));
-    // a screen not made yet does nothing
     win.simulate_keystrokes("ctrl-7");
-    win.read(|m, _| assert_eq!(m.screen, Screen::Record));
+    win.read(|m, _| assert_eq!(m.screen, Screen::Search));
     win.simulate_keystrokes("ctrl-6");
     win.read(|m, _| assert_eq!(m.screen, Screen::Grabs));
     win.simulate_keystrokes("ctrl-4");
@@ -2644,4 +2646,178 @@ fn faces_without_a_crop_are_asked_of_crops_and_read_again_once_made() {
     assert_eq!(test_support::fake_ran(&t), ["crops", "thumbs"]);
     let kinds: Vec<JobKind> = app.read(|cx| s.read(cx).jobs.iter().map(|j| j.kind).collect());
     assert_eq!(kinds, [JobKind::Thumbs, JobKind::Crops]);
+}
+
+/// 山田 and Sato on the 検索 screen, with a stand-in for `serve`.
+fn search(app: &mut TestApp, name: &str) -> (Temp, Entity<Session>, TestAppWindow<MainWindow>) {
+    let (t, s, mut win) = people_to_change(app, name);
+    let worker = test_support::fake_serve(&t);
+    app.update(|cx| s.update(cx, |s, _| s.worker = Some(worker)));
+    press(app, &mut win, "ctrl-7");
+    (t, s, win)
+}
+
+/// Drops a file holding `text` on the screen; returns its path.
+fn drop_file(
+    app: &mut TestApp,
+    win: &mut TestAppWindow<MainWindow>,
+    t: &Temp,
+    name: &str,
+    text: &str,
+) -> std::path::PathBuf {
+    let path = t.0.join(name);
+    std::fs::write(&path, text).unwrap();
+    let position = point(px(500.), px(300.));
+    let paths = ExternalPaths([path.clone()].into_iter().collect());
+    win.draw();
+    win.simulate_event(FileDropEvent::Entered { position, paths });
+    win.draw();
+    win.simulate_event(FileDropEvent::Submit { position });
+    app.run_until_parked();
+    win.draw();
+    path
+}
+
+/// The faces found and the chosen one, the persons, the files, and what went wrong.
+type SearchSeen = (
+    (Option<usize>, Option<usize>),
+    Vec<i64>,
+    Vec<u32>,
+    Option<String>,
+);
+
+fn searched(win: &TestAppWindow<MainWindow>) -> SearchSeen {
+    win.read(|m, cx| {
+        let s = m.search.read(cx);
+        assert_eq!(s.doing(), None);
+        (
+            s.faces(),
+            s.persons().iter().map(|p| p.person_id).collect(),
+            s.grid.read(cx).items(),
+            s.error().map(str::to_owned),
+        )
+    })
+}
+
+/// The copies left in the data_dir.
+fn copies(t: &Temp) -> usize {
+    std::fs::read_dir(t.data().join(crate::search::TMP_DIR)).map_or(0, |d| d.count())
+}
+
+#[test]
+fn a_dropped_picture_gives_its_faces_and_the_chosen_one_persons_and_files() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = search(&mut app, "search");
+    let floor = app.read(|cx| s.read(cx).settings.people.review_threshold);
+
+    let given = drop_file(&mut app, &mut win, &t, "誰か.JPG", "same faces=2");
+    // two faces: the owner chooses; the file of the same content is there already
+    assert_eq!(searched(&win), ((Some(2), None), vec![], vec![1], None));
+    assert_eq!(copies(&t), 0, "the copy is gone once it answered");
+    assert_eq!(std::fs::read_to_string(&given).unwrap(), "same faces=2");
+
+    // the first face: the same file is not listed twice, nor one no longer there
+    press(&mut app, &mut win, "right");
+    assert_eq!(
+        searched(&win),
+        ((Some(2), Some(0)), vec![2, 1], vec![1, 13, 10], None)
+    );
+    press(&mut app, &mut win, "right");
+    assert_eq!(searched(&win), ((Some(2), Some(1)), vec![], vec![1], None));
+    press(&mut app, &mut win, "left");
+    let asked = test_support::served(&t);
+    let file = |m: &str| (m.to_owned(), "same faces=2".to_owned());
+    let face = |i: usize| ("search".to_owned(), format!("[{i}, {floor:?}]"));
+    assert_eq!(
+        asked,
+        [
+            file("same_content"),
+            file("extract_faces"),
+            face(0),
+            face(1),
+            face(0)
+        ]
+    );
+
+    // O: the clicked file in Explorer
+    win.update(|m, _, cx| {
+        let grid = m.search.read(cx).grid.clone();
+        grid.update(cx, |g, cx| g.click(1, false, cx));
+    });
+    press(&mut app, &mut win, "o");
+    let opened = win.read(|m, cx| m.search.read(cx).opened.clone());
+    let sato = t.nas().join("人物別").join("女優\\Sato\\d.jpg");
+    assert_eq!(opened, Some(sato));
+
+    // Enter: the person on 人物, also when the box there hides them
+    press(&mut app, &mut win, "ctrl-2 /");
+    win.simulate_input("sato");
+    press(&mut app, &mut win, "enter ctrl-7 down enter");
+    win.read(|m, _| assert_eq!(m.screen, Screen::People));
+    assert_eq!(
+        listed(&win),
+        (vec!["Sato".into(), "山田".into()], Some("山田".into()))
+    );
+}
+
+#[test]
+fn a_pasted_picture_or_file_is_searched_with_and_one_face_is_chosen_at_once() {
+    let mut app = TestApp::new();
+    let (t, _s, mut win) = search(&mut app, "search-paste");
+    // nothing to paste
+    press(&mut app, &mut win, "ctrl-v");
+    let why = searched(&win).3.unwrap();
+    assert!(why.starts_with("貼り付けられる画像がありません"), "{why}");
+
+    let image = Image::from_bytes(ImageFormat::Png, b"faces=1".to_vec());
+    app.write_to_clipboard(ClipboardItem::new_image(&image));
+    press(&mut app, &mut win, "ctrl-v");
+    assert_eq!(
+        searched(&win),
+        ((Some(1), Some(0)), vec![2, 1], vec![13, 1, 10], None)
+    );
+    assert_eq!(copies(&t), 0);
+
+    // a file copied in Explorer; what was found before is gone
+    let path = t.0.join("none.mp4");
+    std::fs::write(&path, "faces=0").unwrap();
+    app.write_to_clipboard(ClipboardItem {
+        entries: vec![gpui::ClipboardEntry::ExternalPaths(ExternalPaths(
+            [path].into_iter().collect(),
+        ))],
+    });
+    press(&mut app, &mut win, "ctrl-v");
+    assert_eq!(searched(&win), ((Some(0), None), vec![], vec![], None));
+    assert_eq!(copies(&t), 0);
+}
+
+#[test]
+fn a_search_that_cannot_be_done_says_why_and_leaves_no_copy() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = search(&mut app, "search-fails");
+    drop_file(&mut app, &mut win, &t, "x.txt", "faces=1");
+    let why = |win: &TestAppWindow<MainWindow>| searched(win).3.unwrap();
+    assert_eq!(why(&win), "画像か動画のファイルを落としてください");
+    drop_file(&mut app, &mut win, &t, "x.jpg", "refuse");
+    assert_eq!(why(&win), "作り物の誤りです");
+    assert_eq!((copies(&t), test_support::served(&t).len()), (0, 2));
+
+    // a GPU job: `serve` gives way, and is not started while it runs
+    app.update(|cx| s.update(cx, |s, cx| s.start(JobKind::Analyze, cx)));
+    drop_file(&mut app, &mut win, &t, "x.jpg", "faces=1");
+    assert!(why(&win).starts_with("「解析」が GPU を使っています"));
+    assert_eq!((copies(&t), test_support::served(&t).len()), (0, 2));
+    until(&mut app, "analyze runs", |app| {
+        app.read(|cx| s.read(cx).running_jobs().next().is_some())
+    });
+    app.update(|cx| s.update(cx, |s, cx| s.cancel_job(cx)));
+    until(&mut app, "analyze ends", |app| {
+        app.read(|cx| s.read(cx).jobs.iter().all(|j| j.over()))
+    });
+    drop_file(&mut app, &mut win, &t, "x.jpg", "faces=1");
+    assert_eq!(searched(&win).1, [2, 1], "started again");
+
+    app.update(|cx| s.update(cx, |s, _| s.worker = None));
+    drop_file(&mut app, &mut win, &t, "x.jpg", "faces=1");
+    assert!(why(&win).starts_with("pmm-worker が見つかりません"));
 }

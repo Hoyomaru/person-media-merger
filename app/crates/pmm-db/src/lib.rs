@@ -16,6 +16,7 @@ pub mod folders;
 pub mod framegrab;
 pub mod people;
 pub mod reads;
+pub mod search;
 pub mod sorting;
 pub mod verdicts;
 

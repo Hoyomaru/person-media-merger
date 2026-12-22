@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Task};
@@ -22,7 +22,9 @@ use pmm_core::config::Settings;
 use pmm_domain::people::{self, TakeOut};
 use pmm_domain::sorting::SortIndex;
 use pmm_fs::{Plan, Report, Unsure, plan_moves};
-use pmm_worker_client::{Hold, JobId, Outcome, Queue, Slot, Spec, State, Status};
+use pmm_worker_client::{
+    Hold, JobId, Outcome, Queue, ServeError, Server, Slot, Spec, State, Status,
+};
 
 /// How often `meta.data_version` is looked at.
 pub const DATA_POLL: Duration = Duration::from_secs(2);
@@ -393,6 +395,24 @@ impl Written {
 pub enum SessionEvent {
     /// 「メインで開く」: show the folder (its sorting place key) on the main window's 振り分け screen
     OpenInMain((String, String)),
+    /// 「人物を開く」 on 検索: show the person on the main window's 人物 screen
+    OpenPerson(i64),
+}
+
+/// How to reach the resident `serve` from a background thread ([`Session::serve`]).
+pub struct Serve {
+    /// not kept alive by a search: closing the app ends the workers
+    queue: Weak<Queue>,
+    spec: Spec,
+}
+
+impl Serve {
+    /// The running `serve`, started when there is none (that takes a moment: not on the screen's thread).
+    pub fn server(&self) -> Result<Arc<Server>, ServeError> {
+        let queue = self.queue.upgrade();
+        let queue = queue.ok_or_else(|| ServeError::Ended("アプリを閉じるところです".into()))?;
+        queue.server(&self.spec)
+    }
 }
 
 impl gpui::EventEmitter<SessionEvent> for Session {}
@@ -423,7 +443,7 @@ pub struct Session {
     pub passed_pairs: Arc<HashSet<(i64, i64)>>,
     /// the decisions `Ctrl+Z` can take back, each with the newest operation in effect when it was made
     decided: Vec<(Option<i64>, Decided)>,
-    queue: Queue,
+    queue: Arc<Queue>,
     kinds: HashMap<JobId, JobKind>,
     /// the queue's jobs as last taken in: running, waiting (in order), then ended (newest first)
     pub jobs: Vec<Job>,
@@ -443,6 +463,31 @@ impl Session {
     /// Asks the main window to show folder `key` on its 振り分け screen.
     pub fn open_in_main(&mut self, key: (String, String), cx: &mut Context<Self>) {
         cx.emit(SessionEvent::OpenInMain(key));
+    }
+
+    /// Asks the main window to show `person` on its 人物 screen.
+    pub fn open_person(&mut self, person: i64, cx: &mut Context<Self>) {
+        cx.emit(SessionEvent::OpenPerson(person));
+    }
+
+    /// The resident `serve` of this data_dir, for the 検索 screen. Err: why there is none.
+    pub fn serve(&self) -> Result<Serve, String> {
+        let w = self
+            .worker
+            .as_ref()
+            .ok_or("pmm-worker が見つかりません（--worker で場所を指定してください）")?;
+        let mut spec = Spec::new(Slot::Gpu, "検索", &w.program)
+            .args(w.args.iter().cloned())
+            .args([
+                "serve".into(),
+                "--data-dir".into(),
+                self.data_dir.clone().into_os_string(),
+            ]);
+        spec.stderr_log = Some(self.log_path());
+        Ok(Serve {
+            queue: Arc::downgrade(&self.queue),
+            spec,
+        })
     }
 
     pub fn new(parts: Parts, cx: &mut Context<Self>) -> Self {
@@ -500,7 +545,7 @@ impl Session {
             passed: Arc::default(),
             passed_pairs: Arc::default(),
             decided: Vec::new(),
-            queue: Queue::default(),
+            queue: Arc::default(),
             kinds: HashMap::new(),
             jobs: Vec::new(),
             chain: None,

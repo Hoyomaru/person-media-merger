@@ -3800,6 +3800,7 @@ dependencies = [
 name = "pmm-ui"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "gpui",
  "gpui_platform",
  "gpui_platform_windows",

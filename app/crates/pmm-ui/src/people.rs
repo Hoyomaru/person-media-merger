@@ -250,6 +250,20 @@ impl PeopleScreen {
         cx.notify();
     }
 
+    /// Chooses the person `id` (or the one they were merged into), listing everyone again if the box hid them.
+    pub fn show_person(&mut self, id: i64, cx: &mut Context<Self>) {
+        let id = *self.roster.merged.get(&id).unwrap_or(&id);
+        if !self.query.is_empty() {
+            self.filter.update(cx, |f, cx| f.set_text("", cx));
+            self.narrow(cx);
+        }
+        let row = self.listed().position(|p| p.id == id);
+        match row {
+            Some(row) => self.select(row, cx),
+            None => self.say("その人物は一覧にいません", cx),
+        }
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(last) = self.listed.len().checked_sub(1) {
             let row = self.row().unwrap_or(0).saturating_add_signed(by).min(last);

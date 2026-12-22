@@ -54,6 +54,96 @@ pub fn fake_worker(t: &Temp) -> session::WorkerCommand {
     }
 }
 
+/// The worker's own Python (scripts\\setup_env.ps1 makes it).
+pub fn python() -> PathBuf {
+    let exe = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..\\..\\..\\worker\\.venv\\Scripts\\python.exe");
+    assert!(
+        exe.is_file(),
+        "{} がありません。先に pwsh -File scripts\\setup_env.ps1 を実行してください",
+        exe.display()
+    );
+    exe
+}
+
+/// A stand-in for `pmm-worker serve` ([`FAKE_SERVE`]). What it answers is in the bytes of the file it is given.
+pub fn fake_serve(t: &Temp) -> session::WorkerCommand {
+    write_jpeg(&t.0.join("face.jpg"), 32);
+    let script = t.0.join("fake_serve.py");
+    std::fs::write(&script, FAKE_SERVE).unwrap();
+    session::WorkerCommand {
+        program: python(),
+        args: vec!["-X".into(), "utf8".into(), script.into()],
+    }
+}
+
+/// The requests [`fake_serve`] got, in order: the method, and the bytes of the file it was given or the params.
+pub fn served(t: &Temp) -> Vec<(String, String)> {
+    std::fs::read_to_string(t.0.join("served.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// `same` in the file: file 1 has the same content. `faces=N`: N faces. `refuse`: no faces, but an error. A search
+/// with face 0 finds Sato (2) and 山田 (1), with any other nothing. `analyze` runs until it is cancelled.
+const FAKE_SERVE: &str = r#"
+import base64, json, pathlib, sys
+
+here = pathlib.Path(__file__).parent
+TS = "2026-12-22T10:00:00.000"
+
+
+def out(**line):
+    print(json.dumps({"v": 1, "ts": TS, **line}), flush=True)
+
+
+def hello(**more):
+    out(t="hello", cmd=sys.argv[1], run_id=None, worker_version="0", schema_version="4", pid=1, **more)
+
+
+def answer(method, params):
+    if method == "search":
+        said = json.dumps([params["face_idx"], params["floor"]])
+    else:
+        said = pathlib.Path(params["path"]).read_text("utf-8")
+    with (here / "served.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps([method, said]) + "\n")
+    if method == "same_content":
+        return {"result": {"file_ids": [1] if "same" in said else []}}
+    if method == "extract_faces":
+        if "refuse" in said:
+            return {"error": {"message": "作り物の誤りです"}}
+        jpeg = base64.b64encode((here / "face.jpg").read_bytes()).decode()
+        face = {"bbox": [0, 0, 9, 9], "det_score": 0.9, "quality": 0.8, "crop_jpeg_b64": jpeg}
+        return {"result": {"handle": 5, "faces": [{"idx": i, **face} for i in range(int(said[-1]))]}}
+    if params["face_idx"] != 0:
+        return {"result": {"persons": [], "files": []}}
+    persons = [(2, 0.91, 3, 130), (1, 0.55, 1, 100)]
+    files = [(13, 0.91, 130), (1, 0.6, 101), (99, 0.6, 990), (10, 0.55, 100)]
+    return {
+        "result": {
+            "persons": [dict(zip(("person_id", "score", "n_matched", "face_id"), p)) for p in persons],
+            "files": [dict(zip(("file_id", "score", "face_id"), f)) for f in files],
+        }
+    }
+
+
+if sys.argv[1] == "analyze":
+    hello()
+    sys.stdin.readline()
+elif sys.argv[1] == "serve":
+    hello(ready=True)
+    for raw in sys.stdin:
+        msg = json.loads(raw)
+        if msg.get("t") == "cancel":
+            break
+        out(t="reply", id=msg["id"], **answer(msg["method"], msg["params"]))
+out(t="result")
+out(t="bye", status="done", elapsed_s=0.1)
+"#;
+
 /// The commands the fake worker ran, in order.
 pub fn fake_ran(t: &Temp) -> Vec<String> {
     std::fs::read_to_string(t.0.join("ran.txt"))
