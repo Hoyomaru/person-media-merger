@@ -30,8 +30,8 @@ Carried over from the old pmm (design doc 4.1). What changed: progress goes out 
 `progress`, an `item` per error or retry) instead of callbacks; a cancel request stops the run between two files and
 keeps what was written; the timings go into the result instead of a bench report under data_dir/reports; a file whose
 row or size/mtime changed between being read and being written is left pending instead (design doc 5.3).
-The vectors are the models plan's (docs/rewrite-models-plan.md 3.17): `Models` says which are made. DINOv2's are not
-made any more (frames.dino_* stays NULL).
+The vectors are the models plan's (docs/rewrite-models-plan.md): KPRPE's per face, SigLIP2's and DINOv3's per picture or
+frame (dims.KIND_DIMS).
 """
 
 from __future__ import annotations
@@ -101,31 +101,22 @@ _TRANSIENT_ERRNOS = {
 
 
 @dataclass(frozen=True)
-class NewModels:
-    """The models plan's: they run together or not at all."""
-
+class Models:
+    face: FaceModel  # finds the faces
     kprpe: KprpeModel
     siglip2: SceneModel
     dinov3: SceneModel
 
 
-@dataclass(frozen=True)
-class Models:
-    face: FaceModel  # finds the faces
-    old_face: bool  # keep its own (buffalo_l's) vectors too: until the switch, the candidates are made from them
-    new: NewModels | None  # None: their files are not in models_dir yet
-
-    @property
-    def kinds(self) -> tuple[str, ...]:
-        """The kinds of vectors every analyzed file gets."""
-        new = (*FACE_VEC_DIMS, *FRAME_VEC_DIMS) if self.new is not None else ()
-        return (("face",) if self.old_face else ()) + new
-
-
-def load_new_models(models_dir: Path) -> NewModels:
+def load_models(models_dir: Path) -> Models:
     from pmm_worker.analysis import models  # onnxruntime: not in the decode workers
 
-    return NewModels(models.load_kprpe(models_dir), models.load_siglip2(models_dir), models.load_dinov3(models_dir))
+    return Models(
+        models.load_face_model(models_dir),
+        models.load_kprpe(models_dir),
+        models.load_siglip2(models_dir),
+        models.load_dinov3(models_dir),
+    )
 
 
 MAX_MODEL_FAILURES = 3
@@ -495,7 +486,8 @@ class _Pipeline:
                 size = st.st_size
                 if size == 0:
                     raise _ContentError("empty file")
-                fp = self._video_fp(job, size)
+                s = self.settings
+                fp = job.fp or video_fp(job.path, size, s.video_fp_points, s.video_fp_chunk_bytes)
                 self.stats.add(fp_s=time.perf_counter() - t0, fp_videos=1)
                 item = (job, None, fp, None)
         except _ContentError as e:
@@ -507,10 +499,6 @@ class _Pipeline:
             return True
         self._put(self.io_q, item)
         return True
-
-    def _video_fp(self, job: _Job, size: int) -> str:
-        s = self.settings
-        return job.fp or video_fp(job.path, size, s.video_fp_points, s.video_fp_chunk_bytes)
 
     # -- stage 2: decode
     def _decode_step(self) -> bool:
@@ -638,18 +626,12 @@ class _Pipeline:
         return faces
 
     def _vectors(self, crops: list[np.ndarray], found: list[tuple[np.ndarray, RawFace]]) -> dict[str, np.ndarray]:
-        """The file's vectors by kind (Models.kinds): a row per frame, or per face."""
-        vecs: dict[str, np.ndarray] = {}
-        if self.models.old_face:
-            embs = [f.embedding for _, f in found]
-            vecs["face"] = np.stack(embs) if embs else np.zeros((0, KIND_DIMS["face"]), np.float32)
-        new = self.models.new
-        if new is not None:
-            faces = [(rgb, f.kps) for rgb, f in found]
-            vecs["face_kprpe"] = self._timed("kprpe", lambda: new.kprpe.embed(faces))
-            self.stats.add(kprpe_faces=len(faces))
-            for kind, model in (("siglip2", new.siglip2), ("dinov3", new.dinov3)):
-                vecs[kind] = self._timed(kind, lambda model=model: _in_batches(model, crops))
+        """The file's vectors by kind (dims.KIND_DIMS): a row per frame, or per face."""
+        faces = [(rgb, f.kps) for rgb, f in found]
+        vecs = {"face_kprpe": self._timed("kprpe", lambda: self.models.kprpe.embed(faces))}
+        self.stats.add(kprpe_faces=len(faces))
+        for kind, model in (("siglip2", self.models.siglip2), ("dinov3", self.models.dinov3)):
+            vecs[kind] = self._timed(kind, lambda model=model: _in_batches(model, crops))
         for kind, v in vecs.items():
             want = (len(crops) if kind in FRAME_VEC_DIMS else len(found), KIND_DIMS[kind])
             if v.shape != want:
@@ -674,8 +656,6 @@ def _in_batches(model: SceneModel, crops: list[np.ndarray]) -> np.ndarray:
 
 
 class _Writer:
-    state = "pending"  # the analysis_state of the files this writes
-
     def __init__(
         self, conn: sqlite3.Connection, data_dir: Path, emit: Emitter, stores: Mapping[str, FeatureStore]
     ) -> None:
@@ -706,7 +686,7 @@ class _Writer:
         A scan that saw new content has changed the row; a file rewritten after the IO stage read it has a new
         size or mtime. Either way the result describes old content and must not be written (design doc 5.3)."""
         row = self.conn.execute("SELECT size, mtime_ns, analysis_state FROM files WHERE id=?", (job.id,)).fetchone()
-        if row is None or row[2] != self.state or (row[0], row[1]) != (job.size, job.mtime_ns):
+        if row is None or row[2] != "pending" or (row[0], row[1]) != (job.size, job.mtime_ns):
             return False
         # The stat is compared with the one taken before reading, not with files.size/mtime_ns: the scan takes those
         # from the directory listing, which on an SMB share can lag behind the file itself.
@@ -792,17 +772,16 @@ class _Writer:
             frame_id = conn.execute(
                 "INSERT INTO frames (file_id, idx, pts, phash) VALUES (?,?,?,?)", (job.id, idx, f.pts, f.phash)
             ).lastrowid
-            for kind in FRAME_VEC_DIMS.keys() & locs.keys():
+            for kind in FRAME_VEC_DIMS:
                 conn.execute(
                     "INSERT INTO frame_vecs (frame_id, kind, shard, row) VALUES (?,?,?,?)",
                     (frame_id, kind, *locs[kind][idx]),
                 )
             for face in f.faces:
-                eshard, erow = locs["face"][k] if "face" in locs else (None, None)
                 x1, y1, x2, y2 = face.bbox
                 face_id = conn.execute(
-                    "INSERT INTO faces (file_id, frame_id, x1, y1, x2, y2, det_score, face_px, blur, yaw, pitch, roll,"
-                    " emb_shard, emb_row) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO faces (file_id, frame_id, x1, y1, x2, y2, det_score, face_px, blur, yaw, pitch, roll)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         job.id,
                         frame_id,
@@ -816,11 +795,9 @@ class _Writer:
                         face.yaw,
                         face.pitch,
                         face.roll,
-                        eshard,
-                        erow,
                     ),
                 ).lastrowid
-                for kind in FACE_VEC_DIMS.keys() & locs.keys():
+                for kind in FACE_VEC_DIMS:
                     conn.execute(
                         "INSERT INTO face_vecs (face_id, kind, shard, row) VALUES (?,?,?,?)",
                         (face_id, kind, *locs[kind][k]),
@@ -852,9 +829,9 @@ class _Writer:
 # ---------------------------------------------------------------- public API
 
 
-def _select(conn, settings, limit: int | None, file_ids: list[int] | None, where: str = db.PENDING_MEDIA) -> list[_Job]:
+def _select(conn, settings, limit: int | None, file_ids: list[int] | None) -> list[_Job]:
     roots = {r.name: r.path for r in settings.roots}
-    sql = f"SELECT id, root, rel_path, kind, fp, model_failures, size, mtime_ns FROM files WHERE {where}"
+    sql = f"SELECT id, root, rel_path, kind, fp, model_failures, size, mtime_ns FROM files WHERE {db.PENDING_MEDIA}"
     params: list = []
     if file_ids is not None:
         sql += " AND id IN (SELECT value FROM json_each(?))"
@@ -892,10 +869,10 @@ def _final_timings(stats: _Stats, wall: float, files: int) -> dict[str, float]:
     return v
 
 
-def _progress(emit: Emitter, phase: str, report: AnalyzeReport, received: int, total: int, elapsed: float) -> None:
+def _progress(emit: Emitter, report: AnalyzeReport, received: int, total: int, elapsed: float) -> None:
     rate = received / elapsed if elapsed > 0 else None
     emit.progress(
-        phase,
+        "analyze",
         received,
         total,
         rate=round(rate, 2) if rate else None,
@@ -927,10 +904,9 @@ def _probe_models(models: Models) -> None:
     probe = np.full((PROBE_SIZE, PROBE_SIZE, 3), 128, np.uint8)
     try:
         models.face.detect(probe)
-        if models.new is not None:
-            models.new.kprpe.embed([(probe, PROBE_KPS)])
-            models.new.siglip2.embed([probe])
-            models.new.dinov3.embed([probe])
+        models.kprpe.embed([(probe, PROBE_KPS)])
+        models.siglip2.embed([probe])
+        models.dinov3.embed([probe])
     except Exception as e:
         raise AnalysisAborted(
             f"GPU inference failed on a plain test image (no file is blamed): {_reason('probe', e)}"
@@ -953,11 +929,11 @@ def analyze(
     report = AnalyzeReport()
     jobs = _select(conn, settings, limit, file_ids)
     emit.phase("analyze", "解析", len(jobs))
-    run_jobs(conn, settings, data_dir, models, emit, cancel, jobs, report, "analyze", _Pipeline, _Writer)
+    _run_jobs(conn, settings, data_dir, models, emit, cancel, jobs, report)
     return report
 
 
-def run_jobs(
+def _run_jobs(
     conn: sqlite3.Connection,
     settings: Settings,
     data_dir: Path,
@@ -966,12 +942,9 @@ def run_jobs(
     cancel: CancelWatch,
     jobs: list[_Job],
     report: AnalyzeReport,
-    phase: str,
-    pipeline: type[_Pipeline],
-    writer_type: type[_Writer],
 ) -> None:
-    """Put the jobs through the stages of `pipeline` and write each result as it comes; `report` is filled in, also
-    when the run ends with an exception. `reembed` runs its own two classes through this."""
+    """Put the jobs through the stages and write each result as it comes; `report` is filled in, also when the run ends
+    with an exception."""
     if jobs:
         try:
             _probe_models(models)
@@ -982,9 +955,9 @@ def run_jobs(
     t_start = time.perf_counter()
     feats = Path(data_dir) / "features"
     with ExitStack() as stack:
-        stores = {k: stack.enter_context(FeatureStore(conn, feats / k, k, KIND_DIMS[k])) for k in models.kinds}
-        writer = writer_type(conn, Path(data_dir), emit, stores)
-        pipe = pipeline(settings, models, jobs, stats)
+        stores = {k: stack.enter_context(FeatureStore(conn, feats / k, k, KIND_DIMS[k])) for k in KIND_DIMS}
+        writer = _Writer(conn, Path(data_dir), emit, stores)
+        pipe = _Pipeline(settings, models, jobs, stats)
         try:
             pipe.start()
             received = 0
@@ -1002,7 +975,7 @@ def run_jobs(
                     continue
                 writer.write(res, report)
                 received += 1
-                _progress(emit, phase, report, received, len(jobs), time.perf_counter() - t_start)
+                _progress(emit, report, received, len(jobs), time.perf_counter() - t_start)
             if pipe.fatal is not None:
                 _raise_fatal(pipe, writer, report)
         except AnalysisAborted as e:

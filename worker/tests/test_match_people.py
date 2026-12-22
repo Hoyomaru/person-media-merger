@@ -50,7 +50,6 @@ class Env:
             }
         )
         self.conn = db.open_db(data_dir)
-        db.set_made_face_model(self.conn, "buffalo_l")  # `analyse` writes faces.emb_*
         self.faces: dict[tuple[str, str], list[str]] = {}
         self.unanalysed: set[tuple[str, str]] = set()
 
@@ -64,7 +63,7 @@ class Env:
 
     def analyse(self) -> None:
         scan.scan_roots(self.conn, self.settings, self.out.emit, CancelWatch())
-        with FeatureStore(self.conn, self.data_dir / "features" / "face", "face", FACE_DIM) as store:
+        with FeatureStore(self.conn, self.data_dir / "features" / "face_kprpe", "face_kprpe", FACE_DIM) as store:
             for (root, rel), people in self.faces.items():
                 if (root, rel) in self.unanalysed:
                     continue
@@ -75,11 +74,10 @@ class Env:
                     continue
                 locs = store.append(np.stack([face_of(p) for p in people]))
                 for shard, row in locs:
-                    self.conn.execute(
-                        "INSERT INTO faces (file_id, frame_id, det_score, face_px, emb_shard, emb_row)"
-                        " VALUES (?, ?, 0.9, 120, ?, ?)",
-                        (fid, frame, shard, row),
-                    )
+                    face = self.conn.execute(
+                        "INSERT INTO faces (file_id, frame_id, det_score, face_px) VALUES (?, ?, 0.9, 120)", (fid, frame)
+                    ).lastrowid
+                    self.conn.execute("INSERT INTO face_vecs VALUES (?, 'face_kprpe', ?, ?)", (face, shard, row))
             store.commit()
 
     def id(self, root: str, rel: str) -> int:

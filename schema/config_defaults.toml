@@ -17,7 +17,6 @@ video_fp_chunk_bytes = 262144
 io_threads = 8
 decode_workers = 10
 gpu_threads = 2
-use_fp16 = false                                # was for DINOv2; nothing reads it any more (goes away in M5)
 models_dir = ""                                 # the face and scene models; empty: <data_dir>\models
 
 [scan]
@@ -48,7 +47,7 @@ high = 0.7          # this alike or more: 「高」
 mid = 0.6           # this alike or more: 「中」; below, the person is not a candidate
 folder_share = 0.3  # a folder has a candidate when its top person holds this share of its files
 # a file without a face to compare: its picture (or a frame) this alike or more to one of the person's (SigLIP2) is
-# shown as 「場面」. compare-models on the owner's files (2026-12-21): of the files without a face, 0.952 or more
+# shown as 「場面」. Measured on the owner's files (2026-12-21): of the files without a face, 0.952 or more
 # was right 8 times in 10 (models plan 3.20)
 scene_min = 0.95
 

@@ -2,9 +2,7 @@
 and memory and how long each model takes to load and to run once. Reads the models only; writes nothing.
 
 The model files are checked before anything heavy is imported, so a missing model is a quick exit code 4 (and
-InsightFace never gets the chance to download buffalo_l into models_dir). Which models analysis needs depends on
-meta.face_model (models plan 3.17), and probe runs without a DB: it only insists on finding faces and on one of the two
-models that tell them apart. Any other missing file is a warning.
+InsightFace never gets the chance to download buffalo_l into models_dir). Analysis needs all of them.
 """
 
 import subprocess
@@ -19,20 +17,17 @@ from pmm_worker.errors import ExitCode, WorkerError
 from pmm_worker.protocol import Emitter
 
 CUDA = "CUDAExecutionProvider"
-# the models plan's: analysis uses all three or none
-NEW_MODELS = ("face_kprpe", "siglip2", "dinov3")
 # the video codecs the old pmm's check-env decoded
 CODECS = ("h264", "hevc", "av1")
 
 
 def model_files(models_dir: Path) -> dict[str, list[Path]]:
     """The files each model needs, where analysis/models.py reads them. `face` finds the faces and their pose,
-    `face_buffalo` (until the switch) and `face_kprpe` tell them apart."""
+    `face_kprpe` tells them apart."""
     buffalo = models_dir / "insightface" / "models" / "buffalo_l"
     dinov3 = models_dir / "dinov3-base"
     return {
         "face": [buffalo / "det_10g.onnx", buffalo / "1k3d68.onnx"],
-        "face_buffalo": [buffalo / "w600k_r50.onnx"],
         "face_kprpe": [models_dir / "adaface-vitb-kprpe-wf12m" / "model.onnx"],
         "siglip2": [models_dir / "siglip2-base" / "model.onnx"],
         "dinov3": [dinov3 / "model.onnx", dinov3 / "model.onnx_data"],
@@ -43,10 +38,6 @@ def missing_models(models_dir: Path) -> dict[str, list[Path]]:
     """The models that cannot be loaded, each with its files that are not there."""
     files = model_files(models_dir)
     return {name: gone for name, paths in files.items() if (gone := [p for p in paths if not p.is_file()])}
-
-
-def names_of(missing: dict[str, list[Path]], models_dir: Path) -> str:
-    return "、".join(str(p.relative_to(models_dir)) for paths in missing.values() for p in paths)
 
 
 @dataclass(frozen=True)
@@ -123,10 +114,9 @@ def _pyav(emit: Emitter) -> dict[str, Any]:
     return {"version": av.__version__, "decoders": decoders}
 
 
-def check_model_files(models_dir: Path, needed: tuple[str, ...]) -> None:
-    """Exit code 4 when a file of these models is missing (before anything heavy is imported)."""
-    gone = missing_models(models_dir)
-    missing = [p for name in needed for p in gone.get(name, [])]
+def check_model_files(models_dir: Path) -> None:
+    """Exit code 4 when a file of the models is missing (before anything heavy is imported)."""
+    missing = [p for paths in missing_models(models_dir).values() for p in paths]
     if missing:
         raise WorkerError(
             ExitCode.BAD_ARGS,
@@ -136,27 +126,10 @@ def check_model_files(models_dir: Path, needed: tuple[str, ...]) -> None:
         )
 
 
-def models_for(models_dir: Path, face_model: str) -> dict[str, list[Path]]:
-    """What analysis does with the files there are (models plan 3.17). Until the switch (meta.face_model 'buffalo_l')
-    buffalo_l tells the faces apart, and the new models run beside it if every file of theirs is there: returns
-    those that are not (then analysis does without the new ones, as before). After the switch the new models are
-    needed and w600k_r50.onnx is not. Exit code 4 when a needed file is missing."""
-    if face_model != "buffalo_l":
-        check_model_files(models_dir, ("face", *NEW_MODELS))
-        return {}
-    check_model_files(models_dir, ("face", "face_buffalo"))
-    return {name: paths for name, paths in missing_models(models_dir).items() if name in NEW_MODELS}
-
-
 def probe(models_dir: Path, emit: Emitter, cancel: CancelWatch, machine: Machine = REAL) -> dict[str, Any]:
     """Returns the `result` summary; a missing model is exit code 4, no CUDA exit code 2."""
     emit.phase("check", "モデルファイルと CUDA の確認", None)
-    check_model_files(models_dir, ("face",))
-    missing = missing_models(models_dir)
-    if "face_buffalo" in missing and "face_kprpe" in missing:
-        check_model_files(models_dir, ("face_buffalo", "face_kprpe"))
-    if missing:
-        emit.item("warn", f"ないモデルのファイルがあります（{models_dir}）: {names_of(missing, models_dir)}")
+    check_model_files(models_dir)
     pyav = _pyav(emit)
     cancel.check()
     providers = machine.providers()
@@ -168,7 +141,7 @@ def probe(models_dir: Path, emit: Emitter, cancel: CancelWatch, machine: Machine
             f"available providers: {providers}",
         )
     gpu = machine.gpu()
-    models = {name: m for name, m in machine.models(models_dir).items() if name not in missing}
+    models = machine.models(models_dir)
     emit.phase("load_models", "モデルを読み込み中", len(models))
     timings: dict[str, dict[str, float]] = {}
     for done, (name, model) in enumerate(models.items(), start=1):
@@ -188,5 +161,4 @@ def probe(models_dir: Path, emit: Emitter, cancel: CancelWatch, machine: Machine
         "gpu": gpu,
         "pyav": pyav,
         "models": timings,
-        "missing_models": sorted(missing),
     }

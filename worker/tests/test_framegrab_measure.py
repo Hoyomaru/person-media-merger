@@ -93,7 +93,7 @@ def made(data_dir: Path) -> Made:
     m.video("v1.mp4")
     m.video("v2.mp4")
     m.video("v1 copy.mp4", same_as="v1.mp4")  # the same content: as good as v1 for v1's matches
-    m.video("v3.mp4", vectors=False)  # reembed has not come to it
+    m.video("v3.mp4", vectors=False)  # without its vectors
     m.video("gone.mp4", present=0)
     # known matches
     m.image("i1.jpg", ("v1.mp4", 2, 0.97))
@@ -222,3 +222,11 @@ def test_nothing_known_and_nothing_to_check(data_dir, out):
         "lowest": {"0.99": None, "0.95": None},
     }
     assert s["to_check"] == {"images": 0, "videos": 0, "with_candidates": [0] * 14, "pairs": [0] * 14}
+
+
+def test_content_groups_link_by_either_key():
+    got = measure.content_groups(
+        {1: ("a", None), 2: ("a", "x"), 3: (None, "x"), 4: ("b", None), 5: (None, None), 6: (None, None)}
+    )
+    assert got[1] == got[2] == got[3]
+    assert len({got[1], got[4], got[5], got[6]}) == 4

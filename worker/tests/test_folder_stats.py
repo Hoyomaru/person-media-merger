@@ -40,7 +40,6 @@ class Env:
         self.root, self.data_dir, self.out = root, data_dir, out
         self.settings = config.load({"roots": [{"name": ROOT, "path": str(root), "kind": "person"}]})
         self.conn = db.open_db(data_dir)
-        db.set_made_face_model(self.conn, "buffalo_l")  # `analyse` writes faces.emb_*
         self.conn.row_factory = sqlite3.Row
         self.faces: dict[str, list[tuple[str, float]]] = {}  # rel path -> (person, det_score)
 
@@ -57,7 +56,7 @@ class Env:
     def analyse(self) -> None:
         """scan, then mark every file analysed with its made-up faces (a frame row and face rows per file)."""
         scan.scan_roots(self.conn, self.settings, self.out.emit, CancelWatch())
-        with FeatureStore(self.conn, self.data_dir / "features" / "face", "face", FACE_DIM) as store:
+        with FeatureStore(self.conn, self.data_dir / "features" / "face_kprpe", "face_kprpe", FACE_DIM) as store:
             for rel, faces in self.faces.items():
                 fid = self.conn.execute("SELECT id FROM files WHERE rel_path=?", (rel,)).fetchone()[0]
                 self.conn.execute("UPDATE files SET analysis_state='done' WHERE id=?", (fid,))
@@ -66,11 +65,11 @@ class Env:
                     continue
                 locs = store.append(np.stack([face_of(p) for p, _ in faces]))
                 for (_, score), (shard, row) in zip(faces, locs, strict=True):
-                    self.conn.execute(
-                        "INSERT INTO faces (file_id, frame_id, det_score, face_px, emb_shard, emb_row)"
-                        " VALUES (?, ?, ?, 120, ?, ?)",
-                        (fid, frame, score, shard, row),
-                    )
+                    face = self.conn.execute(
+                        "INSERT INTO faces (file_id, frame_id, det_score, face_px) VALUES (?, ?, ?, 120)",
+                        (fid, frame, score),
+                    ).lastrowid
+                    self.conn.execute("INSERT INTO face_vecs VALUES (?, 'face_kprpe', ?, ?)", (face, shard, row))
             store.commit()
 
     def own(self, rel: str, role: str, needs_check: int = 0) -> None:

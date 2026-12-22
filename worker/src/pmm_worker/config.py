@@ -31,7 +31,6 @@ class Models:
     """The model settings of [analysis]: all that `probe` needs (it runs before any root is set up)."""
 
     dir: str  # models_dir as written: empty means <data_dir>\models (design doc 12, Q12)
-    use_fp16: bool  # was for DINOv2: nothing uses it any more (kept until M5 so that a written pmm.toml still loads)
 
     def path(self, data_dir: Path) -> Path:
         """Where the face and scene models are."""
@@ -304,7 +303,7 @@ def _analysis(raw: dict[str, Any]) -> Analysis:
 
 
 def load_models(raw: dict[str, Any]) -> Models:
-    """Read [analysis] models_dir and use_fp16 from the parsed pmm.toml (no roots needed)."""
+    """Read [analysis] models_dir from the parsed pmm.toml (no roots needed)."""
     models_dir = _value(raw, "analysis", "models_dir")
     if not isinstance(models_dir, str) or (models_dir and not _is_full_path(models_dir)):
         raise _bad(
@@ -312,7 +311,4 @@ def load_models(raw: dict[str, Any]) -> Models:
             "C:\\... や \\\\サーバー\\共有\\... の形の完全なパスにしてください",
             f"analysis.models_dir: {models_dir!r}",
         )
-    use_fp16 = _value(raw, "analysis", "use_fp16")
-    if not isinstance(use_fp16, bool):
-        raise _bad("設定の analysis.use_fp16 は true か false にしてください", f"analysis.use_fp16: {use_fp16!r}")
-    return Models(models_dir, use_fp16)
+    return Models(models_dir)

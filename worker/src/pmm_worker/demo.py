@@ -36,7 +36,7 @@ import numpy as np
 from pmm_worker import config, db, folder_stats, match_people, scan
 from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.cancel import CancelWatch
-from pmm_worker.dims import KPRPE_DIM as FACE_DIM
+from pmm_worker.dims import FACE_DIM
 from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 from pmm_worker.framegrab import run as framegrab_run
 from pmm_worker.fs.fingerprint import image_fp_from_bytes

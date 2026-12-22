@@ -16,15 +16,15 @@ import pytest
 from conftest import Lines, run_worker
 from make_media import make_image, make_video
 from PIL import Image
-from pmm_worker import cli, config, db, probe, scan
+from pmm_worker import config, db, probe, scan
 from pmm_worker.analysis import pipeline
 from pmm_worker.analysis.models import RawFace
-from pmm_worker.analysis.pipeline import Models, NewModels, is_transient
+from pmm_worker.analysis.pipeline import Models, is_transient
 from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.analysis.thumbs import thumb_path
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
-from pmm_worker.errors import Cancelled, WorkerError
+from pmm_worker.errors import Cancelled
 
 
 def _unit(seed: int, n: int, dim: int) -> np.ndarray:
@@ -39,9 +39,8 @@ class FakeFace:
         h, w = rgb.shape[:2]
         if w < 400:
             return []
-        emb = _unit(int(rgb.mean()), 1, 512)[0]
         kps = np.zeros((5, 2), np.float32)
-        return [RawFace((w * 0.25, h * 0.25, w * 0.75, h * 0.75), 0.9, emb, (1.0, 2.0, 3.0), kps)]
+        return [RawFace((w * 0.25, h * 0.25, w * 0.75, h * 0.75), 0.9, (1.0, 2.0, 3.0), kps)]
 
 
 class FakeScene:
@@ -50,25 +49,14 @@ class FakeScene:
 
 
 class FakeKprpe:
-    """Not the vector FakeFace gives the same face."""
-
     def embed(self, faces):
         return np.concatenate(
             [np.zeros((0, 512), np.float32), *(_unit(1000 + int(rgb.mean()), 1, 512) for rgb, _ in faces)]
         )
 
 
-def fakes(face: Any = None, siglip2: Any = None, old_face: bool = True, new: bool = True) -> Models:
-    """All four vectors by default, as before the switch of the face model."""
-    newer = NewModels(FakeKprpe(), siglip2 or FakeScene(), FakeScene()) if new else None
-    return Models(face or FakeFace(), old_face, newer)
-
-
-class BareFace(FakeFace):
-    """Finds faces without buffalo_l's recognition model."""
-
-    def detect(self, rgb):
-        return [dataclasses.replace(f, embedding=None) for f in super().detect(rgb)]
+def fakes(face: Any = None, siglip2: Any = None) -> Models:
+    return Models(face or FakeFace(), FakeKprpe(), siglip2 or FakeScene(), FakeScene())
 
 
 @dataclasses.dataclass
@@ -169,16 +157,14 @@ def test_analyze_image_and_video_writes_frames_faces_features(env):
     assert c["fp"]
 
     # every referenced vector exists, is unit length, and the stores hold exactly what the DB references
-    assert {k: len(v) for k, v in vectors(env).items()} == {"face": 3, "face_kprpe": 3, "siglip2": 4, "dinov3": 4}
-    assert {k: committed_rows(conn, k) for k in KIND_DIMS} == {"face": 3, "face_kprpe": 3, "siglip2": 4, "dinov3": 4}
-    assert conn.execute("SELECT COUNT(*) FROM frames WHERE dino_shard IS NOT NULL").fetchone()[0] == 0
+    assert {k: len(v) for k, v in vectors(env).items()} == {"face_kprpe": 3, "siglip2": 4, "dinov3": 4}
+    assert {k: committed_rows(conn, k) for k in KIND_DIMS} == {"face_kprpe": 3, "siglip2": 4, "dinov3": 4}
     assert rep.timings["total_s"] > 0 and rep.timings["decode_frames"] == 4
 
 
 def vectors(env: Env) -> dict[str, dict[int, np.ndarray]]:
     """Every vector the rows point at, by kind and face or frame id; each is there and of length 1."""
     sql = {
-        "face": "SELECT id, emb_shard, emb_row FROM faces WHERE emb_shard IS NOT NULL",
         **{k: f"SELECT face_id, shard, row FROM face_vecs WHERE kind='{k}'" for k in FACE_VEC_DIMS},
         **{k: f"SELECT frame_id, shard, row FROM frame_vecs WHERE kind='{k}'" for k in FRAME_VEC_DIMS},
     }
@@ -204,25 +190,8 @@ def test_each_face_and_frame_points_at_its_own_vectors(env):
         for kind in FRAME_VEC_DIMS:
             np.testing.assert_allclose(got[kind][frame_id], _unit(grey, 1, 768)[0], atol=1e-3)
         for (face_id,) in conn.execute("SELECT id FROM faces WHERE file_id=?", (fid,)):
-            np.testing.assert_allclose(got["face"][face_id], _unit(grey, 1, 512)[0], atol=1e-3)
             np.testing.assert_allclose(got["face_kprpe"][face_id], _unit(1000 + grey, 1, 512)[0], atol=1e-3)
     assert conn.execute("SELECT COUNT(DISTINCT file_id) FROM faces").fetchone()[0] == 3
-
-
-def test_after_the_switch_the_old_face_vectors_are_not_made(env):
-    root, _, conn = env
-    make_image(root / "a.jpg", (640, 480), seed=1)
-    scan_and_analyze(env, models=fakes(face=BareFace(), old_face=False))
-    assert {k: len(v) for k, v in vectors(env).items()} == {"face": 0, "face_kprpe": 1, "siglip2": 1, "dinov3": 1}
-    assert not (env.data_dir / "features" / "face").exists()
-
-
-def test_without_the_new_models_only_the_old_face_vectors_are_made(env):
-    root, _, conn = env
-    make_image(root / "a.jpg", (640, 480), seed=1)
-    rep = scan_and_analyze(env, models=fakes(new=False))
-    assert rep.done == 1 and rep.timings["siglip2_s"] == 0
-    assert {k: len(v) for k, v in vectors(env).items()} == {"face": 1, "face_kprpe": 0, "siglip2": 0, "dinov3": 0}
 
 
 def test_progress_goes_out_as_json_lines(env):
@@ -637,26 +606,22 @@ def models_dir() -> Path:
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("switched", [False, True])
-def test_analyze_real_models_small_set(env, models_dir, tmp_path, switched):
-    """Loaded as the command does, before and after the switch: after it w600k_r50.onnx need not be there."""
+def test_analyze_real_models_small_set(env, models_dir, tmp_path):
+    """Loaded as the command does, from a folder with the files it asks for and no others."""
     from insightface.data import get_image
 
     if probe.missing_models(models_dir):
         pytest.skip(f"PMM_MODELS_DIR lacks {sorted(probe.missing_models(models_dir))}")
-    if switched:
-        here = tmp_path / "models"
-        for name, paths in probe.model_files(models_dir).items():
-            for p in paths if name != "face_buffalo" else []:
-                q = here / p.relative_to(models_dir)
-                q.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(p, q)
-        models_dir = here
+    here = tmp_path / "models"
+    for p in (p for paths in probe.model_files(models_dir).values() for p in paths):
+        q = here / p.relative_to(models_dir)
+        q.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(p, q)
     root, _, conn = env
     cv2.imwrite(str(root / "faces.jpg"), get_image("t1"))
     make_image(root / "plain.png", (320, 240), seed=3)
     make_video(root / "v.mp4", seconds=10, fps=15, size=(320, 180), gop=30)
-    models = cli._load_models(models_dir, "face_kprpe" if switched else "buffalo_l", env.out.emit)
+    models = pipeline.load_models(here)
     env.scan()
     rep = env.analyze(models)
     assert (rep.done, rep.errors, rep.retried) == (3, 0, 0) and env.out.items() == []
@@ -664,12 +629,7 @@ def test_analyze_real_models_small_set(env, models_dir, tmp_path, switched):
     n_faces = count(conn, "faces", f["id"])
     assert n_faces >= 4
     got = vectors(env)
-    assert {k: len(v) for k, v in got.items()} == {
-        "face": 0 if switched else n_faces,
-        "face_kprpe": n_faces,
-        "siglip2": 4,
-        "dinov3": 4,
-    }
+    assert {k: len(v) for k, v in got.items()} == {"face_kprpe": n_faces, "siglip2": 4, "dinov3": 4}
     v = np.stack(list(got["face_kprpe"].values()))
     assert (v @ v.T - np.eye(n_faces)).max() < 0.5  # they are different people
     face = conn.execute("SELECT * FROM faces WHERE file_id=?", (f["id"],)).fetchone()
@@ -915,54 +875,17 @@ def test_cli_analyze_refuses_bad_arguments(protocol, data_dir, tmp_path, args):
     assert lines[-2]["t"] == "error" and lines[-2]["kind"] == "config"
 
 
-class Loaders:
-    """The loaders of analysis/models.py, made up: which were called."""
-
-    def __init__(self, monkeypatch):
-        self.called: list[str] = []
-        face = lambda _d, recognition=True: self.called.append("face" if recognition else "face only to find them")
-        monkeypatch.setattr("pmm_worker.analysis.models.load_face_model", face)
-        for name in ("kprpe", "siglip2", "dinov3"):
-            monkeypatch.setattr(
-                f"pmm_worker.analysis.models.load_{name}", lambda _d, name=name: self.called.append(name)
-            )
-
-
-def put_models(models_dir: Path, without: tuple[str, ...] = ()) -> None:
-    for name, paths in probe.model_files(models_dir).items():
-        for p in paths if name not in without else []:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(b"not a real model")
-
-
-def test_the_models_before_the_switch(tmp_path, out, monkeypatch):
-    loaders = Loaders(monkeypatch)
-    put_models(tmp_path)
-    models = cli._load_models(tmp_path, "buffalo_l", out.emit)
-    assert loaders.called == ["face", "kprpe", "siglip2", "dinov3"]
-    assert models.kinds == ("face", "face_kprpe", "siglip2", "dinov3") and out.items() == []
-
-
-def test_the_models_before_their_files_are_copied(tmp_path, out, monkeypatch):
-    loaders = Loaders(monkeypatch)
-    put_models(tmp_path, without=("siglip2",))  # one of the new ones is missing: none is used
-    models = cli._load_models(tmp_path, "buffalo_l", out.emit)
-    assert loaders.called == ["face"] and models.kinds == ("face",)
-    (item,) = out.items()
-    assert item["level"] == "warn" and "siglip2-base" in item["message"] and "dinov3" not in item["message"]
-
-
-def test_the_models_after_the_switch(tmp_path, out, monkeypatch):
-    loaders = Loaders(monkeypatch)
-    put_models(tmp_path, without=("face_buffalo",))
-    models = cli._load_models(tmp_path, "face_kprpe", out.emit)
-    assert loaders.called == ["face only to find them", "kprpe", "siglip2", "dinov3"]
-    assert models.kinds == ("face_kprpe", "siglip2", "dinov3") and out.items() == []
-    # then the new ones are needed, and before the switch the old one is
-    (tmp_path / "dinov3-base" / "model.onnx_data").unlink()
-    with pytest.raises(WorkerError) as e:
-        cli._load_models(tmp_path, "face_kprpe", out.emit)
-    assert "model.onnx_data" in e.value.detail
-    with pytest.raises(WorkerError) as e:
-        cli._load_models(tmp_path, "buffalo_l", out.emit)
-    assert "w600k_r50.onnx" in e.value.detail
+def test_cli_analyze_names_the_model_file_that_is_missing(protocol, data_dir, tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (data_dir / "pmm.toml").write_text(f"[[roots]]\nname = 'R'\npath = '{root}'\nkind = 'unsorted'\n", encoding="utf-8")
+    conn = db.open_db(data_dir)
+    conn.execute("INSERT INTO files (id, root, rel_path, kind) VALUES (3, 'R', 'b.jpg', 'image')")  # pending
+    conn.close()
+    files = [p for paths in probe.model_files(data_dir / "models").values() for p in paths]
+    for p in files[:-1]:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"not a real model")
+    code, lines, err = run_worker(protocol, "analyze", "--data-dir", data_dir)
+    assert code == 4, err
+    assert lines[-2]["detail"] == f"missing: {files[-1]}"

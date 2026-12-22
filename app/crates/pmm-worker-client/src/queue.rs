@@ -33,7 +33,7 @@ pub const ENDED_KEPT: usize = 20;
 /// What a job needs to itself (design doc 5.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
-    /// analyze, reembed, folder-stats, match-people, compare-models, framegrab, serve
+    /// analyze, folder-stats, match-people, framegrab, serve
     Gpu,
     /// scan, and the owner's moves: they write where files are
     File,
@@ -47,8 +47,7 @@ impl Slot {
     /// The slot of a pmm-worker command; `None` for one this queue does not know.
     pub fn of(command: &str) -> Option<Slot> {
         match command {
-            "analyze" | "reembed" | "folder-stats" | "match-people" | "compare-models"
-            | "framegrab" | "serve" => Some(Slot::Gpu),
+            "analyze" | "folder-stats" | "match-people" | "framegrab" | "serve" => Some(Slot::Gpu),
             "scan" => Some(Slot::File),
             "thumbs" | "crops" => Some(Slot::Cpu),
             _ => None,
@@ -549,7 +548,7 @@ mod tests {
     fn slots_follow_the_design() {
         assert_eq!(Slot::of("analyze"), Some(Slot::Gpu));
         assert_eq!(Slot::of("match-people"), Some(Slot::Gpu));
-        assert_eq!(Slot::of("compare-models"), Some(Slot::Gpu));
+        assert_eq!(Slot::of("framegrab"), Some(Slot::Gpu));
         assert_eq!(Slot::of("scan"), Some(Slot::File));
         assert_eq!(Slot::of("thumbs"), Some(Slot::Cpu));
         assert_eq!(Slot::of("demo"), None);

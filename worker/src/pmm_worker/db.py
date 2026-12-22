@@ -7,28 +7,13 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS
 from pmm_worker.errors import ExitCode, WorkerError
 from pmm_worker.protocol import now_ts
 
 SCHEMA_VERSION = "4"
-FACE_MODELS = ("buffalo_l", "face_kprpe")
+FACE_MODEL = "face_kprpe"  # whose face vectors are compared
 # the files `analyze` works on (a WHERE clause on `files`)
 PENDING_MEDIA = "kind IN ('image','video') AND present=1 AND analysis_state='pending'"
-# analyzed, but a frame or a face of it has no vector of a newer model yet: what `reembed` reads again
-LACKS_NEW_VECTORS = (
-    "kind IN ('image','video') AND present=1 AND analysis_state='done' AND ("
-    + " OR ".join(
-        f"EXISTS (SELECT 1 FROM {table} p WHERE p.file_id=files.id AND NOT EXISTS"
-        f" (SELECT 1 FROM {vecs} v WHERE v.{key}=p.id AND v.kind='{kind}'))"
-        for table, vecs, key, kinds in (
-            ("frames", "frame_vecs", "frame_id", FRAME_VEC_DIMS),
-            ("faces", "face_vecs", "face_id", FACE_VEC_DIMS),
-        )
-        for kind in kinds
-    )
-    + ")"
-)
 DB_NAME = "pmm.sqlite"
 # worker/src/pmm_worker/db.py -> the repository root (the worker runs from the repository, as an editable install)
 SCHEMA_SQL_PATH = Path(__file__).resolve().parents[3] / "schema" / "pmm.sql"
@@ -58,18 +43,15 @@ def create_db(path: Path) -> sqlite3.Connection:
 
 
 def face_model(conn: sqlite3.Connection) -> str:
-    """meta.face_model: whose face vectors the candidates are made from (schema/pmm.sql)."""
+    """meta.face_model: whose face vectors the candidates are made from (schema/pmm.sql). Only FACE_MODEL's are made and
+    read now; a database left at an older model is refused rather than compared by vectors it does not have."""
     row = conn.execute("SELECT value FROM meta WHERE key = 'face_model'").fetchone()
     value = None if row is None else row[0]
-    if value not in FACE_MODELS:
-        raise WorkerError(ExitCode.FAILED, "db", "DB の顔のモデルの記録が読めません", f"meta.face_model: {value!r}")
+    if value != FACE_MODEL:
+        raise WorkerError(
+            ExitCode.FAILED, "db", "この DB の顔のモデルには、もう対応していません", f"meta.face_model: {value!r}"
+        )
     return value
-
-
-def set_made_face_model(conn: sqlite3.Connection, model: str) -> None:
-    """meta.face_model of a database this process is making (demo): the model of the vectors put into it. In an
-    existing database only the app changes it."""
-    conn.execute("UPDATE meta SET value = ? WHERE key = 'face_model'", (model,))
 
 
 def read_schema_version(conn: sqlite3.Connection) -> str | None:

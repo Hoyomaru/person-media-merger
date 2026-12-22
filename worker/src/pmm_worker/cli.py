@@ -107,26 +107,6 @@ def _file_ids(text: str | None, flag: str = "--file-ids") -> list[int] | None:
     return ids
 
 
-def _load_models(models_dir: Path, face_model: str, emit: Emitter) -> Any:
-    """The pipeline.Models analysis uses with this meta.face_model and the files there are (probe.models_for)."""
-    missing = probe.models_for(models_dir, face_model)
-    if missing:
-        emit.item(
-            "warn",
-            f"新しいモデルのファイルがないので、古い顔のモデルだけで解析します（{models_dir}）: "
-            + probe.names_of(missing, models_dir),
-        )
-    # heavy (onnxruntime, PyAV, OpenCV): only for this command
-    from pmm_worker.analysis import models, pipeline
-
-    def load() -> Any:
-        old_face = face_model == "buffalo_l"
-        face = models.load_face_model(models_dir, recognition=old_face)
-        return pipeline.Models(face, old_face, None if missing else pipeline.load_new_models(models_dir))
-
-    return _load(load)
-
-
 def _load(load: Callable[[], Any]) -> Any:
     try:
         return load()
@@ -151,9 +131,12 @@ def _analyze(ctx: Context) -> dict[str, Any]:
         # nothing to analyze: done without the models (a demo or a data_dir set up without them)
         ctx.emit.phase("analyze", "解析", 0)
         return {"done": 0, "errors": 0, "retried": 0, "timings": {}}
-    loaded = _load_models(settings.models.path(ctx.data_dir), db.face_model(ctx.conn), ctx.emit)
-    from pmm_worker.analysis import pipeline
+    db.face_model(ctx.conn)  # refuses a database of an older face model
+    models_dir = settings.models.path(ctx.data_dir)
+    probe.check_model_files(models_dir)
+    from pmm_worker.analysis import pipeline  # heavy (onnxruntime, PyAV, OpenCV): only for this command
 
+    loaded = _load(lambda: pipeline.load_models(models_dir))
     try:
         report = pipeline.analyze(
             ctx.conn, settings, ctx.data_dir, loaded, ctx.emit, ctx.cancel, limit=ctx.args.limit, file_ids=file_ids
@@ -163,27 +146,6 @@ def _analyze(ctx: Context) -> dict[str, Any]:
             ExitCode.GPU_ABORTED,
             "gpu",
             "GPU で解析できなくなったので止めました（解析の済んだファイルは残っています）",
-            str(e),
-        ) from e
-    return report.summary()
-
-
-def _reembed(ctx: Context) -> dict[str, Any]:
-    settings = config.load(ctx.config)
-    models_dir = settings.models.path(ctx.data_dir)
-    todo = ctx.conn.execute(f"SELECT EXISTS (SELECT 1 FROM files WHERE {db.LACKS_NEW_VECTORS})").fetchone()[0]
-    if todo:  # with nothing to do it needs no models
-        probe.check_model_files(models_dir, ("face", *probe.NEW_MODELS))
-    from pmm_worker.analysis import pipeline, reembed  # heavy (onnxruntime, PyAV, OpenCV): only for this command
-
-    loaded = _load(lambda: reembed.load_models(models_dir)) if todo else None
-    try:
-        report = reembed.reembed(ctx.conn, settings, ctx.data_dir, loaded, ctx.emit, ctx.cancel, limit=ctx.args.limit)
-    except pipeline.AnalysisAborted as e:
-        raise WorkerError(
-            ExitCode.GPU_ABORTED,
-            "gpu",
-            "GPU で特徴を作れなくなったので止めました（済んだファイルの特徴は残っています）",
             str(e),
         ) from e
     return report.summary()
@@ -243,14 +205,6 @@ def _match_people(ctx: Context) -> dict[str, Any]:
     ).summary()
 
 
-def _compare_models(ctx: Context) -> dict[str, Any]:
-    from pmm_worker import compare_models  # numpy and scipy (and the GPU search): only for this command
-
-    return compare_models.compare_models(
-        ctx.conn, config.load(ctx.config), ctx.data_dir, ctx.emit, ctx.cancel, use_gpu=not ctx.args.cpu
-    )
-
-
 def _framegrab(ctx: Context) -> dict[str, Any]:
     settings = config.load(ctx.config)
     if ctx.args.measure:
@@ -282,11 +236,9 @@ COMMANDS: dict[str, Command] = {
     "probe": Command(_probe, lock="gpu", opens_db=False),
     "scan": Command(_scan, lock="fs"),
     "analyze": Command(_analyze, lock="gpu"),
-    "reembed": Command(_reembed, lock="gpu"),
     # in the app's GPU slot (design doc 5.4): the lock keeps it off a running analysis, whose faces it reads
     "folder-stats": Command(_folder_stats, lock="gpu"),
     "match-people": Command(_match_people, lock="gpu"),
-    "compare-models": Command(_compare_models, lock="gpu"),
     "framegrab": Command(_framegrab, lock="gpu"),
     # no lock: they write only tool files under data_dir (each through a temporary file of its own), and the app
     # runs one at a time in its CPU slot (design doc 5.4)
@@ -329,12 +281,6 @@ def _parser() -> argparse.ArgumentParser:
     an = sub.add_parser("analyze", parents=[common], help="未解析の画像と動画を解析する（顔・場面のベクトル・サムネ）")
     an.add_argument("--file-ids", help="解析するファイルの id（JSON の配列。既定は未解析のすべて）")
     an.add_argument("--limit", type=_positive, help="解析するファイルの数の上限")
-    re = sub.add_parser(
-        "reembed",
-        parents=[common],
-        help="解析済みのファイルを読み直し、新しいモデルの特徴だけを足す（顔とコマの行は変えない）",
-    )
-    re.add_argument("--limit", type=_positive, help="読み直すファイルの数の上限")
     sub.add_parser(
         "folder-stats",
         parents=[common],
@@ -351,12 +297,6 @@ def _parser() -> argparse.ArgumentParser:
         "--scene", action="store_true", help="顔のないファイルに、場面の似ている人物も候補に出す（pre と一緒に）"
     )
     mp.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
-    cm = sub.add_parser(
-        "compare-models",
-        parents=[common],
-        help="新旧の顔のモデルと場面のモデルの当たり具合を比べる（候補も判断も変えない。数字だけ）",
-    )
-    cm.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
     fg = sub.add_parser("framegrab", parents=[common], help="動画のコマを切り出した画像を探す")
     fg.add_argument(
         "--measure",
