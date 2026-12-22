@@ -3,8 +3,9 @@
 //! Take it again after a large change to the screens and compare by eye.
 //!
 //! Run with: cargo test -p pmm-ui --test snapshot -- --ignored --nocapture
-//! Writes %TEMP%\pmm-m1\snapshot-tree.png (a fake tree only), and snapshot-search.png: 検索 on a demo made in a
-//! temporary folder (it needs worker\.venv).
+//! Writes %TEMP%\pmm-m1\snapshot-tree.png (a fake tree only), and snapshot-sort.png and snapshot-search.png:
+//! 振り分け and 検索 on a demo made in a temporary folder (it needs worker\.venv). The README's picture
+//! (docs/images/sort.png) is snapshot-sort.png.
 
 use std::time::Duration;
 
@@ -79,7 +80,7 @@ fn snapshot_tree_with_the_real_renderer() {
 
 #[test]
 #[ignore = "opens a real window off screen; run on demand"]
-fn snapshot_the_search_screen_on_a_demo() {
+fn snapshot_screens_on_a_demo() {
     let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..\\..\\..\\worker\\.venv\\Scripts\\pmm-worker.exe");
     let demo = std::env::temp_dir().join(format!("pmm-snapshot-demo-{}", std::process::id()));
@@ -93,20 +94,23 @@ fn snapshot_the_search_screen_on_a_demo() {
     let dir = std::env::temp_dir().join("pmm-m1");
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("snapshot-search.png");
+    let out_sort = dir.join("snapshot-sort.png");
     let _ = std::fs::remove_file(&out);
-    let (out2, demo2) = (out.clone(), demo.clone());
+    let _ = std::fs::remove_file(&out_sort);
+    let (out2, sort2, demo2) = (out.clone(), out_sort.clone(), demo.clone());
     gpui_platform::application().run(move |cx| {
         pmm_ui::text_input::bind_keys(cx);
         let worker = WorkerCommand {
             program: exe.clone(),
             args: Vec::new(),
         };
-        let parts = session::open(&demo2.join("data"), true, Some(worker)).unwrap();
+        // not --dry-moves, so its band is not in the picture; nothing here moves a file
+        let parts = session::open(&demo2.join("data"), false, Some(worker)).unwrap();
         let session = cx.new(|cx| Session::new(parts, cx));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(40.), px(40.)),
-                size: size(px(1280.), px(800.)),
+                size: size(px(1120.), px(680.)),
             })),
             focus: false,
             ..Default::default()
@@ -115,11 +119,24 @@ fn snapshot_the_search_screen_on_a_demo() {
             pmm_ui::window::move_off_screen(window);
             cx.new(|cx| MainWindow::new(session, window, cx))
         });
-        let (out, demo) = (out2.clone(), demo2.clone());
+        let (out, out_sort, demo) = (out2.clone(), sort2.clone(), demo2.clone());
         cx.spawn(async move |cx| {
             let handle = task.await.expect("open window");
             let timer = cx.background_executor().clone();
             let wait = |s| timer.timer(Duration::from_secs(s));
+            handle
+                .update(cx, |m, window, cx| {
+                    m.show(Screen::Sort, window, cx);
+                    m.sort.update(cx, |s, cx| s.step(true, cx));
+                })
+                .unwrap();
+            wait(5).await;
+            let img = handle
+                .update(cx, |_, window, _| window.render_to_image())
+                .unwrap()
+                .unwrap();
+            img.save(&out_sort).expect("save png");
+            eprintln!("saved {}", out_sort.display());
             let given = demo.join("nas\\人物別\\集合写真\\集合_0001.jpg");
             handle
                 .update(cx, |m, window, cx| {
@@ -143,5 +160,5 @@ fn snapshot_the_search_screen_on_a_demo() {
         .detach();
     });
     let _ = std::fs::remove_dir_all(&demo);
-    assert!(out.exists(), "no snapshot was written");
+    assert!(out.exists() && out_sort.exists(), "no snapshot was written");
 }
