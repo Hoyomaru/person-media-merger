@@ -25,6 +25,7 @@ from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.analysis.thumbs import thumb_path
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
+from pmm_worker.crops import crop_path
 from pmm_worker.errors import Cancelled
 
 
@@ -302,6 +303,39 @@ def test_changed_file_is_reanalyzed_without_leftover_rows(env):
     assert count(conn, "frames", fid) == 1 and count(conn, "faces", fid) == 1
     assert conn.execute("SELECT COUNT(*) FROM face_vecs").fetchone()[0] == 1  # the old rows went with their face
     assert conn.execute("SELECT COUNT(*) FROM frame_vecs").fetchone()[0] == 2
+
+
+def test_the_crops_of_replaced_faces_go(env):
+    root, _, conn = env
+    for i, name in enumerate(("a.jpg", "b.jpg", "bad.jpg")):
+        make_image(root / name, (640, 480), seed=i)
+    scan_and_analyze(env)
+
+    def faces() -> dict[str, int]:
+        return dict(conn.execute("SELECT f.rel_path, fc.id FROM faces fc JOIN files f ON f.id=fc.file_id").fetchall())
+
+    def crop(i: int, size: int = 160) -> Path:
+        return crop_path(env.data_dir, i, size)
+
+    old = faces()
+    left = max(old.values()) + 1  # a crop of a face deleted long ago, whose id comes round again
+    others = [crop(old["b.jpg"]), crop(int(f"{old['a.jpg']}0"))]  # b's, and an id that only starts like a's
+    for p in [*others, *(crop(i, s) for i in (old["a.jpg"], old["bad.jpg"], left) for s in (160, 512))]:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"an older face")
+    make_image(root / "a.jpg", (640, 480), seed=9)
+    make_image(root / "new.jpg", (640, 480), seed=10)
+    (root / "bad.jpg").write_bytes(b"no picture any more")
+    for name in ("a.jpg", "bad.jpg"):
+        os.utime(root / name, ns=(10**18, 10**18))
+    rep = scan_and_analyze(env)
+    assert (rep.done, rep.errors) == (2, 1)
+    now = faces()
+    assert now.keys() == {"a.jpg", "b.jpg", "new.jpg"}
+    assert set(now.values()) & {old["a.jpg"], old["bad.jpg"], left}, "ids do come round again"
+    assert not [p for n in ("a.jpg", "new.jpg") for s in (160, 512) if (p := crop(now[n], s)).exists()]
+    assert not crop(old["a.jpg"]).exists() and not crop(old["bad.jpg"], 512).exists()
+    assert all(p.exists() for p in others)
 
 
 class RewritingFace(FakeFace):

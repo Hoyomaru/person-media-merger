@@ -47,7 +47,7 @@ import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import CancelledError, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -62,7 +62,7 @@ from PIL import Image, ImageOps
 from pmm_worker import db
 from pmm_worker.analysis.features import face_quality, phash64_of_crop
 from pmm_worker.analysis.store import FeatureStore
-from pmm_worker.analysis.thumbs import image_thumb_jpeg, video_grid_jpeg, write_thumb
+from pmm_worker.analysis.thumbs import drop_crops, image_thumb_jpeg, video_grid_jpeg, write_thumb
 from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
 from pmm_worker.fs.fingerprint import image_fp_from_bytes, video_fp
 from pmm_worker.media.frames import iter_keyframes, probe_video, remove_letterbox, sample_times
@@ -752,15 +752,21 @@ class _Writer:
         except sqlite3.Error:
             self.conn.rollback()
 
+    def _face_ids(self, file_id: int) -> list[int]:
+        return [i for (i,) in self.conn.execute("SELECT id FROM faces WHERE file_id=?", (file_id,))]
+
     def _mark_error(self, file_id: int, reason: str) -> None:
         # a changed file that now fails must not keep the rows of its previous content
         self._begin()
+        old = self._face_ids(file_id)
         self.conn.execute("DELETE FROM faces WHERE file_id=?", (file_id,))
         self.conn.execute("DELETE FROM frames WHERE file_id=?", (file_id,))
         self.conn.execute(
             "UPDATE files SET analysis_state='error', analysis_error=? WHERE id=?", (reason[:200], file_id)
         )
         self.conn.commit()
+        with suppress(OSError):  # one in use stays until a new face takes its id
+            drop_crops(self.data_dir, old)
 
     def _write_ok(self, r: _Result) -> None:
         conn, job, out = self.conn, r.job, r.decoded
@@ -768,11 +774,13 @@ class _Writer:
         if r.thumb:
             write_thumb(self.data_dir, job.id, r.thumb)
         conn.execute("UPDATE files SET model_failures=0 WHERE id=?", (job.id,))  # it works now: forget old strikes
+        stale = self._face_ids(job.id)
         conn.execute("DELETE FROM faces WHERE file_id=?", (job.id,))  # re-analysis: faces, then frames (FK order)
         conn.execute("DELETE FROM frames WHERE file_id=?", (job.id,))
         # the place of each vector: (shard, row) per frame or per face. A kind without a store is a bug: KeyError
         locs = {kind: self.stores[kind].append(v) if len(v) else [] for kind, v in r.vecs.items()}
         k = 0
+        new_faces: list[int] = []
         for idx, f in enumerate(r.frames):
             frame_id = conn.execute(
                 "INSERT INTO frames (file_id, idx, pts, phash) VALUES (?,?,?,?)", (job.id, idx, f.pts, f.phash)
@@ -802,12 +810,16 @@ class _Writer:
                         face.roll,
                     ),
                 ).lastrowid
+                new_faces.append(face_id)
                 for kind in FACE_VEC_DIMS:
                     conn.execute(
                         "INSERT INTO face_vecs (face_id, kind, shard, row) VALUES (?,?,?,?)",
                         (face_id, kind, *locs[kind][k]),
                     )
                 k += 1
+        # before the new ids can be read: a crop under one of them is an older face's. One that cannot be deleted fails
+        # the write, and the file is tried again
+        drop_crops(self.data_dir, [*stale, *new_faces])
         for store in self.stores.values():
             store.commit()
         conn.execute(
