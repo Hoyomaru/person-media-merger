@@ -29,6 +29,25 @@ pub enum Line {
     Result(Map<String, Value>),
     Error(ErrorLine),
     Bye(Bye),
+    /// `serve`'s answer to one request (design doc 4.5).
+    Reply(Reply),
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Reply {
+    /// The request's id; `None` when the request had none (it could not be read).
+    pub id: Option<i64>,
+    /// The method's answer; its keys depend on the method.
+    #[serde(default)]
+    pub result: Option<Map<String, Value>>,
+    #[serde(default)]
+    pub error: Option<ReplyError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ReplyError {
+    /// Japanese, for the screen.
+    pub message: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -217,8 +236,17 @@ pub fn parse_line(raw: &[u8]) -> Result<Line, BadLine> {
     }
     map.remove("v");
     map.remove("ts");
-    serde_json::from_value(Value::Object(map))
-        .map_err(|e| BadLine(format!("{t} の値が違います（{e}）")))
+    let line: Line = serde_json::from_value(Value::Object(map))
+        .map_err(|e| BadLine(format!("{t} の値が違います（{e}）")))?;
+    // the schema's oneOf: a reply has its result or its error, never both or neither
+    if let Line::Reply(r) = &line
+        && r.result.is_some() == r.error.is_some()
+    {
+        return Err(BadLine(
+            "reply には result か error のどちらか 1 つが要ります".into(),
+        ));
+    }
+    Ok(line)
 }
 
 #[cfg(test)]
@@ -232,13 +260,13 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_knows_the_seven_kinds() {
+    fn the_schema_knows_the_eight_kinds() {
         let mut kinds: Vec<_> = shapes().keys().cloned().collect();
         kinds.sort();
         assert_eq!(
             kinds,
             [
-                "bye", "error", "hello", "item", "phase", "progress", "result"
+                "bye", "error", "hello", "item", "phase", "progress", "reply", "result"
             ]
         );
         assert!(shapes()["result"].allowed.is_none());
@@ -282,6 +310,26 @@ mod tests {
         assert_eq!(b.status, ByeStatus::Done);
     }
 
+    /// serve's replies (design doc 4.5).
+    #[test]
+    fn reads_replies() {
+        let Line::Reply(r) =
+            line(r#"{"v":1,"t":"reply","ts":"TS","id":7,"result":{"file_ids":[3,5]}}"#).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((r.id, r.error), (Some(7), None));
+        assert_eq!(r.result.unwrap()["file_ids"], serde_json::json!([3, 5]));
+        let Line::Reply(r) =
+            line(r#"{"v":1,"t":"reply","ts":"TS","id":null,"error":{"message":"要求に番号（id）がありません"}}"#)
+                .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(r.id, None);
+        assert_eq!(r.error.unwrap().message, "要求に番号（id）がありません");
+    }
+
     #[test]
     fn refuses_lines_off_the_schema() {
         let bad = [
@@ -289,6 +337,10 @@ mod tests {
             "[1,2]",
             r#"{"v":2,"t":"bye","ts":"TS","status":"done","elapsed_s":1}"#,
             r#"{"v":1,"t":"reply","ts":"TS"}"#,
+            r#"{"v":1,"t":"reply","ts":"TS","id":1,"result":{},"extra":1}"#,
+            r#"{"v":1,"t":"reply","ts":"TS","id":1}"#,
+            r#"{"v":1,"t":"reply","ts":"TS","id":1,"result":{},"error":{"message":"x"}}"#,
+            r#"{"v":1,"t":"answer","ts":"TS","id":1}"#,
             r#"{"v":1,"t":"bye","ts":"2026-12-15 10:00:00","status":"done","elapsed_s":1}"#,
             r#"{"v":1,"t":"bye","status":"done","elapsed_s":1}"#,
             // required even though it may be null

@@ -151,6 +151,8 @@ impl State {
             Line::Result(r) => self.result = Some(r),
             Line::Error(e) => self.error = Some(e),
             Line::Bye(b) => self.bye = Some(b),
+            // only `serve` writes them, and a command run here is never `serve` (M4 plan 4.10 reads them)
+            Line::Reply(_) => {}
         }
     }
 }

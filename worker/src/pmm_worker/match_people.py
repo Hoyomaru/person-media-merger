@@ -205,6 +205,11 @@ def _read_files(conn: sqlite3.Connection, settings: Settings) -> _Files:
     return out
 
 
+def file_persons(conn: sqlite3.Connection, settings: Settings) -> dict[int, int]:
+    """Each file of a person's folders -> the person (as the reference of `pre` has them; `serve`'s search too)."""
+    return _read_files(conn, settings).ref_person
+
+
 def match_people(
     conn: sqlite3.Connection,
     settings: Settings,
