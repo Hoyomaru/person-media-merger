@@ -1,7 +1,8 @@
 # pmm 作り直し設計書（Rust + GPUI 本体 ＋ Python ML ワーカー）
 
 - 作成: 2026-12-15
-- 状態: **承認済み（2026-12-15）**。残りの未決は 13 章の 1 点だけ。M0（GPUI の見極め）は済み（計画 [rewrite-m0-plan.md](rewrite-m0-plan.md)、結果 [rewrite-m0-result.md](rewrite-m0-result.md)。GPUI に決まった）。M1 の計画は [rewrite-m1-plan.md](rewrite-m1-plan.md)
+- 状態: **作ったものは本番で使っている（2026-12-17 に切り替え）。** M0〜M4 の作る作業は済みで、残りは M5（片付け。[rewrite-m5-plan.md](rewrite-m5-plan.md)）。各段の計画は 7 章から開ける
+- 読み方: 「現行」「旧」とあるのは作り直す前の pmm のことで、2026-12-22 に取り除いた（タグ `v25-final` にある）。0 章と 11 章は作り直しを決めたときの記録
 - 対象: 現行 pmm（DB v25、`src/pmm/` 約 25,500 行）を、目的を絞って作り直す
 
 ## 0. この設計書の読み方と前提
