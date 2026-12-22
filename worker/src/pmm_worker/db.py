@@ -1,6 +1,6 @@
 """The worker's side of the database (design doc 2 and 5). The schema's master copy is schema/pmm.sql and its versions
 belong to the Rust side (pmm-db): the worker only checks meta.schema_version and stops on a mismatch (exit code 5).
-It makes a new database only for migrate and demo."""
+It makes a new database only for init, migrate and demo."""
 
 import json
 import sqlite3

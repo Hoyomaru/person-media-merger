@@ -37,13 +37,19 @@ DB・特徴・サムネ・記録は、1 つのフォルダ（data_dir）に入�
    cargo build --release -p pmm-app
    ```
 
-3. モデルのファイルを、解析が読む場所（data_dir の `models`。`pmm.toml` の `[analysis] models_dir` で変えられます）に置きます。新しい 3 つのモデルの配布元と SHA-256 は [docs/rewrite-models-plan.md](docs/rewrite-models-plan.md) の 3.4 にあります。集めたフォルダから写すときは、次のコマンドが SHA-256 も確かめます。InsightFace の buffalo_l は `models\insightface\models\buffalo_l` に置きます。
+3. はじめてのときは、空のフォルダに data_dir を作ります（空の DB と、設定の `pmm.toml`）。写真・動画のフォルダの外に作ってください。細かい設定は `pmm.toml` に足せます（書けるものと既定値は `schema/config_defaults.toml`）。
+
+   ```powershell
+   worker\.venv\Scripts\pmm-worker init --data-dir <空のフォルダ> --person-root <人物ごとのフォルダがある場所> --unsorted-root <まだ振り分けていないファイルの場所>
+   ```
+
+4. モデルのファイルを、解析が読む場所（data_dir の `models`。`pmm.toml` の `[analysis] models_dir` で変えられます）に置きます。新しい 3 つのモデルの配布元と SHA-256 は [docs/rewrite-models-plan.md](docs/rewrite-models-plan.md) の 3.4 にあります。集めたフォルダから写すときは、次のコマンドが SHA-256 も確かめます。InsightFace の buffalo_l は `models\insightface\models\buffalo_l` に置きます。
 
    ```powershell
    worker\.venv\Scripts\python scripts\copy_models.py --source <集めたフォルダ> --data-dir <data_dir>
    ```
 
-4. アプリを開きます。
+5. アプリを開きます。
 
    ```powershell
    app\target\release\pmm.exe --data-dir <data_dir>
