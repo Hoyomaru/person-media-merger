@@ -1,1 +1,5 @@
+# LF in the repository, CRLF in the working tree, whatever core.autocrlf is on the machine.
+* text=auto eol=crlf
+# sh does not run a hook with CRLF.
 .githooks/* text eol=lf
+*.png binary

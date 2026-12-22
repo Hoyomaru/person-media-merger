@@ -1,0 +1,25 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = crlf
+insert_final_newline = true
+indent_style = space
+indent_size = 4
+
+[*.{md,json,yml}]
+indent_size = 2
+
+[tests/golden/*.json]
+indent_size = 1
+
+[*.ps1]
+indent_size = unset
+
+# with a BOM, so Windows PowerShell 5.1 reads the Japanese in them right
+[scripts/*.ps1]
+charset = utf-8-bom
+
+# run by sh
+[.githooks/*]
+end_of_line = lf
