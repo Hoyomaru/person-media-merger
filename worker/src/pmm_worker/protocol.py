@@ -62,7 +62,11 @@ class Emitter:
             self._out.write(data.encode("utf-8"))
             self._out.flush()
 
-    def hello(self, *, cmd: str, run_id: int | None, worker_version: str, schema_version: str) -> None:
+    def hello(
+        self, *, cmd: str, run_id: int | None, worker_version: str, schema_version: str, ready: bool | None = None
+    ) -> None:
+        """`ready` (serve only): it takes requests from now on."""
+        extra = {} if ready is None else {"ready": ready}
         self.emit(
             "hello",
             cmd=cmd,
@@ -70,6 +74,7 @@ class Emitter:
             worker_version=worker_version,
             schema_version=schema_version,
             pid=os.getpid(),
+            **extra,
         )
 
     def phase(self, id: str, label: str, total: int | None) -> None:

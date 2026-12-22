@@ -1,7 +1,8 @@
 """`pmm-worker <command> --data-dir <path> [--config <path>] [command arguments]` (design doc 4.2).
 
 Every run: take stdout for JSON Lines, parse the arguments, take the command's lock, open the DB and check its
-version, record the run in worker_runs, write `hello`, run the command, then `result` and `bye`. Any way of ending
+version, record the run in worker_runs (not `serve`, which writes nothing), write `hello`, run the command, then
+`result` and `bye`. Any way of ending
 writes `bye` last, and the exit code says how it ended (errors.ExitCode).
 """
 
@@ -43,6 +44,9 @@ class Command:
     # False: the command makes its own DB (migrate, demo) or needs none (probe). No DB is opened, `hello` has run_id
     # null and a command that makes a DB records its own worker_runs row; Context.conn is None and Context.run_id 0
     opens_db: bool = True
+    # True: it reads requests on stdin itself (no cancel watch) and writes nothing, so no worker_runs row; `hello`
+    # has run_id null and ready true
+    serves: bool = False
 
 
 class _Parser(argparse.ArgumentParser):
@@ -272,6 +276,14 @@ def _framegrab(ctx: Context) -> dict[str, Any]:
     return report.summary(settings)
 
 
+def _serve(ctx: Context) -> dict[str, Any]:
+    from pmm_worker import serve  # numpy (the models only once a request needs them)
+    from pmm_worker.cancel import stdin_lines
+
+    server = serve.Server(ctx.conn, config.load(ctx.config), ctx.data_dir)
+    return serve.serve(server, stdin_lines(), ctx.emit)
+
+
 COMMANDS: dict[str, Command] = {
     "ping": Command(_ping, lock=None),
     # writes nothing, so no DB (it can run before migrate); the GPU lock keeps it off a running analysis
@@ -288,6 +300,8 @@ COMMANDS: dict[str, Command] = {
     # runs one at a time in its CPU slot (design doc 5.4)
     "thumbs": Command(_thumbs, lock=None),
     "crops": Command(_crops, lock=None),
+    # no lock: it only reads; the app stops it before a GPU command starts (design doc 4.5)
+    "serve": Command(_serve, lock=None, serves=True),
     "migrate": Command(_migrate, lock="fs", opens_db=False),
     # no lock: a lock file would be written into the folder that has to stay empty until demo checks it
     "demo": Command(_demo, lock=None, opens_db=False),
@@ -366,6 +380,11 @@ def _parser() -> argparse.ArgumentParser:
     cr = sub.add_parser("crops", parents=[common], help="顔の切り抜きを元のファイルから作る（data_dir/crops）")
     cr.add_argument("--face-ids", required=True, help="顔の id（JSON の配列）")
     cr.add_argument("--size", type=_positive, default=160, help="切り抜きの一辺（px。既定は 160）")
+    sub.add_parser(
+        "serve",
+        parents=[common],
+        help="常駐して stdin の要求に答える（検索の顔の切り出し・人物とファイルを探す・同じ中身。何も書かない）",
+    )
     mg = sub.add_parser(
         "migrate",
         parents=[config_arg],
@@ -441,6 +460,17 @@ def _run(argv: list[str] | None, emit: Emitter) -> tuple[ExitCode, str]:
                 return ExitCode.OK, "done"
             conn = db.open_db(data_dir)
             stack.callback(conn.close)
+            if command.serves:
+                emit.hello(
+                    cmd=args.cmd,
+                    run_id=None,
+                    worker_version=_worker_version(),
+                    schema_version=db.SCHEMA_VERSION,
+                    ready=True,
+                )
+                summary = command.run(Context(args, data_dir, config, conn, 0, emit, CancelWatch()))
+                emit.result(summary)
+                return ExitCode.OK, "done"
             run_id = db.start_run(conn, args.cmd, _args_json(args))
             emit.hello(cmd=args.cmd, run_id=run_id, worker_version=_worker_version(), schema_version=db.SCHEMA_VERSION)
             cancel = CancelWatch()

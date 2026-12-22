@@ -5,8 +5,8 @@ plan's (docs/rewrite-models-plan.md): KPRPE takes over from buffalo_l's recognit
 detection and pose models stay in use.
 
 All sessions are created with the CUDA execution provider only. There is no CPU fallback:
-if CUDA is unavailable a ``RuntimeError("CUDA not available")`` is raised. The one exception is the face model
-for the search screen (stage 1c-3), which may be loaded on the CPU on purpose (``gpu=False``).
+if CUDA is unavailable a ``RuntimeError("CUDA not available")`` is raised. The one exception is the face models
+of the search (`serve`: InsightFace and KPRPE), which may be loaded on the CPU on purpose (``gpu=False``).
 """
 
 from __future__ import annotations
@@ -53,7 +53,9 @@ def _check_session(session: ort.InferenceSession) -> None:
         raise RuntimeError("CUDA not available")
 
 
-def _make_session(path: Path) -> ort.InferenceSession:
+def _make_session(path: Path, gpu: bool = True) -> ort.InferenceSession:
+    if not gpu:  # only the search's face models (serve), when the GPU cannot be used
+        return ort.InferenceSession(str(path), providers=[CPU])
     _require_cuda_available()
     session = ort.InferenceSession(str(path), providers=[CUDA])
     _check_session(session)
@@ -158,8 +160,9 @@ class KprpeModel:
         return np.concatenate(parts)
 
 
-def load_kprpe(models_dir: Path) -> KprpeModel:
-    return KprpeModel(_make_session(Path(models_dir) / "adaface-vitb-kprpe-wf12m" / "model.onnx"))
+def load_kprpe(models_dir: Path, gpu: bool = True) -> KprpeModel:
+    """gpu=False: on the CPU only (the search, as load_face_model)."""
+    return KprpeModel(_make_session(Path(models_dir) / "adaface-vitb-kprpe-wf12m" / "model.onnx", gpu))
 
 
 class SceneModel:

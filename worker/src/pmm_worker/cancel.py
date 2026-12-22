@@ -67,6 +67,11 @@ def _stdin_pipe_lines(fd: int) -> Iterator[bytes] | None:
     return lines()
 
 
+def stdin_lines() -> Iterable[bytes]:
+    """The lines the app writes on stdin, read as _stdin_pipe_lines says when stdin is a pipe."""
+    return _stdin_pipe_lines(sys.stdin.fileno()) or sys.stdin.buffer
+
+
 class CancelWatch:
     def __init__(self, stream: BinaryIO | None = None):
         self._stream = stream
@@ -75,7 +80,7 @@ class CancelWatch:
     def start(self) -> None:
         stream: Iterable[bytes] | None = self._stream
         if stream is None:
-            stream = _stdin_pipe_lines(sys.stdin.fileno()) or sys.stdin.buffer
+            stream = stdin_lines()
         threading.Thread(target=self._read, args=(stream,), name="cancel-watch", daemon=True).start()
 
     def _read(self, stream: Iterable[bytes]) -> None:

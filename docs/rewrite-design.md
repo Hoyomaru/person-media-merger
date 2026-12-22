@@ -565,17 +565,17 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 
 - 起動: `pmm-worker serve --data-dir ...`。準備ができたら `hello` に `ready:true`
 - 要求（stdin）: `{"id":7,"method":"extract_faces","params":{"path":"C:\\...\\drop.jpg"}}`
-- 応答（stdout）: `{"t":"reply","id":7,"result":{...}}` か `{"t":"reply","id":7,"error":{"message":"..."}}`
+- 応答（stdout）: `{"t":"reply","id":7,"result":{...}}` か `{"t":"reply","id":7,"error":{"message":"..."}}`（ほかの行と同じく `v`・`ts` も付く。形は `schema/worker_protocol.json` の `reply`。読めない要求には `id` が `null`）。答えられない要求があっても `serve` は止まらない
 
 | method | params | result |
 |---|---|---|
-| `extract_faces` | `path`（画像か動画） | `faces: [{idx, bbox, det_score, quality, crop_jpeg_b64}]`。ベクトルはワーカー内に `handle` で持つ |
+| `extract_faces` | `path`（画像か動画） | `handle`, `faces: [{idx, bbox, det_score, quality, crop_jpeg_b64}]`（大きい順。動画は 1 人につき 1 つ）。ベクトルはワーカー内に `handle` で持つ（新しい 16 個まで） |
 | `search` | `handle`, `face_idx`, `top_k`, `floor` | `persons: [{person_id, score, n_matched, face_id}]`, `files: [{file_id, score, face_id}]` |
 | `same_content` | `path` | 同じ中身の `file_ids` |
 | `status` | – | `model:"gpu"\|"cpu"\|"unloaded"`, `index_rows`, `index_data_version` |
 | `shutdown` | – | 終了 |
 
-- 顔の索引は最初の `search` で作り、`meta.data_version` が変わったら作り直す
+- 顔の索引は最初の `search` で作り、`meta.data_version` が変わったら作り直す（顔のモデル・顔の数・解析済みのファイルが変わったときも。解析と走査は `data_version` を上げないため）
 - 600 秒要求がなければモデルを手放す。GPU コマンドが始まるときは Rust が先に `serve` を止める
 - 落とされたファイルは Rust がアプリの一時フォルダにコピーしてから渡し、応答のあとで消す（一時ファイル。持ち主の写真ではない）
 
