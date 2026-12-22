@@ -4,6 +4,9 @@ Every stdout line is checked against schema/worker_protocol.json (conftest.parse
 import json
 import sqlite3
 import subprocess
+import sys
+
+import pytest
 
 from conftest import parse_lines, run_worker, worker_cmd
 from pmm_worker import db, locks
@@ -166,6 +169,33 @@ def test_not_a_pmm_db_is_exit_5(protocol, tmp_path):
     d.mkdir()
     sqlite3.connect(d / db.DB_NAME).close()  # an empty SQLite file: no meta table
     assert run_worker(protocol, "ping", "--data-dir", d)[0] == 5
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the app's lock is Windows'")
+def test_the_apps_lock_of_the_whole_file_keeps_scan_off(protocol, data_dir):
+    """The app holds worker-fs.lock with LockFileEx over the whole range while it moves files (pmm-worker-client's
+    lock.rs)."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class Overlapped(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p),
+            ("InternalHigh", ctypes.c_void_p),
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    lock = ctypes.WinDLL("kernel32", use_last_error=True).LockFileEx
+    lock.argtypes = [wintypes.HANDLE] + [wintypes.DWORD] * 4 + [ctypes.POINTER(Overlapped)]
+    with (data_dir / "worker-fs.lock").open("a+b") as f:
+        exclusive_now = 3
+        whole = 0xFFFFFFFF
+        assert lock(msvcrt.get_osfhandle(f.fileno()), exclusive_now, 0, whole, whole, ctypes.byref(Overlapped()))
+        code, lines, _ = run_worker(protocol, "scan", "--data-dir", data_dir)
+    assert code == 6 and lines[0]["kind"] == "busy"
 
 
 def test_held_lock_is_exit_6(protocol, data_dir):
