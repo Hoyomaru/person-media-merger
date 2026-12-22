@@ -437,3 +437,50 @@ fn opening_backs_up_before_an_upgrade_and_not_otherwise() {
     assert_eq!(names_in(&dir.0.join("backups")).len(), 1);
     assert_eq!(version_in(&dir.db()), "1");
 }
+
+// ----- the files to sort -----
+
+/// The app shows the files the worker makes candidates for (tests/golden/files_to_sort.json; the worker's
+/// test_match_people.py reads the same file).
+#[test]
+fn the_files_to_sort_are_the_workers() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/golden/files_to_sort.json"
+    );
+    let data: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut conn = Connection::open_in_memory().unwrap();
+    pmm_db::create_schema(&mut conn).unwrap();
+    for f in data["folders"].as_array().unwrap() {
+        conn.execute(
+            "INSERT INTO folders (root, rel_dir, role, needs_check, present) VALUES ('P', ?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                f["rel_dir"].as_str(),
+                f["role"].as_str(),
+                f["needs_check"].as_i64(),
+                f["present"].as_i64()
+            ],
+        )
+        .unwrap();
+    }
+    let mut want = Vec::new();
+    for c in data["cases"].as_array().unwrap() {
+        let rel = c["rel_path"].as_str().unwrap();
+        conn.execute(
+            "INSERT INTO files (root, rel_path, kind) VALUES ('P', ?1, 'image')",
+            [rel],
+        )
+        .unwrap();
+        if c["to_sort"].as_bool().unwrap() {
+            want.push(rel.to_owned());
+        }
+    }
+    assert!(!want.is_empty());
+    let got: Vec<String> = pmm_db::sorting::files_to_sort(&conn, &[], &["P".to_owned()])
+        .unwrap()
+        .into_iter()
+        .map(|f| f.rel_path)
+        .collect();
+    assert_eq!(got, want);
+}

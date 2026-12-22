@@ -1,0 +1,185 @@
+{
+ "about": "Which files of a person root are to be sorted: the nearest folder above that is not content decides (design doc 4.3, match-people). The app (pmm-db sorting.rs) and the worker (match_people.py) both give this answer.",
+ "folders": [
+  {
+   "rel_dir": "",
+   "role": "category",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1",
+   "role": "sort",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1\\\u4e2d",
+   "role": "content",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1\\\u4e2d\\\u5965",
+   "role": "content",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1\\\u5c71\u7530",
+   "role": "person",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1\\\u5c71\u7530\\\u65c5\u884c",
+   "role": "content",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1\\\u7d44",
+   "role": "group",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1\\\u7d44\\\u7bb1",
+   "role": "sort",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1\\\u5206\u985e",
+   "role": "category",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1\\\u672a\u5b9a",
+   "role": "unset",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1\\\u78ba\u304b\u3081",
+   "role": "sort",
+   "needs_check": 1,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u7bb1\\\u6d88\u3048\u305f",
+   "role": "person",
+   "needs_check": 0,
+   "present": 0
+  },
+  {
+   "rel_dir": "\u7bb1x",
+   "role": "person",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u78ba\u304b\u3081",
+   "role": "sort",
+   "needs_check": 1,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u78ba\u304b\u3081\\\u4e2d",
+   "role": "content",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u4f50\u85e4",
+   "role": "person",
+   "needs_check": 0,
+   "present": 1
+  },
+  {
+   "rel_dir": "\u4f50\u85e4\\\u6b8b\u308a",
+   "role": "sort",
+   "needs_check": 0,
+   "present": 1
+  }
+ ],
+ "cases": [
+  {
+   "rel_path": "x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u7bb1\\x.jpg",
+   "to_sort": true
+  },
+  {
+   "rel_path": "\u7bb1\\\u4e2d\\x.jpg",
+   "to_sort": true
+  },
+  {
+   "rel_path": "\u7bb1\\\u4e2d\\\u5965\\x.jpg",
+   "to_sort": true
+  },
+  {
+   "rel_path": "\u7bb1\\\u884c\u306e\u7121\u3044\\x.jpg",
+   "to_sort": true
+  },
+  {
+   "rel_path": "\u7bb1\\\u5c71\u7530\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u7bb1\\\u5c71\u7530\\\u65c5\u884c\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u7bb1\\\u7d44\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u7bb1\\\u7d44\\\u7bb1\\x.jpg",
+   "to_sort": true
+  },
+  {
+   "rel_path": "\u7bb1\\\u5206\u985e\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u7bb1\\\u672a\u5b9a\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u7bb1\\\u78ba\u304b\u3081\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u7bb1\\\u6d88\u3048\u305f\\x.jpg",
+   "to_sort": true
+  },
+  {
+   "rel_path": "\u7bb1x\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u7bb1%\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u78ba\u304b\u3081\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u78ba\u304b\u3081\\\u4e2d\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u4f50\u85e4\\x.jpg",
+   "to_sort": false
+  },
+  {
+   "rel_path": "\u4f50\u85e4\\\u6b8b\u308a\\x.jpg",
+   "to_sort": true
+  }
+ ]
+}

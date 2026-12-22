@@ -129,13 +129,12 @@ pub struct PlaceFolder {
 
 impl SortIndex {
     pub fn load(conn: &Connection, settings: &Settings) -> rusqlite::Result<SortIndex> {
-        let unsorted: Vec<String> = settings
-            .roots
-            .iter()
-            .filter(|r| r.kind == RootKind::Unsorted)
-            .map(|r| r.name.clone())
-            .collect();
-        let files = sorting::files_to_sort(conn, &unsorted)?;
+        let roots_of = |kind: RootKind| -> Vec<String> {
+            let of_kind = settings.roots.iter().filter(|r| r.kind == kind);
+            of_kind.map(|r| r.name.clone()).collect()
+        };
+        let unsorted = roots_of(RootKind::Unsorted);
+        let files = sorting::files_to_sort(conn, &unsorted, &roots_of(RootKind::Person))?;
         let mut places: Vec<Key> = unsorted
             .iter()
             .map(|r| (r.clone(), String::new()))
