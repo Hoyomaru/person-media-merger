@@ -1,5 +1,5 @@
-"""worker/uv.lock must never bring in the CPU builds that insightface depends on (M1 plan, section 3; the same rule
-as the old pmm's tests/test_uv_lock.py). pyproject.toml removes them with [tool.uv] exclude-dependencies."""
+"""worker/uv.lock must never bring in the CPU builds that insightface depends on (M1 plan, section 3).
+pyproject.toml removes them with [tool.uv] exclude-dependencies."""
 
 import tomllib
 from pathlib import Path

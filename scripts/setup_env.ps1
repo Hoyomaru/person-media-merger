@@ -1,8 +1,8 @@
 ﻿#Requires -Version 7
-# Create or update .venv exactly as uv.lock says (pmm itself editable, tests/lint tools included), then check it.
-# ALWAYS use this script to (re)build the environment. uv.lock never contains the CPU onnxruntime / opencv-python
-# that insightface depends on ([tool.uv] exclude-dependencies in pyproject.toml); the post-check below makes sure.
-# To add a dependency: uv add <name> (uv add --dev <name> for tests/lint), then run this script.
+# Create or update worker\.venv exactly as worker\uv.lock says (tests/lint tools included), then check it.
+# ALWAYS use this script to (re)build the environment. The lock never contains the CPU onnxruntime / opencv-python
+# that insightface depends on ([tool.uv] exclude-dependencies in worker\pyproject.toml); the post-check below makes sure.
+# To add a dependency: uv add <name> (uv add --dev <name> for tests/lint) inside worker\, then run this script.
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
@@ -17,7 +17,7 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     exit 2
 }
 
-# The Rust workspace of the rewrite (app/) needs rustup; it then installs the Rust that app/rust-toolchain.toml pins
+# The Rust workspace (app/) needs rustup; it then installs the Rust that app/rust-toolchain.toml pins
 # (with rustfmt and clippy, which scripts\check.ps1 runs).
 if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
     Write-Host "rustup（Rust）がありません。次のコマンドで入れてから、新しい PowerShell でもう一度実行してください：" -ForegroundColor Red
@@ -29,13 +29,10 @@ Push-Location app
 try { Invoke-Checked { rustup toolchain install } } finally { Pop-Location }
 
 # --locked: stop if uv.lock does not match pyproject.toml (run `uv lock` after editing the dependencies by hand)
-Invoke-Checked { uv sync --locked }
-# The rewrite's Python worker is a uv project of its own (worker/.venv, worker/uv.lock); add to it with
-# `uv add <name>` inside worker\, then run this script.
 Push-Location worker
 try { Invoke-Checked { uv sync --locked } } finally { Pop-Location }
 
-$py = ".venv\Scripts\python.exe"
+$py = "worker\.venv\Scripts\python.exe"
 # Post-check: fail loudly if the environment is not as required.
 $check = @'
 import importlib.metadata as md, sys

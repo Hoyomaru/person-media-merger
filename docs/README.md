@@ -5,7 +5,6 @@
 | [../README.md](../README.md) | セットアップの手順とふだんの使い方 |
 | [runbook-lumps.md](runbook-lumps.md) | 作業の手順（塊の層：Pre を 0 にする）。ふだんはメニューの「おすすめ」とホームの「次にやること」で足ります |
 | [../PRODUCT.md](../PRODUCT.md) | このツールが何のためのものか |
-| [../DESIGN.md](../DESIGN.md) | 画面の見た目の決まりごと |
 | [rewrite-design.md](rewrite-design.md) | 作り直しの設計書（Rust + GPUI 本体と Python ワーカー。承認済み、これから実装） |
 | [rewrite-m0-plan.md](rewrite-m0-plan.md) | 作り直しの M0 の計画（GPUI が使えるかを試作で確かめる） |
 | [rewrite-m0-result.md](rewrite-m0-result.md) | M0 の結果（測った数字と合否。試作の `spikes/` は M1 で取り除き、git の履歴にある）。GPUI に決まった |

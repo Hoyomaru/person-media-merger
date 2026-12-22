@@ -3,7 +3,7 @@
 - 日付: 2026-12-22
 - 元の設計書: [rewrite-design.md](rewrite-design.md)（7 章 M5）
 - M4 の計画: [rewrite-m4-plan.md](rewrite-m4-plan.md)（作る作業は済み。4.13〜4.15 の持ち主の確かめが残る。M3 の 3.13 も同じ。M5 と並べて進めてよい）
-- 状態: 3 章の ★ は 2026-12-22 に持ち主が決めた。5.0 は済み。次は 5.1
+- 状態: 3 章の ★ は 2026-12-22 に持ち主が決めた。5.0・5.1 は済み。次は 5.2
 
 ## 1. 何をするか
 
@@ -38,9 +38,9 @@ M1〜M4 の 2 章をそのまま守る。M5 で足すこと:
 
 | # | 何を | 確かめ方 |
 |---|---|---|
-| 5.0 | タグ `v25-final` を付け、旧 data_dir と `config.toml.frozen` を消す | 済み（2026-12-22）。消す前に、新しい data_dir から旧側を指すリンクも設定もないこと、毎晩の取り込みが新しいアプリのものだけであることを確かめた。モデルとサムネはハードリンクなので、新しい側に残っている（数と大きさが前と同じ）。`reports`・`journal`（旧 pmm の移動の記録）・`truenas.key` は残し、持ち主が決める（7 章） |
-| 5.1 | 旧 pmm を取り除く: `src/pmm`・`tests/`（`golden/` を除く）・`tools/ui`・旧スクリプト・`menu.cmd`・`config.example.toml`・旧 `DESIGN.md`・ルートの `pyproject.toml` と `uv.lock`・`app/tools/t6_compare.py`。`check.ps1` と `setup_env.ps1` を `app/` と `worker/` だけにする。残すスクリプト（`copy_models.py` など）の lint は `worker/` の ruff で見る | `check.ps1` が通る。残ったファイルに、取り除いたものへの参照がない。作り直した環境（`setup_env.ps1`）で通る |
-| 5.2 | 文書を書き直す: `README.md`・`PRODUCT.md`・`CLAUDE.md`・`docs/README.md`・設計書の状態。`docs/runbook-lumps.md`・`docs/rewrite-cutover.md`・`docs/rewrite-migration-rehearsal.md` を取り除く。画面の見た目の決まりは設計書 6.3 節を指す | リンク切れがない。README の手順のコマンドが実際にある |
+| 5.0 | タグ `v25-final` を付け、旧 data_dir と `config.toml.frozen` を消す | 済み（2026-12-22）。消す前に、新しい data_dir から旧側を指すリンクも設定もないこと、毎晩の取り込みが新しいアプリのものだけであることを確かめた。モデルとサムネはハードリンクなので、新しい側に残っている（数と大きさが前と同じ）。いったん残した `reports`・`journal`（旧 pmm の移動の記録）・`truenas.key` と、リハーサルの data_dir も、持ち主の了承を得て消した |
+| 5.1 | 旧 pmm を取り除く: `src/pmm`・`tests/`（`golden/` を除く）・`tools/ui`・旧スクリプト・`menu.cmd`・`config.example.toml`・旧 `DESIGN.md`・ルートの `pyproject.toml` と `uv.lock`・`app/tools/t6_compare.py`。`check.ps1` と `setup_env.ps1` を `app/` と `worker/` だけにする。残すスクリプト（`copy_models.py` など）の lint は `worker/` の ruff で見る | `check.ps1` が通る。残ったファイルに、取り除いたものへの参照がない。作り直した環境（`setup_env.ps1`）で通る。済み: `pmm.exe` の隠しオプション `--explorer-serve`（`t6_compare.py` のためのもの）も外した。`CLAUDE.md` は指示が古いままだと困るので、ここで書き直した |
+| 5.2 | 文書を書き直す: `README.md`・`PRODUCT.md`・`docs/README.md`・設計書の状態。`docs/runbook-lumps.md`・`docs/rewrite-cutover.md`・`docs/rewrite-migration-rehearsal.md` を取り除く。画面の見た目の決まりは設計書 6.3 節を指す | リンク切れがない。README の手順のコマンドが実際にある |
 | 5.3 | 移行を取り除く: ワーカーの `migrate`、`draft_from_old`、「処理」画面の移行の欄、走査しない移行の作業の種類。**「実際に動かす」の帯と `meta` の印（`migrated_from_v25`・`real_moves_confirmed`）の読み取りも外す** | 移行で作った DB（印の付いたもの）が、そのまま開いて動かせる。`--dry-moves` は変わらない |
 | 5.4 | 古い顔のモデルを使うコードを取り除く: `compare-models`・`reembed`・切り替えの画面・`w600k_r50` の読み込み・`use_fp16`。先にデモと作り物のテストの特徴を `face_kprpe` に移す（今は `faces.emb_*` を使っている） | `det_10g`・`1k3d68` だけで解析できる（`gpu` のテスト）。`use_fp16` の書いてある `pmm.toml` が読める。デモの通しの確かめが前と同じ |
 | 5.5 | schema の版を 5 に上げる: `faces.emb_shard`・`emb_row`、`frames.dino_shard`・`dino_row` と、`feature_shards` の `dino`・`face` の行をなくし、CHECK からも外す。`framegrab_checked.kind` の `dino`（旧 pmm で調べた記録）は残す | 作り物の版 4 の DB が上がり、ほかの行の数と中身が変わらない。`meta.face_model` が `buffalo_l` の DB は上げずに、理由を出して止まる |
@@ -58,8 +58,7 @@ M1〜M4 の 2 章をそのまま守る。M5 で足すこと:
 
 ## 7. 持ち主に頼むこと
 
-- 旧 data_dir に残した `reports`・`journal`・`truenas.key` をどうするか。`truenas.key` は旧 pmm が TrueNAS のスナップショットを確かめるための API キーで、新しいアプリは使わない。消すなら、TrueNAS の側でもキーを無効にする
-- `D:\Tools\pmm-rehearsal-1`（移行のリハーサルで作った data_dir）を消してよいか
+- 旧 pmm が使っていた TrueNAS の API キーを、TrueNAS の側で無効にする（`truenas.key` のファイルは消した）
 - 5.7: 本物での確かめ
 
 ## 8. 危ないところ

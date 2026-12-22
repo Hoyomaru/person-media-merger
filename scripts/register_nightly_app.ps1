@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
   Registers the app's nightly 「全部まとめて」 (scripts\nightly_app.ps1) as a daily task in Task Scheduler
-  (-Remove takes it off). The old pmm's task is scripts\register_nightly.ps1 (the way back to the old pmm).
+  (-Remove takes it off).
 
 .DESCRIPTION
   - Runs as you, only while you are logged on (no password is stored; the NAS is reached with your logon).

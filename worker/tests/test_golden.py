@@ -1,5 +1,5 @@
 """tests/golden (M1 plan 1.5): the worker's copy of the old pmm's naming rules gives the old pmm's answers.
-The files are written by scripts/export_golden.py (the old pmm's environment); check.ps1 runs it with --check."""
+The files are fixed: scripts/export_golden.py wrote them from the old pmm's code (both are in the tag v25-final)."""
 
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ def load(name: str) -> dict[str, Any]:
 def test_golden_files_are_ascii_and_have_cases(name):
     data = load(name)
     assert data["cases"]
-    assert "export_golden.py" in data["about"]
+    assert "v25-final" in data["about"]
 
 
 def test_name_key_matches_the_old_pmm():

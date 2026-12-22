@@ -1,18 +1,18 @@
 # CLAUDE.md — person-media-merger（pmm）
 
-NAS 上の人物別の写真・動画の重複を退避し、顔で人物をまとめて 1 人 1 フォルダに移すツール（Python 3.14・uv・SQLite・ONNX Runtime（CUDA）・ローカル Web 画面）。
-使い方は README.md、何のためのものかは PRODUCT.md、画面の見た目の決まりは DESIGN.md、作業の手順は docs/ にある。触る前に該当するものを読む。
+NAS 上の人物別の写真・動画を、顔で人物ごとにまとめて 1 人 1 フォルダに移すツール。画面と移動は Rust + GPUI のアプリ（`app/`）、走査・解析・候補作りは Python 3.14 のワーカー（`worker/`。uv・ONNX Runtime（CUDA））で、SQLite の DB を共有する。
+使い方は README.md、何のためのものかは PRODUCT.md、作りと決まりは docs/rewrite-design.md（画面は 6.3 節）、作業の計画は docs/ にある。触る前に該当するものを読む。
 
 ## 確かめるコマンド
 
 変えたら push の前にこれを通す。pre-push フック（`.githooks/pre-push`）も同じものを回し、通らなければ push しない。
 
 ```
-pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、gpu・twodrives 以外のテスト（8 並列、約 1 分）、tests/golden の確かめ、worker/ の ruff と pytest
-pwsh -File scripts\ui_test.ps1    # 画面を変えたとき：Playwright でデモ画面を確かめる（約 35 秒。1 つずつは -n 0）
+pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、worker/ の gpu 以外の pytest
 ```
 
-1 ファイルだけなら `.venv\Scripts\python -m pytest tests\test_db.py -q`。
+一部だけなら、`app\` で `cargo test -p pmm-ui --lib -- 名前`、ワーカーは `worker\.venv\Scripts\python -m pytest worker\tests\test_scan.py -q`。
+画面を大きく変えたときは、`app\` で `cargo test -p pmm-ui --test snapshot -- --ignored` で絵を撮って目で見る（窓は画面の外。作り物のデモだけ）。
 
 ## 進め方
 
@@ -24,13 +24,12 @@ pwsh -File scripts\ui_test.ps1    # 画面を変えたとき：Playwright でデ
 
 ## 気をつけること
 
-- 大原則は **消さない・全部記録・取り消せる**（PRODUCT.md）。写真・動画を消す・上書きする処理を足さない。動かすのは持ち主が確かめたものだけで、記録（journal）を残し、まとめて取り消せるようにする。
-- 本物の写真・動画、`config.toml`、DB に触るテストやデモを書かない。データは `tests/*_fixtures.py` と `scripts\ui_demo.py` の作り物だけを使う。
-- 部品は `uv add 名前`（テスト・lint 用は `uv add --dev 名前`）のあと `scripts\setup_env.ps1`。作り直しのワーカー（`worker/`）は uv の別のプロジェクトなので、`worker\` の中で `uv add` する。CPU 版の `onnxruntime`・`opencv-python` は入れない（`[tool.uv] exclude-dependencies`。`tests/test_uv_lock.py` が確かめる）。
-- GPU とモデルが要るテストには `@pytest.mark.gpu`、C: と D: の両方が要るテストには `@pytest.mark.twodrives` を付ける。マーカーの書き間違いはエラーになる（`--strict-markers`）。
-- pytest の並列は 8〜14。`-n auto`（20 並列）は `can't start new thread` で落ちる。
-- テスト用の動画は `%TEMP%\pmm-test-clips` に残して使い回す（消しても作り直すだけ）。
-- テストにドライブ文字を決め打ちしない（`twodrives` のテストを除く）。
-- DB の形（`src/pmm/schema.sql`）を変えるときは `src/pmm/db.py` の先頭の手順に従う（今の形を `tests/fixtures/schema_v{版}.sql` に残す・版を上げる・`tests/test_db_schema.py` のハッシュを直す・上げ方の Step を足す）。schema.sql だけを変えるとテストが落ちる。
-- コメントの「設計書 〇章」は公開していない設計書を指す。
-- 画面を確かめるために `pmm serve` を起動するときは `--no-browser` を付ける（コーディング AI の環境変数 `AI_AGENT`・`CLAUDECODE` などがあれば付け忘れても開かないが、念のため付ける）。本物の `config.toml` では起動せず、デモは `scripts\ui_demo.py` を使う。
+- 大原則は **消さない・全部記録・取り消せる**（PRODUCT.md）。写真・動画を消す・上書きする処理を足さない。動かすのは持ち主が確かめたものだけで、記録（`move_log`）を残し、取り消せるようにする。
+- 本物の写真・動画・data_dir・DB に触るテストやデモを書かない。デモは `pmm-worker demo --to 空のフォルダ` の作り物だけを使う。
+- 本番の data_dir は、毎晩の取り込み（`scripts\nightly_app.ps1`）も使う。ワーカーはこのリポジトリのものがそのまま動くので、DB の版を上げる変更を入れたら、`app\` で `cargo build --release -p pmm-app` もして、アプリとワーカーの版をそろえる。
+- 部品は `worker\` の中で `uv add 名前`（テスト・lint 用は `uv add --dev 名前`）のあと `scripts\setup_env.ps1`。CPU 版の `onnxruntime`・`opencv-python` は入れない（`[tool.uv] exclude-dependencies`。`worker/tests/test_uv_lock.py` が確かめる）。
+- GPU とモデルが要るテストには、Python は `@pytest.mark.gpu`、Rust は `#[ignore]` を付ける。マーカーの書き間違いはエラーになる（`--strict-markers`）。
+- テストにドライブ文字を決め打ちしない。
+- DB の形（`schema/pmm.sql`）を変えるときは `app/crates/pmm-db/src/lib.rs` の `UPGRADES` の説明に従う（今の形を `app/crates/pmm-db/tests/fixtures/schema_v{版}.sql` に残す・版を上げる・上げ方の Step を足す・`tests/golden/schema_objects.json` を直す）。schema だけを変えるとテストが落ちる。
+- `tests/golden` の `name_key`・`numbering`・`path_root`・`judge` は、旧 pmm の答えを固定したもの。Rust と Python の両方がこれに合うことを確かめる。手で直さない。
+- コメントの「design doc 〇」は docs/rewrite-design.md を指す。旧 pmm から持ってきたコードの「設計書 〇章」は、公開していない旧い設計書を指す。旧 pmm のコードは、タグ `v25-final` にある。
