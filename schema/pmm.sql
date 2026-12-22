@@ -1,4 +1,4 @@
--- The pmm database schema: the one master copy (design doc 2.3; the statements are as written there).
+-- The pmm database schema: the one master copy (design doc 2.3).
 -- pmm-db (Rust) runs it with include_str! and owns every later version change; pmm-worker (Python) runs it only
 -- to make a new database (init, demo) and otherwise stops if meta.schema_version differs (exit code 5).
 -- Change it only together with schema_version and an upgrade step in pmm-db, and update

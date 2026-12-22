@@ -2,7 +2,7 @@
 
 人物ごとに分けた写真・動画のフォルダ（NAS 上）を整理する、自分用の Windows アプリです。写真と動画から顔を見つけ、似ている人物を候補に出し、1 人 1 フォルダにまとめます。**写真・動画を消すことはありません。** 移動はすべて記録され、取り消せます。何をどこへ移すかは、必ず持ち主が決めます。
 
-何のためのものかは [PRODUCT.md](PRODUCT.md)、作りは [docs/rewrite-design.md](docs/rewrite-design.md)、文書の一覧は [docs/README.md](docs/README.md) にあります。
+何のためのものかは [PRODUCT.md](PRODUCT.md)、作りは [docs/design.md](docs/design.md)、文書の一覧は [docs/README.md](docs/README.md) にあります。
 
 > [!NOTE]
 > 作者の環境（Windows 11・TrueNAS・NVIDIA GPU）に合わせた個人用のツールです。ほかの環境での動作は確かめていません。不具合の報告は歓迎しますが、対応できるとは限りません。

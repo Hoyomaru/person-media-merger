@@ -1,7 +1,7 @@
 # M0 計画：GPUI の見極め
 
 - 日付: 2026-12-15
-- 元の設計書: [rewrite-design.md](../rewrite-design.md)（7 章 M0、8 章、10 章、13 章の 2）
+- 元の設計書: [rewrite-design.md](rewrite-design.md)（7 章 M0、8 章、10 章、13 章の 2）
 - 期間の目安: 1〜2 週
 - 状態: T0〜T10 済み（結果は [rewrite-m0-result.md](rewrite-m0-result.md)）。結果は GPUI を推し、持ち主が GPUI に決めた（2026-12-15）。M1 の計画は [rewrite-m1-plan.md](rewrite-m1-plan.md)
 

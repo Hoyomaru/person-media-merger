@@ -1,7 +1,7 @@
 # CLAUDE.md — person-media-merger（pmm）
 
 NAS 上の人物別の写真・動画を、顔で人物ごとにまとめて 1 人 1 フォルダに移すツール。画面と移動は Rust + GPUI のアプリ（`app/`）、走査・解析・候補作りは Python 3.14 のワーカー（`worker/`。uv・ONNX Runtime（CUDA））で、SQLite の DB を共有する。
-使い方は README.md、何のためのものかは PRODUCT.md、作りと決まりは docs/rewrite-design.md（画面は 6.3 節）、作業の計画は docs/ にある。触る前に該当するものを読む。
+使い方は README.md、何のためのものかは PRODUCT.md、作りと決まりは docs/design.md（画面は 6.3 節）、作り直しの計画と決めた理由は docs/history/ にある。触る前に該当するものを読む。
 
 ## 確かめるコマンド
 
@@ -32,4 +32,4 @@ pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、
 - テストにドライブ文字を決め打ちしない。
 - DB の形（`schema/pmm.sql`）を変えるときは `app/crates/pmm-db/src/lib.rs` の `UPGRADES` の説明に従う（今の形を `app/crates/pmm-db/tests/fixtures/schema_v{版}.sql` に残す・版を上げる・上げ方の Step を足す・`tests/golden/schema_objects.json` を直す）。schema だけを変えるとテストが落ちる。
 - `tests/golden` の `name_key`・`numbering`・`path_root`・`judge` は、旧 pmm の答えを固定したもの。Rust と Python の両方がこれに合うことを確かめる。手で直さない。
-- コメントの「design doc 〇」は docs/rewrite-design.md を指す。旧 pmm から持ってきたコードの「設計書 〇章」は、公開していない旧い設計書を指す。旧 pmm のコードは、タグ `v25-final` にある。
+- コメントの「design doc 〇」は docs/design.md を、「M4 plan 〇」「models plan 〇」などは docs/history/ の計画を指す。設計書の節番号は変えない。作りを変えたら design.md も同じ PR で直す（history/ は直さない）。旧 pmm から持ってきたコードの「設計書 〇章」は、公開していない旧い設計書を指す。旧 pmm のコードは、タグ `v25-final` にある。
