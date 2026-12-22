@@ -90,6 +90,8 @@
 
 ### 2.3 DDL
 
+> 今の正本は [schema/pmm.sql](../schema/pmm.sql)（版 5）。下は最初の版の記録で、そのあとの変更は `pmm-db` の `UPGRADES` にある。版 5 で、古いモデルの特徴の場所（`frames.dino_*`・`faces.emb_*`・`feature_shards` の `dino` と `face`）をなくした。
+
 ```sql
 -- 開く側が毎回: PRAGMA journal_mode=WAL; foreign_keys=ON; busy_timeout=5000
 

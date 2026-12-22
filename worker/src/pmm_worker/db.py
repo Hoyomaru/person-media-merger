@@ -10,7 +10,7 @@ from typing import Any
 from pmm_worker.errors import ExitCode, WorkerError
 from pmm_worker.protocol import now_ts
 
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 FACE_MODEL = "face_kprpe"  # whose face vectors are compared
 # the files `analyze` works on (a WHERE clause on `files`)
 PENDING_MEDIA = "kind IN ('image','video') AND present=1 AND analysis_state='pending'"

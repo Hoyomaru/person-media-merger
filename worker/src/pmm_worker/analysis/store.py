@@ -15,8 +15,10 @@ from collections.abc import Iterator
 
 import numpy as np
 
+from pmm_worker.dims import KIND_DIMS
+
 _SUFFIX = ".f16"
-KINDS = ("dino", "face", "face_kprpe", "siglip2", "dinov3")  # as in feature_shards' CHECK
+KINDS = tuple(KIND_DIMS)  # as in feature_shards' CHECK
 _LOCK_TRIES, _LOCK_WAIT_S = 10, 0.05  # a writer waits up to about half a second for a brief lock
 _LOCK_NAME = ".writer.lock"
 

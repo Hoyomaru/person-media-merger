@@ -11,7 +11,8 @@ CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
--- keys: schema_version='4' (2: person_reps, 3: face_vecs and frame_vecs, 4: framegrab_checked.kind),
+-- keys: schema_version='5' (2: person_reps, 3: face_vecs and frame_vecs, 4: framegrab_checked.kind,
+--       5: without the places of buffalo_l's and DINOv2's vectors),
 --       migrated_from_v25, real_moves_confirmed (of a DB made from the old pmm's; nothing reads them any more),
 --       data_version (a number: +1 on every change that makes the candidates stale; design doc 6.4),
 --       video_fp_settings (JSON: the [analysis] settings the video fingerprints were taken with; written by scan),
@@ -45,35 +46,33 @@ CREATE INDEX idx_files_full_hash ON files(full_hash);
 CREATE INDEX idx_files_parent    ON files(parent_id);
 CREATE INDEX idx_files_state     ON files(analysis_state);
 
-CREATE TABLE frames (                                  -- as in the old pmm
+CREATE TABLE frames (                                  -- a picture has one, a video one per moment looked at
     id INTEGER PRIMARY KEY,
     file_id INTEGER NOT NULL REFERENCES files(id),
     idx INTEGER NOT NULL, pts REAL NULL, phash INTEGER,
-    dino_shard INTEGER, dino_row INTEGER,              -- DINOv2-small
     UNIQUE (file_id, idx)
 );
 CREATE INDEX idx_frames_file ON frames(file_id);
 
-CREATE TABLE faces (                                   -- as in the old pmm
+CREATE TABLE faces (                                   -- the boxes are in the original's pixels
     id INTEGER PRIMARY KEY,
     file_id  INTEGER NOT NULL REFERENCES files(id),
     frame_id INTEGER NOT NULL REFERENCES frames(id),
     x1 REAL, y1 REAL, x2 REAL, y2 REAL,
-    det_score REAL, face_px REAL, blur REAL, yaw REAL, pitch REAL, roll REAL,
-    emb_shard INTEGER, emb_row INTEGER                 -- buffalo_l (w600k_r50)
+    det_score REAL, face_px REAL, blur REAL, yaw REAL, pitch REAL, roll REAL
 );
 CREATE INDEX idx_faces_file  ON faces(file_id);
 CREATE INDEX idx_faces_frame ON faces(frame_id);
 
-CREATE TABLE feature_shards (                          -- as in the old pmm, with other kinds
+CREATE TABLE feature_shards (
     id INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL CHECK (kind IN ('dino','face','face_kprpe','siglip2','dinov3')),
+    kind TEXT NOT NULL CHECK (kind IN ('face_kprpe','siglip2','dinov3')),
     path TEXT NOT NULL,                                -- "00001.f16" (the name under data_dir/features/<kind>/)
     dim INTEGER,
     committed_rows INTEGER
 );
 
--- the vectors of the newer models: kind says which model made it, (shard, row) is the place in a shard of the same
+-- the vectors: kind says which model made it, (shard, row) is the place in a shard of the same
 -- kind. No row: not made yet. They go away with their face or frame (a re-analysis makes those anew)
 CREATE TABLE face_vecs (
     face_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
@@ -255,4 +254,4 @@ CREATE TABLE worker_runs (
     summary_json TEXT NULL
 );
 
-INSERT INTO meta (key, value) VALUES ('schema_version', '4'), ('data_version', '0'), ('face_model', 'face_kprpe');
+INSERT INTO meta (key, value) VALUES ('schema_version', '5'), ('data_version', '0'), ('face_model', 'face_kprpe');

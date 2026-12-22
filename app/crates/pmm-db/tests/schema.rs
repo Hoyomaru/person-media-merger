@@ -165,6 +165,149 @@ fn statements(conn: &Connection) -> Vec<String> {
     .collect()
 }
 
+fn version_4() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    pmm_db::apply_pragmas(&conn).unwrap();
+    conn.execute_batch(include_str!("fixtures/schema_v4.sql"))
+        .unwrap();
+    conn
+}
+
+/// Version 4 with a face and a frame of each kind of vector, at `path`.
+fn make_version_4(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    pmm_db::apply_pragmas(&conn).unwrap();
+    conn.execute_batch(include_str!("fixtures/schema_v4.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "INSERT INTO worker_runs (id, command, args_json, started_at, status)
+             VALUES (3, 'match-people', '{}', 't', 'done');
+         INSERT INTO files (id, root, rel_path, kind) VALUES (1, 'r', 'a.jpg', 'image'), (2, 'r', 'b.mp4', 'video');
+         INSERT INTO feature_shards VALUES (1, 'dino', '00001.f16', 384, 3), (2, 'face', '00002.f16', 512, 2),
+             (3, 'face_kprpe', '00003.f16', 512, 2), (4, 'siglip2', '00004.f16', 768, 2), (6, 'dinov3', '00006.f16', 768, 2);
+         INSERT INTO frames (id, file_id, idx, pts, phash, dino_shard, dino_row) VALUES
+             (1, 1, 0, NULL, -5, 1, 0), (2, 2, 0, 1.5, 7, 1, 2), (8, 2, 1, 6.5, NULL, NULL, NULL);
+         INSERT INTO faces (id, file_id, frame_id, x1, y1, x2, y2, det_score, face_px, blur, yaw, pitch, roll,
+                            emb_shard, emb_row) VALUES
+             (5, 1, 1, 1.5, 2, 3, 4, 0.9, 50, 9, 1, 2, 3, 2, 0), (9, 2, 2, 5, 6, 7, 8, 0.8, 60, 8, NULL, NULL, NULL, NULL, NULL);
+         INSERT INTO face_vecs VALUES (5, 'face_kprpe', 3, 0), (9, 'face_kprpe', 3, 1);
+         INSERT INTO frame_vecs VALUES (1, 'siglip2', 4, 0), (1, 'dinov3', 6, 0), (2, 'dinov3', 6, 1);
+         INSERT INTO persons (id, name, cover_face_id, created_at) VALUES (7, '山田', 5, 't');
+         INSERT INTO match_candidates VALUES (1, 1, 7, 0.8, 'face', 5, 9, 3);
+         INSERT INTO framegrab_checked VALUES (1, 'b2:x', 't1', 1, 'dino');
+         INSERT INTO meta (key, value) VALUES ('migrated_from_v25', '{}');
+         UPDATE meta SET value = '12' WHERE key = 'data_version';",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_version_4_database_loses_only_the_older_vectors_places() {
+    let dir = std::env::temp_dir().join(format!("pmm-db-upgrade-v4-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(pmm_db::DB_NAME);
+    make_version_4(&path);
+    // every row of every table, but for the columns and the shards that go
+    let read = |conn: &Connection| -> Vec<(String, Vec<String>)> {
+        strings(
+            conn,
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+        )
+        .into_iter()
+        .map(|t| {
+            let columns: Vec<String> = strings(
+                conn,
+                &format!("SELECT name FROM pragma_table_info('{t}') ORDER BY cid"),
+            )
+            .into_iter()
+            .filter(|c| !["dino_shard", "dino_row", "emb_shard", "emb_row"].contains(&c.as_str()))
+            .collect();
+            let only = match t.as_str() {
+                "feature_shards" => "WHERE kind NOT IN ('dino', 'face')",
+                "meta" => "WHERE key <> 'schema_version'",
+                _ => "",
+            };
+            let rows = strings(
+                conn,
+                &format!(
+                    "SELECT json_array({}) FROM {t} {only} ORDER BY 1",
+                    columns.join(", ")
+                ),
+            );
+            (t, rows)
+        })
+        .collect()
+    };
+    let before = read(&Connection::open(&path).unwrap());
+    assert!(before.iter().map(|(_, rows)| rows.len()).sum::<usize>() > 20);
+    {
+        let conn = pmm_db::open(&path).unwrap();
+        assert_eq!(read(&conn), before);
+        assert_eq!(schema_objects(&conn), golden());
+        assert_eq!(statements(&conn), statements(&new_db()));
+        assert!(strings(&conn, "PRAGMA foreign_key_check").is_empty());
+        assert_eq!(strings(&conn, "PRAGMA integrity_check"), ["ok"]);
+        let kinds = strings(&conn, "SELECT kind FROM feature_shards ORDER BY id");
+        assert_eq!(kinds, ["face_kprpe", "siglip2", "dinov3"]);
+        // the vectors still go away with their face
+        conn.execute("DELETE FROM faces WHERE id = 9", []).unwrap();
+        assert_eq!(
+            strings(&conn, "SELECT json_array(face_id) FROM face_vecs"),
+            ["[5]"]
+        );
+    }
+    let backups: Vec<_> = std::fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let kept = Connection::open(&backups[0]).unwrap();
+    assert_eq!(pmm_db::schema_version(&kept).unwrap().as_deref(), Some("4"));
+    assert_eq!(read(&kept), before);
+    assert_eq!(
+        strings(
+            &kept,
+            "SELECT json_array(emb_shard, emb_row) FROM faces WHERE id = 5"
+        ),
+        ["[2,0]"]
+    );
+    drop(kept);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_database_of_the_older_face_model_is_refused_as_it_is() {
+    let dir = std::env::temp_dir().join(format!("pmm-db-upgrade-old-face-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(pmm_db::DB_NAME);
+    make_version_4(&path);
+    let set = |sql: &str| Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+    set("UPDATE meta SET value = 'buffalo_l' WHERE key = 'face_model'");
+    for _ in 0..2 {
+        let e = pmm_db::open(&path).unwrap_err();
+        assert!(matches!(e, pmm_db::DbError::OldFaceModel), "{e}");
+    }
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(pmm_db::schema_version(&conn).unwrap().as_deref(), Some("4"));
+    assert_eq!(
+        strings(
+            &conn,
+            "SELECT json_array(emb_shard) FROM faces WHERE id = 5"
+        ),
+        ["[2]"]
+    );
+    drop(conn);
+    assert!(!dir.join("backups").exists(), "no backup at every start");
+    // nothing told apart yet: nothing is lost
+    set("DELETE FROM match_candidates; DELETE FROM faces;");
+    let conn = pmm_db::open(&path).unwrap();
+    assert_eq!(face_model(&conn), "face_kprpe");
+    drop(conn);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_version_2_database_keeps_its_vectors_and_candidates() {
     let dir = std::env::temp_dir().join(format!("pmm-db-upgrade-v2-{}", std::process::id()));
@@ -203,10 +346,10 @@ fn a_version_2_database_keeps_its_vectors_and_candidates() {
     };
     assert_eq!(before.each_ref().map(Vec::len), [2, 3, 2, 2]);
     {
-        let conn = pmm_db::open(&path).unwrap();
+        // as far as version 4: the next step takes the vectors away
+        let conn = pmm_db::open_with(&path, 4, pmm_db::UPGRADES).unwrap();
         assert_eq!(read(&conn), before);
-        assert_eq!(schema_objects(&conn), golden());
-        assert_eq!(statements(&conn), statements(&new_db()));
+        assert_eq!(statements(&conn), statements(&version_4()));
         // its vectors are the old model's
         assert_eq!(face_model(&conn), "buffalo_l");
         assert!(strings(&conn, "PRAGMA foreign_key_check").is_empty());
@@ -327,7 +470,7 @@ fn the_new_vectors_go_away_with_their_face_and_frame() {
 #[test]
 fn new_db_has_the_version_and_passes_checks() {
     let conn = new_db();
-    assert_eq!(pmm_db::SCHEMA_VERSION, "4");
+    assert_eq!(pmm_db::SCHEMA_VERSION, "5");
     assert_eq!(
         pmm_db::schema_version(&conn).unwrap().as_deref(),
         Some(pmm_db::SCHEMA_VERSION)
