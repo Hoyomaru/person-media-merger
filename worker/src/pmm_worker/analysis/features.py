@@ -1,27 +1,9 @@
-"""Perceptual hash and face-crop quality measures."""
+"""Face-crop quality measures."""
 
 from __future__ import annotations
 
 import cv2
-import imagehash
 import numpy as np
-from PIL import Image
-
-from pmm_worker.media.frames import remove_letterbox
-
-
-def phash64(rgb: np.ndarray) -> int:
-    """64-bit DCT perceptual hash of the letterbox-free image, as a signed int64 (fits SQLite INTEGER)."""
-    return phash64_of_crop(remove_letterbox(rgb)[0])
-
-
-def phash64_of_crop(cropped: np.ndarray) -> int:
-    """phash64 of an image remove_letterbox has already cropped (the same value, without cropping twice)."""
-    bits = imagehash.phash(Image.fromarray(np.ascontiguousarray(cropped))).hash.flatten()
-    value = 0
-    for b in bits:  # row-major, first bit is the most significant
-        value = (value << 1) | int(bool(b))
-    return value - (1 << 64) if value >= 1 << 63 else value
 
 
 def face_quality(rgb: np.ndarray, bbox) -> tuple[float, float]:

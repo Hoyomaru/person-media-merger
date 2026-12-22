@@ -1,4 +1,4 @@
-//! Made-up data for the hidden check and bench modes (M1 plan A3 and A7). Everything lives under
+//! Made-up data for the hidden check mode (M1 plan A3 and A7). Everything lives under
 //! %TEMP%\pmm-m1 and is made by this program: no real photos, settings or databases are read, and
 //! nothing that already exists is overwritten.
 

@@ -7,7 +7,7 @@ use std::io;
 use std::path::Path;
 
 use pmm_core::config::Settings;
-use pmm_core::naming::{MAX_NAME_BYTES, NUMBERING_LIMIT, name_key, numbered};
+use pmm_core::naming::{MAX_NAME_BYTES, NUMBERING_LIMIT, name_key, pick_free_name};
 use pmm_core::paths::{normpath, path_key};
 
 use crate::win::{MoveError, exists, io_message, not_there};
@@ -273,17 +273,12 @@ impl Planner {
                 return self.refuse(src, why);
             }
         };
-        let pick = (1..=NUMBERING_LIMIT).find_map(|n| {
-            let cand = if n == 1 {
-                name.clone()
-            } else {
-                numbered(&name, n)
-            };
-            let mut all = vec![cand.clone()];
-            all.extend(
-                side.iter()
-                    .map(|(_, s)| sidecar_name(file_name(s), &name, &cand)),
-            );
+        let pick = pick_free_name(&name, NUMBERING_LIMIT, |cand| {
+            let mut all: Vec<String> = side
+                .iter()
+                .map(|(_, s)| sidecar_name(file_name(s), &name, &cand))
+                .collect();
+            all.insert(0, cand);
             let keys: Vec<String> = all.iter().map(|n| name_key(n)).collect();
             let distinct: HashSet<&String> = keys.iter().collect();
             let free = all.iter().all(|n| n.len() <= MAX_NAME_BYTES)
@@ -415,15 +410,9 @@ impl Planner {
                 return self.contents(c, own, path, &into);
             }
         }
-        let free = (1..=NUMBERING_LIMIT)
-            .map(|n| {
-                if n == 1 {
-                    name.to_owned()
-                } else {
-                    numbered(name, n)
-                }
-            })
-            .find(|n| n.len() <= MAX_NAME_BYTES && !taken.contains_key(&name_key(n)));
+        let free = pick_free_name(name, NUMBERING_LIMIT, |cand| {
+            (!taken.contains_key(&name_key(&cand))).then_some(cand)
+        });
         let Some(free) = free else {
             return self.refuse(path.to_owned(), NO_FREE_NAME.to_owned());
         };

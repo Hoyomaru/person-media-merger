@@ -45,7 +45,9 @@ fn numbering_matches() {
             .map(|t| name_key(text(t)))
             .collect();
         let limit = c["limit"].as_u64().unwrap() as usize;
-        let got = pick_free_name(text(&c["name"]), &taken, limit);
+        let got = pick_free_name(text(&c["name"]), limit, |cand| {
+            (!taken.contains(&name_key(&cand))).then_some(cand)
+        });
         assert_eq!(got.as_deref(), c["out"].as_str(), "{:?}", c["name"]);
     }
 }

@@ -60,7 +60,7 @@ import pillow_heif
 from PIL import Image, ImageOps
 
 from pmm_worker import db
-from pmm_worker.analysis.features import face_quality, phash64_of_crop
+from pmm_worker.analysis.features import face_quality
 from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.analysis.thumbs import drop_crops, image_thumb_jpeg, video_grid_jpeg, write_thumb
 from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
@@ -312,7 +312,6 @@ class _FaceRes:
 @dataclass
 class _FrameRes:
     pts: float | None
-    phash: int
     faces: list[_FaceRes]
 
 
@@ -564,7 +563,7 @@ class _Pipeline:
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
 
-    # -- stage 3: phash, faces, vectors, thumbnail
+    # -- stage 3: faces, vectors, thumbnail
     def _gpu_step(self) -> bool:
         try:
             job, fp, fh, out = self.gpu_q.get(timeout=POLL_S)
@@ -594,9 +593,7 @@ class _Pipeline:
         found: list[tuple[np.ndarray, RawFace]] = []  # every face with the frame it is in
         for fr in out.frames:
             rgb = fr.rgb
-            crop = remove_letterbox(rgb)[0]  # the scene models and phash see the letterbox-free frame
-            crops.append(crop)
-            ph = phash64_of_crop(crop)
+            crops.append(remove_letterbox(rgb)[0])  # the scene models see the letterbox-free frame
             faces = []
             for f in self._detect(rgb):  # faces are looked for on the full frame
                 px, blur = face_quality(rgb, f.bbox)
@@ -604,7 +601,7 @@ class _Pipeline:
                 pitch, yaw, roll = f.pose
                 faces.append(_FaceRes((x1, y1, x2, y2), f.det_score, px * fr.scale, blur, pitch, yaw, roll))
                 found.append((rgb, f))
-            frames.append(_FrameRes(fr.pts, ph, faces))
+            frames.append(_FrameRes(fr.pts, faces))
         vecs = self._vectors(crops, found)
         thumb_error = ""
         try:
@@ -783,7 +780,9 @@ class _Writer:
         new_faces: list[int] = []
         for idx, f in enumerate(r.frames):
             frame_id = conn.execute(
-                "INSERT INTO frames (file_id, idx, pts, phash) VALUES (?,?,?,?)", (job.id, idx, f.pts, f.phash)
+                # phash stays NULL: the old pmm's duplicate detection was all that read it
+                "INSERT INTO frames (file_id, idx, pts) VALUES (?,?,?)",
+                (job.id, idx, f.pts),
             ).lastrowid
             for kind in FRAME_VEC_DIMS:
                 conn.execute(

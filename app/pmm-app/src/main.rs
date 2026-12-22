@@ -11,15 +11,12 @@
 //!   pmm --check [--no-mini] [--results DIR] [--window-store FILE]
 //!       the check windows (a grid of fake thumbnails that takes drops, a fake tree to rename with F2,
 //!       and a small topmost window); results go to DIR (default %TEMP%\pmm-m1\results)
-//!   pmm --bench grid [--results DIR]
-//!       time the grid at each cell size, write DIR\grid.jsonl, then quit
 //!   pmm --make-data
 //!       only make the fake data under %TEMP%\pmm-m1
 //!
 //! The hidden options use only made-up data under %TEMP%\pmm-m1.
 
 mod app;
-mod bench;
 mod check;
 mod drop_check;
 mod fake_data;
@@ -59,12 +56,6 @@ fn main() {
                 .unwrap_or_else(|| fake_data::root_dir().join("window.json")),
             mini: !has("--no-mini"),
         });
-    } else if let Some(what) = value("--bench") {
-        if what.as_os_str() != "grid" {
-            eprintln!("--bench: only `grid` can be measured");
-            std::process::exit(2);
-        }
-        bench::run(results);
     } else {
         println!("pmm {}", env!("CARGO_PKG_VERSION"));
     }

@@ -5,7 +5,6 @@
 //! tests all refuse the same names. `name_key` and the numbering give the old pmm's answers
 //! (`pmm.fs.naming`), checked against tests/golden/name_key.json and numbering.json.
 
-use std::collections::HashSet;
 use std::fmt;
 
 use unicode_normalization::UnicodeNormalization;
@@ -13,7 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 /// The longest name the mover gives, in UTF-8 bytes (the old pmm's `MAX_NAME_BYTES`).
 pub const MAX_NAME_BYTES: usize = 255;
 
-/// How many names [`pick_free_name`] tries by default: the name itself, then `(2)` to `(100)`.
+/// How many names the mover has [`pick_free_name`] try: the name itself, then `(2)` to `(100)`.
 pub const NUMBERING_LIMIT: usize = 100;
 
 /// The key two names are compared by: NFC, then full Unicode case folding (Python's
@@ -25,17 +24,21 @@ pub fn name_key(name: &str) -> String {
 }
 
 /// `stem (n).ext` for n = 2, 3, ...: the extension is from the last dot, and a dot at the start is not one.
-pub fn numbered(name: &str, n: usize) -> String {
+fn numbered(name: &str, n: usize) -> String {
     match name.rfind('.') {
         Some(i) if i > 0 => format!("{} ({n}){}", &name[..i], &name[i..]),
         _ => format!("{name} ({n})"),
     }
 }
 
-/// The first of `name`, `stem (2).ext`, `stem (3).ext`, ... (`limit` names in all) whose [`name_key`] is not
-/// in `taken` and that is at most [`MAX_NAME_BYTES`] long; `None` when none is. `taken` holds the folder's
-/// names as `name_key`s already.
-pub fn pick_free_name(name: &str, taken: &HashSet<String>, limit: usize) -> Option<String> {
+/// What `free` gives for the first of `name`, `stem (2).ext`, `stem (3).ext`, ... (`limit` names in all) that is at
+/// most [`MAX_NAME_BYTES`] long and that `free` takes; `None` when it takes none. `free` looks the name's
+/// [`name_key`] up in the folder, and may ask more of it (that its sidecars' names are free as well).
+pub fn pick_free_name<T>(
+    name: &str,
+    limit: usize,
+    free: impl FnMut(String) -> Option<T>,
+) -> Option<T> {
     (1..=limit)
         .map(|n| {
             if n == 1 {
@@ -44,7 +47,8 @@ pub fn pick_free_name(name: &str, taken: &HashSet<String>, limit: usize) -> Opti
                 numbered(name, n)
             }
         })
-        .find(|cand| cand.len() <= MAX_NAME_BYTES && !taken.contains(&name_key(cand)))
+        .filter(|cand| cand.len() <= MAX_NAME_BYTES)
+        .find_map(free)
 }
 
 /// Characters Windows refuses anywhere in a name (control characters are refused as well).
