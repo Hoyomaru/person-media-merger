@@ -8,7 +8,7 @@ written to, the destination must be an existing, empty folder. It gets:
 
 The files are written first and then scanned with the worker's own scan, so `files` and `folders` are exactly what a
 scan makes (scanning the demo again changes nothing). On top of that it writes what analysis would (the pictures have
-no real faces, so `analyze` is not run): sizes, frames, thumbnails, and faces with made-up feature vectors, each
+no real faces, so `analyze` is not run): sizes, frames, thumbnails, and faces with made-up KPRPE vectors, each
 person's near its own direction. Each made-up person also has a face colour of its own, so a crop shows whose face it
 is. It also writes what `framegrab` would find (it needs DINOv3): two images cut out of a video in the genre root, one
 larger than the frame (M4 4.8). Then the real code makes the rest, as the app's "do everything" would (M2 plan 3): `folder-stats` estimates the
@@ -36,13 +36,15 @@ import numpy as np
 from pmm_worker import config, db, folder_stats, match_people, scan
 from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.cancel import CancelWatch
-from pmm_worker.dims import FACE_DIM
+from pmm_worker.dims import KPRPE_DIM as FACE_DIM
 from pmm_worker.errors import Cancelled, ExitCode, WorkerError
 from pmm_worker.framegrab import run as framegrab_run
 from pmm_worker.fs.fingerprint import image_fp_from_bytes
 from pmm_worker.protocol import Emitter, now_ts
 
 META_KEY = "demo"  # in `meta`: only here is it written
+
+FACE_KIND = "face_kprpe"  # the vectors a new database is for (meta.face_model)
 
 # the roots, as (name, kind): the folder of each is <to>\nas\<name>
 PERSON_ROOT = "人物別"
@@ -422,10 +424,14 @@ def _analysis(
         locs = store.append(np.stack(it.face_vecs))
         for (person, (x1, y1, x2, y2)), (shard, row) in zip(it.face_boxes, locs, strict=True):
             face_id = conn.execute(
-                "INSERT INTO faces (file_id, frame_id, x1, y1, x2, y2, det_score, face_px, blur, yaw, pitch, roll,"
-                " emb_shard, emb_row) VALUES (?, ?, ?, ?, ?, ?, 0.9, ?, 120.0, 0.0, 0.0, 0.0, ?, ?)",
-                (it.file_id, face_frame, x1, y1, x2, y2, min(x2 - x1, y2 - y1), shard, row),
+                "INSERT INTO faces (file_id, frame_id, x1, y1, x2, y2, det_score, face_px, blur, yaw, pitch, roll)"
+                " VALUES (?, ?, ?, ?, ?, ?, 0.9, ?, 120.0, 0.0, 0.0, 0.0)",
+                (it.file_id, face_frame, x1, y1, x2, y2, min(x2 - x1, y2 - y1)),
             ).lastrowid
+            conn.execute(
+                "INSERT INTO face_vecs (face_id, kind, shard, row) VALUES (?, ?, ?, ?)",
+                (face_id, FACE_KIND, shard, row),
+            )
             it.face_ids.append((person, face_id))
 
 
@@ -532,12 +538,11 @@ def _make(
     for it in items:
         it.file_id = ids[(it.root, it.rel)]
     emit.phase("db", "解析（作り物）", None)
-    with FeatureStore(conn, data_dir / "features" / "face", "face", FACE_DIM) as store:
+    with FeatureStore(conn, data_dir / "features" / FACE_KIND, FACE_KIND, FACE_DIM) as store:
         conn.execute("BEGIN IMMEDIATE")
         try:
             _analysis(conn, items, pictures, data_dir, store)
             store.commit()
-            db.set_made_face_model(conn, "buffalo_l")  # the made-up vectors are in faces.emb_*, its place
             conn.execute("INSERT INTO meta (key, value) VALUES (?, '1')", (META_KEY,))
             _owner_roles(conn)
             conn.execute("COMMIT")

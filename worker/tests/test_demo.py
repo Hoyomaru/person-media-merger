@@ -115,8 +115,10 @@ def test_the_database_holds_together(made):
         assert {r for r, v in roles.items() if v[2]} == set()
         assert roles[demo.GROUP][0] == "group" and roles[demo.MIXED][0] == roles[demo.SORT][0] == "sort"
         # every face has its feature vector, in the place of the model the database names
-        assert conn.execute("SELECT value FROM meta WHERE key = 'face_model'").fetchone() == ("buffalo_l",)
-        assert conn.execute("SELECT COUNT(*) FROM faces WHERE emb_shard IS NULL").fetchone() == (0,)
+        assert conn.execute("SELECT value FROM meta WHERE key = 'face_model'").fetchone() == ("face_kprpe",)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM faces WHERE id NOT IN (SELECT face_id FROM face_vecs WHERE kind = 'face_kprpe')"
+        ).fetchone() == (0,)
         # the sidecar was taken for one by scan
         (parent,) = conn.execute("SELECT parent_id FROM files WHERE kind = 'sidecar'").fetchone()
         assert conn.execute("SELECT rel_path FROM files WHERE id = ?", (parent,)).fetchone()[0].endswith("IMG_1001.jpg")
@@ -283,7 +285,7 @@ def test_the_search_finds_the_drawn_faces_of_every_file(made):
                 else:
                     assert any(demo.PERSONS[p][0] in w for w in who), it.rel
         # a plain area of the faces' colour is none
-        assert demo_faces.DemoModels("buffalo_l").faces(np.full((300, 300, 3), demo_faces.SKIN, np.uint8)) == []
+        assert demo_faces.DemoModels("face_kprpe").faces(np.full((300, 300, 3), demo_faces.SKIN, np.uint8)) == []
     finally:
         conn.close()
 
