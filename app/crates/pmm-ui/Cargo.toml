@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 gpui.workspace = true
 pmm-core.workspace = true
 pmm-db.workspace = true

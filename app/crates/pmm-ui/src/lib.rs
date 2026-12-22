@@ -17,6 +17,7 @@ pub mod picker;
 pub mod process;
 pub mod record;
 pub mod roles;
+pub mod search;
 pub mod session;
 pub mod sort;
 pub mod take_out;

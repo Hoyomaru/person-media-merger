@@ -8,8 +8,12 @@ pub use image::Frame;
 /// Returns the frame (BGRA, as GPUI wants it) and its size in bytes, or `None` if the file is missing
 /// or not a JPEG. Only reads; the file is never changed.
 pub fn decode_thumb(path: &Path, max_px: u32) -> Option<(Frame, usize)> {
-    let bytes = std::fs::read(path).ok()?;
-    let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+    decode_jpeg(&std::fs::read(path).ok()?, max_px)
+}
+
+/// [`decode_thumb`] for a JPEG in memory.
+pub fn decode_jpeg(bytes: &[u8], max_px: u32) -> Option<(Frame, usize)> {
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
     let mut pixels = if decoded.width().max(decoded.height()) > max_px {
         decoded.thumbnail(max_px, max_px).to_rgba8()
     } else {

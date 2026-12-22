@@ -1,6 +1,5 @@
 //! The main window's frame (design doc 6.3, M1 plan 1.16): the screens on a narrow strip at the left, the
 //! chosen screen on the right, and a thin band at the bottom with the worker's progress and the last move.
-//! 「検索」 comes later and is shown dimmed.
 //!
 //! Keys: `Ctrl+1` … `Ctrl+9` choose a screen (in the strip's order).
 
@@ -16,6 +15,7 @@ use crate::people::PeopleScreen;
 use crate::process::{ProcessScreen, job_lines};
 use crate::record::RecordScreen;
 use crate::roles::RolesScreen;
+use crate::search::SearchScreen;
 use crate::session::{Session, SessionEvent};
 use crate::sort::SortScreen;
 use crate::theme;
@@ -33,21 +33,22 @@ pub enum Screen {
     Pairs,
     Outliers,
     Grabs,
+    Search,
     Record,
     Process,
 }
 
-/// The strip: every screen of design doc 6.3, with the milestone the ones not made yet come with.
-const STRIP: [(&str, Result<Screen, &str>); 9] = [
-    ("振り分け", Ok(Screen::Sort)),
-    ("人物", Ok(Screen::People)),
-    ("フォルダの役割", Ok(Screen::Roles)),
-    ("統合候補", Ok(Screen::Pairs)),
-    ("混入候補", Ok(Screen::Outliers)),
-    ("切り抜き", Ok(Screen::Grabs)),
-    ("検索", Err("M4")),
-    ("記録", Ok(Screen::Record)),
-    ("処理", Ok(Screen::Process)),
+/// The strip: every screen of design doc 6.3.
+const STRIP: [(&str, Screen); 9] = [
+    ("振り分け", Screen::Sort),
+    ("人物", Screen::People),
+    ("フォルダの役割", Screen::Roles),
+    ("統合候補", Screen::Pairs),
+    ("混入候補", Screen::Outliers),
+    ("切り抜き", Screen::Grabs),
+    ("検索", Screen::Search),
+    ("記録", Screen::Record),
+    ("処理", Screen::Process),
 ];
 
 pub struct MainWindow {
@@ -60,6 +61,7 @@ pub struct MainWindow {
     pub pairs: Entity<PairsScreen>,
     pub outliers: Entity<OutliersScreen>,
     pub grabs: Entity<GrabsScreen>,
+    pub search: Entity<SearchScreen>,
     pub record: Entity<RecordScreen>,
     pub process: Entity<ProcessScreen>,
     focus: FocusHandle,
@@ -74,6 +76,7 @@ impl MainWindow {
         let pairs = cx.new(|cx| PairsScreen::new(session.clone(), everyone.clone(), cx));
         let outliers = cx.new(|cx| OutliersScreen::new(session.clone(), everyone.clone(), cx));
         let grabs = cx.new(|cx| GrabsScreen::new(session.clone(), cx));
+        let search = cx.new(|cx| SearchScreen::new(session.clone(), everyone.clone(), cx));
         let roles = cx.new(|cx| RolesScreen::new(session.clone(), cx));
         let record = cx.new(|cx| RecordScreen::new(session.clone(), cx));
         let process = cx.new(|cx| ProcessScreen::new(session.clone(), cx));
@@ -87,6 +90,10 @@ impl MainWindow {
                     this.sort.update(cx, |s, cx| s.open_folder(key, cx));
                     window.activate_window();
                 }
+                SessionEvent::OpenPerson(id) => {
+                    this.show(Screen::People, window, cx);
+                    this.people.update(cx, |p, cx| p.show_person(*id, cx));
+                }
             },
         );
         let mut m = MainWindow {
@@ -99,6 +106,7 @@ impl MainWindow {
             pairs,
             outliers,
             grabs,
+            search,
             record,
             process,
             focus: cx.focus_handle(),
@@ -115,7 +123,10 @@ impl MainWindow {
 
     pub fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
-        let needed = matches!(screen, Screen::People | Screen::Pairs | Screen::Outliers);
+        let needed = matches!(
+            screen,
+            Screen::People | Screen::Pairs | Screen::Outliers | Screen::Search
+        );
         self.everyone.update(cx, |e, cx| e.set_shown(needed, cx));
         let focus = match screen {
             Screen::Sort => self.sort.focus_handle(cx),
@@ -133,6 +144,7 @@ impl MainWindow {
                 self.grabs.update(cx, |g, cx| g.opened(cx));
                 self.grabs.focus_handle(cx)
             }
+            Screen::Search => self.search.focus_handle(cx),
             Screen::Record => {
                 self.record.update(cx, |r, cx| r.opened(cx));
                 self.record.focus_handle(cx)
@@ -151,7 +163,7 @@ impl MainWindow {
         let Ok(n) = k.key.parse::<usize>() else {
             return;
         };
-        if let Some((_, Ok(screen))) = n.checked_sub(1).and_then(|i| STRIP.get(i)) {
+        if let Some((_, screen)) = n.checked_sub(1).and_then(|i| STRIP.get(i)) {
             self.show(*screen, window, cx);
             cx.stop_propagation();
         }
@@ -180,30 +192,24 @@ impl Render for MainWindow {
         let band = (!band.is_empty()).then(|| band.join(" ／ "));
         let note = s.note.clone();
         let n_files = s.index.len();
-        let strip = STRIP.iter().enumerate().map(|(i, (name, what))| {
-            let current = *what == Ok(self.screen);
-            let item = div()
+        let strip = STRIP.iter().enumerate().map(|(i, (name, screen))| {
+            let screen = *screen;
+            let current = screen == self.screen;
+            div()
                 .id(("screen", i))
                 .px_2()
                 .py_1()
                 .text_sm()
-                .when(current, |d| d.bg(theme::selected()));
-            match what {
-                Ok(screen) => {
-                    let screen = *screen;
-                    item.cursor_pointer()
-                        .when(!current, |d| d.hover(|h| h.bg(theme::line())))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.show(screen, window, cx)),
-                        )
-                        .child(name.to_string())
-                        .into_any_element()
-                }
-                Err(when) => item
-                    .text_color(gpui::rgb(0x666666))
-                    .child(format!("{name}（{when}）"))
-                    .into_any_element(),
-            }
+                .cursor_pointer()
+                .map(|d| {
+                    if current {
+                        d.bg(theme::selected())
+                    } else {
+                        d.hover(|h| h.bg(theme::line()))
+                    }
+                })
+                .on_click(cx.listener(move |this, _, window, cx| this.show(screen, window, cx)))
+                .child(name.to_string())
         });
         div()
             .id("main")
@@ -274,6 +280,7 @@ impl Render for MainWindow {
                         Screen::Pairs => d.child(self.pairs.clone()),
                         Screen::Outliers => d.child(self.outliers.clone()),
                         Screen::Grabs => d.child(self.grabs.clone()),
+                        Screen::Search => d.child(self.search.clone()),
                         Screen::Record => d.child(self.record.clone()),
                         Screen::Process => d.child(self.process.clone()),
                     })),
