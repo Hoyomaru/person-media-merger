@@ -8,7 +8,9 @@ use pmm_core::config::Settings;
 
 use crate::plan::{Plan, Step};
 use crate::recover::{NO_ANSWER, in_effect};
-use crate::win::{MoveError, changed_nothing, exists, io_message, move_no_replace};
+use crate::win::{
+    MoveError, changed_nothing, exists, io_message, move_dir_no_replace, move_no_replace,
+};
 use crate::{Action, Failure, Report, bump_data_version, cleanup, folder, log};
 
 /// Write `plan` to `move_log` as a new operation, every step `planned`, in one transaction. Returns the batch
@@ -234,7 +236,12 @@ fn do_step(settings: &Settings, step: &Step) -> Result<(), StepError> {
         Action::Mkdir => std::fs::create_dir(&step.dst),
         Action::Rmdir => std::fs::remove_dir(&step.src),
         _ => {
-            return match move_no_replace(&step.src, &step.dst) {
+            let moved = if step.action.is_dir_move() {
+                move_dir_no_replace(&step.src, &step.dst)
+            } else {
+                move_no_replace(&step.src, &step.dst)
+            };
+            return match moved {
                 Ok(()) => Ok(()),
                 Err(MoveError::NotFound) => match exists(&step.src) {
                     Some(false) => failed("元がありません"),
