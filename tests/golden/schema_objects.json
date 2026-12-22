@@ -121,20 +121,6 @@
     "notnull": false,
     "default": null,
     "pk": 0
-   },
-   {
-    "name": "emb_shard",
-    "type": "INTEGER",
-    "notnull": false,
-    "default": null,
-    "pk": 0
-   },
-   {
-    "name": "emb_row",
-    "type": "INTEGER",
-    "notnull": false,
-    "default": null,
-    "pk": 0
    }
   ],
   "feature_shards": [
@@ -628,20 +614,6 @@
    },
    {
     "name": "phash",
-    "type": "INTEGER",
-    "notnull": false,
-    "default": null,
-    "pk": 0
-   },
-   {
-    "name": "dino_shard",
-    "type": "INTEGER",
-    "notnull": false,
-    "default": null,
-    "pk": 0
-   },
-   {
-    "name": "dino_row",
     "type": "INTEGER",
     "notnull": false,
     "default": null,

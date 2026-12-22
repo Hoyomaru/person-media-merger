@@ -125,10 +125,12 @@ const STEPS: &[Upgrade] = &[
     Upgrade {
         from: 2,
         sql: "ALTER TABLE extra ADD COLUMN b TEXT",
+        check: None,
     },
     Upgrade {
         from: 1,
         sql: "CREATE TABLE extra (a INTEGER)",
+        check: None,
     },
 ];
 
@@ -161,6 +163,7 @@ fn a_missing_or_failing_step_leaves_the_version() {
     let broken = [Upgrade {
         from: 1,
         sql: "CREATE TABLE extra (a INTEGER); SELECT * FROM no_such_table",
+        check: None,
     }];
     assert!(matches!(
         pmm_db::upgrade_with(&mut conn, 2, &broken),
@@ -428,6 +431,7 @@ fn opening_backs_up_before_an_upgrade_and_not_otherwise() {
     let broken = [Upgrade {
         from: 1,
         sql: "SELECT * FROM no_such_table",
+        check: None,
     }];
     assert!(pmm_db::open_with(&dir.db(), 2, &broken).is_err());
     assert_eq!(names_in(&dir.0.join("backups")).len(), 1);

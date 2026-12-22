@@ -24,16 +24,21 @@ pub mod verdicts;
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/pmm.sql");
 
 /// `meta.schema_version` of a database made from [`SCHEMA_SQL`].
-pub const SCHEMA_VERSION: &str = "4";
+pub const SCHEMA_VERSION: &str = "5";
 
 /// The database's file name in data_dir.
 pub const DB_NAME: &str = "pmm.sqlite";
+
+/// Refuses a database an [`Upgrade`] is not for.
+pub type Check = fn(&Connection) -> Result<(), DbError>;
 
 /// One step from version `from` to `from + 1`, run in the same transaction as the version change.
 #[derive(Debug, Clone, Copy)]
 pub struct Upgrade {
     pub from: u32,
     pub sql: &'static str,
+    /// Whether the database can take the step at all; asked before it is backed up and changed.
+    pub check: Option<Check>,
 }
 
 /// The steps from each older version. To change the schema: change schema/pmm.sql and [`SCHEMA_VERSION`],
@@ -50,6 +55,7 @@ pub const UPGRADES: &[Upgrade] = &[
                   run_id    INTEGER NOT NULL REFERENCES worker_runs(id),
                   PRIMARY KEY (person_id, rank)
               );",
+        check: None,
     },
     // 3: the newer models' vectors (models plan 3.15). A CHECK cannot be changed in place, so feature_shards and
     // match_candidates are made anew with their rows (no table refers to either). The vectors so far are buffalo_l's.
@@ -102,6 +108,7 @@ pub const UPGRADES: &[Upgrade] = &[
               CREATE INDEX idx_match_person ON match_candidates(person_id);
 
               INSERT INTO meta (key, value) VALUES ('face_model', 'buffalo_l');",
+        check: None,
     },
     // 4: which vectors an image's frame-grab check used (M4 plan 4.1), so the images the old pmm checked with DINOv2
     // can be checked again with DINOv3. Made anew with its rows (no table refers to it): a NOT NULL column without
@@ -117,8 +124,50 @@ pub const UPGRADES: &[Upgrade] = &[
               INSERT INTO framegrab_checked (image_id, fp, checked_at, matched, kind)
                   SELECT image_id, fp, checked_at, matched, 'dino' FROM framegrab_checked_v3;
               DROP TABLE framegrab_checked_v3;",
+        check: None,
+    },
+    // 5: without the places of buffalo_l's (faces.emb_*) and DINOv2's (frames.dino_*) vectors, which nothing reads any
+    // more (M5 plan 5.5). The vectors' files stay until `pmm-worker prune`. feature_shards is made anew for its CHECK,
+    // as in 3. A database without a face yet is simply set to the face model of now.
+    Upgrade {
+        from: 4,
+        sql: "ALTER TABLE frames DROP COLUMN dino_shard;
+              ALTER TABLE frames DROP COLUMN dino_row;
+              ALTER TABLE faces DROP COLUMN emb_shard;
+              ALTER TABLE faces DROP COLUMN emb_row;
+
+              ALTER TABLE feature_shards RENAME TO feature_shards_v4;
+              CREATE TABLE feature_shards (
+                  id INTEGER PRIMARY KEY,
+                  kind TEXT NOT NULL CHECK (kind IN ('face_kprpe','siglip2','dinov3')),
+                  path TEXT NOT NULL,
+                  dim INTEGER,
+                  committed_rows INTEGER
+              );
+              INSERT INTO feature_shards (id, kind, path, dim, committed_rows)
+                  SELECT id, kind, path, dim, committed_rows FROM feature_shards_v4
+                  WHERE kind NOT IN ('dino','face');
+              DROP TABLE feature_shards_v4;
+
+              UPDATE meta SET value = 'face_kprpe' WHERE key = 'face_model';",
+        check: Some(uses_the_face_model_of_now),
     },
 ];
+
+/// The step to 5 takes the older face model's vectors away. A database whose faces are still told apart by them would
+/// be left without any, so it is refused as it is.
+fn uses_the_face_model_of_now(conn: &Connection) -> Result<(), DbError> {
+    let old: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM faces)
+             AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'face_model' AND value = 'face_kprpe')",
+        [],
+        |r| r.get(0),
+    )?;
+    if old {
+        return Err(DbError::OldFaceModel);
+    }
+    Ok(())
+}
 
 /// Why the database could not be used. `Display` is the message shown on screen (Japanese).
 #[derive(Debug)]
@@ -131,6 +180,8 @@ pub enum DbError {
     Unsupported(String),
     /// No upgrade step from this version.
     NoUpgrade(u32),
+    /// Its faces are told apart by the older face model, which this app no longer has (version 4 and before).
+    OldFaceModel,
     Sqlite(rusqlite::Error),
     /// A backup's file could not be made, renamed or removed ([`backup`]).
     Backup(std::io::Error),
@@ -148,6 +199,9 @@ impl fmt::Display for DbError {
                 "DB の版 {v} はこのアプリでは開けません（このアプリは版 {SCHEMA_VERSION} まで）"
             ),
             DbError::NoUpgrade(v) => write!(f, "DB の版 {v} から上げる手順がありません"),
+            DbError::OldFaceModel => f.write_str(
+                "この DB は古い顔のモデルのままなので、このアプリでは開けません（DB は変えていません）",
+            ),
             DbError::Sqlite(e) => write!(f, "DB を読み書きできません: {e}"),
             DbError::Backup(e) => write!(f, "DB のバックアップを書けません: {e}"),
         }
@@ -231,6 +285,9 @@ pub fn upgrade_with(
             .iter()
             .find(|s| s.from == v)
             .ok_or(DbError::NoUpgrade(v))?;
+        if let Some(check) = step.check {
+            check(conn)?;
+        }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // the version is read again inside the write lock: another process may have upgraded meanwhile
         if version_of(&tx)? == v {
@@ -264,6 +321,9 @@ pub fn open_with(path: &Path, target: u32, steps: &[Upgrade]) -> Result<Connecti
     apply_pragmas(&conn)?;
     let v = version_of(&conn)?;
     if v < target {
+        if let Some(check) = steps.iter().find(|s| s.from == v).and_then(|s| s.check) {
+            check(&conn)?; // refused before a backup is made, at every start
+        }
         backup::before_upgrade(&conn, path, v)?;
     }
     upgrade_with(&mut conn, target, steps)?;

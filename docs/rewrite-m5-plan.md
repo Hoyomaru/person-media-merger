@@ -3,7 +3,7 @@
 - 日付: 2026-12-22
 - 元の設計書: [rewrite-design.md](rewrite-design.md)（7 章 M5）
 - M4 の計画: [rewrite-m4-plan.md](rewrite-m4-plan.md)（作る作業は済み。4.13〜4.15 の持ち主の確かめが残る。M3 の 3.13 も同じ。M5 と並べて進めてよい）
-- 状態: 3 章の ★ は 2026-12-22 に持ち主が決めた。5.0〜5.4 は済み。次は 5.5
+- 状態: 3 章の ★ は 2026-12-22 に持ち主が決めた。5.0〜5.5 は済み。次は 5.6
 
 ## 1. 何をするか
 
@@ -43,7 +43,7 @@ M1〜M4 の 2 章をそのまま守る。M5 で足すこと:
 | 5.2 | 文書を書き直す: `README.md`・`PRODUCT.md`・`docs/README.md`・設計書の状態。`docs/runbook-lumps.md`・`docs/rewrite-cutover.md`・`docs/rewrite-migration-rehearsal.md` を取り除く。画面の見た目の決まりは設計書 6.3 節を指す | リンク切れがない。README の手順のコマンドが実際にある。済み |
 | 5.3 | 空の data_dir を作る `pmm-worker init --data-dir <空のフォルダ>` を先に足す（新しい DB を作れるのが、今は `migrate` と `demo` だけのため。`pmm.toml` の見本も書く）。そのあと移行を取り除く: ワーカーの `migrate`、`draft_from_old`、「処理」画面の移行の欄、走査しない移行の作業の種類。**「実際に動かす」の帯と `meta` の印（`migrated_from_v25`・`real_moves_confirmed`）の読み取りも外す** | `init` で作った data_dir が開き、最上位フォルダを書けば走査できる。空でないフォルダには書かない。移行で作った DB（印の付いたもの）が、そのまま開いて動かせる。`--dry-moves` は変わらない。済み（`init` は先に別の PR で足した） |
 | 5.4 | 古い顔のモデルを使うコードを取り除く: `compare-models`・`reembed`・切り替えの画面・`w600k_r50` の読み込み・`use_fp16`。先にデモと作り物のテストの特徴を `face_kprpe` に移す（今は `faces.emb_*` を使っている） | `det_10g`・`1k3d68` だけで解析できる（`gpu` のテスト）。`use_fp16` の書いてある `pmm.toml` が読める。デモの通しの確かめが前と同じ。済み: `probe` は 4 つのモデルが全部あることを求める（前は、足りなくても知らせるだけのものがあった）。`meta.face_model` が `face_kprpe` でない DB は、ワーカーが理由を出して断る |
-| 5.5 | schema の版を 5 に上げる: `faces.emb_shard`・`emb_row`、`frames.dino_shard`・`dino_row` と、`feature_shards` の `dino`・`face` の行をなくし、CHECK からも外す。`framegrab_checked.kind` の `dino`（旧 pmm で調べた記録）は残す | 作り物の版 4 の DB が上がり、ほかの行の数と中身が変わらない。`meta.face_model` が `buffalo_l` の DB は上げずに、理由を出して止まる |
+| 5.5 | schema の版を 5 に上げる: `faces.emb_shard`・`emb_row`、`frames.dino_shard`・`dino_row` と、`feature_shards` の `dino`・`face` の行をなくし、CHECK からも外す。`framegrab_checked.kind` の `dino`（旧 pmm で調べた記録）は残す | 作り物の版 4 の DB が上がり、ほかの行の数と中身が変わらない。`meta.face_model` が `buffalo_l` の DB は上げずに、理由を出して止まる（バックアップも作らない）。済み |
 | 5.6 | 古い特徴とモデルのファイルを消す: `features\dino`・`features\face`、`models\dinov2-small`・`models\siglip2`（旧 pmm の検索用）・`w600k_r50.onnx`・`buffalo_l.zip` など。`pmm-worker prune`（`--dry-run` で一覧と大きさだけ）と「処理」のボタン | 作り物の data_dir で、消えるのは決めた名前だけ。DB が版 5 で、`feature_shards` が指していないものだけを消す。リンクの先はたどらない。2 回目は何もしない |
 | 5.7 | 持ち主が新しい `pmm.exe` で開き（版が 5 に上がる）、`--dry-run` の一覧を見てから消す。振り分け・検索・切り抜きがいつもどおり動くことを見る | 持ち主の目 |
 
