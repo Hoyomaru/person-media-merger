@@ -806,6 +806,14 @@ fn roles(
 ) -> (Temp, Entity<Session>, TestAppWindow<RolesScreen>) {
     let (t, parts) = test_support::make(name);
     parts.db.execute_batch(sql).unwrap();
+    let (s, win) = open_roles(app, parts);
+    (t, s, win)
+}
+
+fn open_roles(
+    app: &mut TestApp,
+    parts: crate::session::Parts,
+) -> (Entity<Session>, TestAppWindow<RolesScreen>) {
     app.update(bind_keys);
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let s2 = s.clone();
@@ -816,7 +824,7 @@ fn roles(
     });
     app.run_until_parked();
     win.draw();
-    (t, s, win)
+    (s, win)
 }
 
 /// (name, detail) of the selected row.
@@ -949,8 +957,10 @@ fn ten_thousand_folders_do_not_hold_the_screen_up() {
     }
     sql.push_str("COMMIT;");
     let mut app = TestApp::new();
-    let start = std::time::Instant::now();
-    let (_t, _s, mut win) = roles(&mut app, "roles-10k", &sql);
+    let (_t, parts) = test_support::make("roles-10k");
+    parts.db.execute_batch(&sql).unwrap();
+    let start = std::time::Instant::now(); // the screen, not the making of its database
+    let (_s, mut win) = open_roles(&mut app, parts);
     let opened = start.elapsed();
     win.read(|r, _| assert_eq!(r.folders().len(), 10_102, "with 山田"));
 
