@@ -30,8 +30,10 @@ ruff、`app/` の `cargo fmt`・`clippy`・`test`、`worker/` の GPU の要ら�
 GPU とモデルの要るテスト：
 
 ```powershell
-$env:PMM_MODELS_DIR="<モデルのフォルダ>"; worker\.venv\Scripts\python -m pytest worker\tests -m gpu
+$env:PMM_MODELS_DIR="$PWD\models"; worker\.venv\Scripts\python -m pytest worker\tests -m gpu
 ```
+
+モデルの写しは、リポジトリのフォルダの `models\` に置きます（git には入れません。`.gitignore` で外してあります）。中の並びと配布元は [docs/models.md](docs/models.md) にあり、`scripts\copy_models.py` も既定でここから写します。本番の data_dir の `models` は使いません。
 
 テストとデモには作り物のデータだけを使います。本物の写真・動画・DB には触りません。
 

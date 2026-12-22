@@ -1,7 +1,7 @@
 """Copy the new models' files (docs/models.md) into the folder analysis reads them from:
 [analysis] models_dir of <data-dir>\\pmm.toml, or <data-dir>\\models.
 
-    worker\\.venv\\Scripts\\python scripts\\copy_models.py --data-dir D:\\Tools\\pmm-data
+    worker\\.venv\\Scripts\\python scripts\\copy_models.py --data-dir D:\\Apps\\pmm\\data
 
 Every file is checked against its SHA-256. A file that is already there is never written over: the right one is left as
 it is, a wrong one stops the copy of it and is reported. --check only looks. Run it with the worker's Python.
@@ -18,7 +18,8 @@ from pathlib import Path
 from pmm_worker import config
 from pmm_worker.errors import WorkerError
 
-SOURCE = Path(r"E:\Tools\pmm-models")
+# the owner's copy of the models, kept in the repository folder but not in git (.gitignore); the gpu tests use it too
+SOURCE = Path(__file__).resolve().parents[1] / "models"
 FILES = {
     r"adaface-vitb-kprpe-wf12m\model.onnx": "1b697f85195deced9ea08e9f6e71d171aaf37527aee739b2ea70f8f0cf9254d7",
     r"siglip2-base\model.onnx": "c0573e3f4140c3a7c4e9cc5912bd6b26a033b46a6a8e8af26cbea262b163bcad",
