@@ -10,7 +10,8 @@
 //! 1. [`plan_moves`] reads the destination folders and plans the names (numbered when taken). It writes
 //!    nothing, so `--dry-moves` stops here.
 //! 2. [`run`] writes the plan to `move_log` as `planned` in one transaction, then moves one step at a time and
-//!    marks each `done` (with the file's new place) or `failed` (with the reason), going on with the rest.
+//!    marks each `done` (with the file's new place) or `failed` (with the reason), going on with the rest. A step
+//!    whose outcome is unknown (the NAS went away) stays `planned`, and the rest is not tried.
 //!    Folders its moves emptied are cleaned up in the same operation (design doc 2.5).
 //! 3. [`recover_planned`] at start-up settles the rows a crash left behind (`planned`, or being undone).
 //! 4. [`undo`] takes back one operation, unless a later operation touched its files or folders
@@ -41,7 +42,7 @@ pub use plan::{
     Contents, FileRow, Item, Plan, Refused, Sidecar, Step, plan_contents, plan_dir, plan_moves,
     sidecar_name,
 };
-pub use recover::{UNDOING, Unsure, recover_planned};
+pub use recover::{UNDOING, Unsure, recover_planned, unsettled};
 pub use run::{begin, run};
 pub use undo::{UndoError, UndoReport, blockers, undo};
 

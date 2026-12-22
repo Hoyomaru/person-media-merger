@@ -680,6 +680,153 @@ fn a_stopped_undo_the_disk_cannot_settle_is_told() {
     assert_eq!(env.read(r"person\Alice\x.jpg").as_deref(), Some("copy"));
 }
 
+// ----- the disk goes away -----
+
+/// A share that is not there: asking it is an error (67) that std calls `NotFound`.
+const SILENT: &str = r"\\127.0.0.1\pmm-no-such-share";
+
+impl Env {
+    /// A `move_log` row of operation `batch`, as a finished or an interrupted run left it.
+    fn log_row(
+        &self,
+        batch: i64,
+        action: &str,
+        id: Option<i64>,
+        src: &str,
+        dst: &str,
+        state: &str,
+    ) {
+        self.conn
+            .execute(
+                "INSERT INTO move_log (batch, seq, action, file_id, src, dst, state, reason, created_at, updated_at) \
+                 VALUES (?1, (SELECT COUNT(*) FROM move_log) + 1, ?2, ?3, ?4, ?5, ?6, 'sort', 't', 't')",
+                params![batch, action, id, src, dst, state],
+            )
+            .unwrap();
+    }
+
+    fn states(&self, batch: i64) -> Vec<String> {
+        self.log(batch).into_iter().map(|r| r.3).collect()
+    }
+}
+
+#[test]
+fn a_share_that_does_not_answer_is_not_an_empty_folder() {
+    let env = Env::new();
+    let item = Item {
+        dst_dir: format!(r"{SILENT}\Alice"),
+        ..env.item(None, r"pre\a\x.jpg", "unused")
+    };
+    let plan = plan_moves(&[item]);
+    assert_eq!(plan.steps, [], "no folder is planned there");
+    assert!(plan.refused[0].why.contains("読めません"), "{plan:?}");
+    assert!(pmm_fs::has_name(SILENT, "Alice").is_err());
+}
+
+#[test]
+fn when_the_disk_goes_away_the_step_stays_planned_and_the_rest_is_not_tried() {
+    let mut env = Env::new();
+    let [x, y, z] = ["x", "y", "z"].map(|n| env.file(&format!(r"pre\a\{n}.jpg"), n));
+    env.file(r"person\Alice\there.jpg", "there");
+    let step = |id, src: &str, dst: String| Step {
+        action: Action::Move,
+        file_id: Some(id),
+        src: env.p(src),
+        dst,
+        parent: None,
+    };
+    let plan = Plan {
+        steps: vec![
+            step(x, r"pre\a\x.jpg", env.p(r"person\Alice\x.jpg")),
+            step(y, r"pre\a\y.jpg", format!(r"{SILENT}\y.jpg")),
+            step(z, r"pre\a\z.jpg", env.p(r"person\Alice\z.jpg")),
+        ],
+        ..Plan::default()
+    };
+    let r = pmm_fs::run(&mut env.conn, &env.settings, &plan, "sort").unwrap();
+    let batch = r.batch.unwrap();
+    assert_eq!((r.moved, r.failed.len()), (1, 2));
+    assert!(r.failed[0].error.contains("分かりません"), "{r:?}");
+    assert!(r.failed[1].error.contains("動かしていません"), "{r:?}");
+    assert_eq!(env.states(batch), ["done", "planned", "failed"]);
+    assert_eq!(env.read(r"pre\a\z.jpg").as_deref(), Some("z"));
+    assert_eq!(pmm_fs::unsettled(&env.conn).unwrap(), 1);
+
+    // still away at the next start: told, and left as it is
+    let unsure = pmm_fs::recover_planned(&mut env.conn, &env.settings).unwrap();
+    assert_eq!(unsure.len(), 1);
+    assert!(unsure[0].why.contains("答えません"));
+    assert_eq!(env.states(batch), ["done", "planned", "failed"]);
+
+    // it had moved after all: undoing the operation takes that back too, without a restart in between
+    env.conn
+        .execute(
+            "UPDATE move_log SET dst = ?1 WHERE state = 'planned'",
+            [env.p(r"person\Alice\y.jpg")],
+        )
+        .unwrap();
+    std::fs::rename(env.p(r"pre\a\y.jpg"), env.p(r"person\Alice\y.jpg")).unwrap();
+    let r = pmm_fs::undo(&mut env.conn, &env.settings, batch).unwrap();
+    assert_eq!((r.undone, r.failed.len()), (2, 0));
+    assert_eq!(env.read(r"pre\a\y.jpg").as_deref(), Some("y"));
+    assert_eq!(env.place(y), ("Pre".into(), r"a\y.jpg".into(), 1));
+    assert_eq!(env.states(batch), ["undone", "undone", "failed"]);
+}
+
+#[test]
+fn folder_steps_on_a_silent_share_are_not_settled() {
+    let mut env = Env::new();
+    let there = format!(r"{SILENT}\a");
+    env.log_row(1, "rmdir", None, &there, "", "planned");
+    env.log_row(1, "mkdir", None, &there, &there, "planned");
+    env.log_row(2, "mkdir", None, &there, &there, "done");
+    let unsure = pmm_fs::recover_planned(&mut env.conn, &env.settings).unwrap();
+    assert_eq!(unsure.len(), 2);
+    assert_eq!(env.states(1), ["planned", "planned"]);
+    let r = pmm_fs::undo(&mut env.conn, &env.settings, 2).unwrap();
+    assert!(r.stopped && r.undone == 0, "{r:?}");
+    assert_eq!(env.states(2), ["undo_failed"]);
+    assert_eq!(pmm_fs::unsettled(&env.conn).unwrap(), 3);
+}
+
+#[test]
+fn an_undo_stops_where_the_disk_goes_away_and_goes_on_later() {
+    let mut env = Env::new();
+    let [x, y] = ["x", "y"].map(|n| env.file(&format!(r"person\Alice\{n}.jpg"), n));
+    std::fs::create_dir_all(env.p(r"pre\a")).unwrap();
+    let at = |n: &str| {
+        (
+            env.p(&format!(r"pre\a\{n}.jpg")),
+            env.p(&format!(r"person\Alice\{n}.jpg")),
+        )
+    };
+    env.log_row(1, "move", Some(x), &at("x").0, &at("x").1, "done");
+    env.log_row(
+        1,
+        "move",
+        Some(y),
+        &format!(r"{SILENT}\y.jpg"),
+        &at("y").1,
+        "done",
+    );
+    let back = at("y").0;
+    let r = pmm_fs::undo(&mut env.conn, &env.settings, 1).unwrap();
+    assert!(r.stopped);
+    assert_eq!((r.undone, r.failed.len()), (0, 1));
+    assert_eq!(env.states(1), ["done", "undo_failed"]);
+    // it answers again
+    env.conn
+        .execute(
+            "UPDATE move_log SET src = ?1 WHERE file_id = ?2",
+            params![back, y],
+        )
+        .unwrap();
+    let r = pmm_fs::undo(&mut env.conn, &env.settings, 1).unwrap();
+    assert_eq!((r.undone, r.failed.len(), r.stopped), (2, 0, false));
+    assert_eq!(env.states(1), ["undone", "undone"]);
+    assert_eq!(env.place(y).1, r"a\y.jpg");
+}
+
 // ----- M3 3.5 whole folders -----
 
 impl Env {
