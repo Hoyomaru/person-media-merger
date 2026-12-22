@@ -328,7 +328,7 @@ def remove_letterbox(
     if h == 0 or w == 0:
         return none
     # Fast path: the walk below stops at once unless an outermost row or column is a bar, so most frames (no bars)
-    # need only those four lines; the luma of the whole frame was most of the cost of a phash.
+    # need only those four lines; the luma of the whole frame costs far more.
     edge_rows = _luma(img[[0, h - 1]])
     if (
         not _bars(edge_rows, 1, luma_max, std_max).any()
