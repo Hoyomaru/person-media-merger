@@ -320,35 +320,25 @@ fn dry_moves_only_plan() {
 }
 
 #[test]
-fn a_migrated_database_moves_nothing_until_the_owner_says_so() {
+fn a_database_the_migration_made_moves_files_as_any_other() {
     let mut app = TestApp::new();
-    let (t, s) = session(&mut app, "migrated");
-    app.update(|cx| s.update(cx, |s, _| s.migrated = true));
+    let (t, parts) = test_support::make("migrated");
+    parts
+        .db
+        .execute_batch(
+            "INSERT INTO meta (key, value) VALUES ('migrated_from_v25', '{}'), ('real_moves_confirmed', '1');",
+        )
+        .unwrap();
+    drop(parts);
+    let dry = crate::session::open(&t.data(), true, None).unwrap();
+    assert!(dry.dry_moves);
+    drop(dry);
+    let parts = crate::session::open(&t.data(), false, None).unwrap();
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let mut win = watch(&mut app, &s, &t);
     win.simulate_keystrokes("1");
     app.run_until_parked();
-    assert!(t.nas().join("Pre").join("撮影").join("a.jpg").is_file());
-    app.update(|cx| s.update(cx, |s, cx| s.confirm_real_moves(cx)));
-    win.simulate_keystrokes("1");
-    app.run_until_parked();
     assert!(t.nas().join("人物別").join("山田").join("a.jpg").is_file());
-}
-
-#[test]
-fn real_moves_once_confirmed_stay_confirmed_on_the_next_start() {
-    let mut app = TestApp::new();
-    let (t, s) = session(&mut app, "remembered");
-    app.update(|cx| s.update(cx, |s, _| s.migrated = true));
-    app.update(|cx| s.update(cx, |s, cx| s.confirm_real_moves(cx)));
-    let data_dir = app.read(|cx| s.read(cx).data_dir.clone());
-    let again = crate::session::open(&data_dir, false, None).unwrap();
-    assert!(again.moves_confirmed, "remembered in meta");
-    let dry = crate::session::open(&data_dir, true, None).unwrap();
-    assert!(
-        dry.dry_moves && dry.moves_confirmed,
-        "--dry-moves still wins (moves_for_real checks it first)"
-    );
-    drop(t);
 }
 
 #[test]
@@ -846,63 +836,6 @@ fn the_process_screen_switches_the_face_model_and_makes_the_candidates_again() {
     // no second switch
     win.update(|p, _, cx| p.ask_switch(cx));
     assert!(win.read(|p, _| !p.asking_switch));
-}
-
-#[test]
-fn the_process_screen_drafts_pmm_toml_from_the_old_config() {
-    let mut app = TestApp::new();
-    let (t, s) = session(&mut app, "process");
-    let old = t.0.join("old");
-    std::fs::create_dir_all(&old).unwrap();
-    std::fs::write(
-        old.join("config.toml"),
-        "data_dir = 'X:\\old'\n\n[[roots]]\nname = \"Pre\"\npath = 'X:\\Pre'\nkind = \"unsorted\"\n\n[cleanup]\njunk_names = [\"Thumbs.db\"]\n\n[web]\nport = 1\n",
-    )
-    .unwrap();
-    let new_data = t.0.join("new");
-    let mut win = app.open_window(move |_, cx| ProcessScreen::new(s, cx));
-    win.draw();
-    win.read(|p, cx| {
-        assert_eq!(p.runs().len(), 1, "the demo run");
-        assert!(p.migrate_ready(cx).is_err());
-    });
-    let (cfg, newd) = (
-        old.join("config.toml").display().to_string(),
-        new_data.display().to_string(),
-    );
-    win.update(|p, _, cx| {
-        p.inputs
-            .old_config
-            .update(cx, |i, cx| i.set_text(&format!("\"{cfg}\""), cx));
-        p.inputs
-            .old_db
-            .update(cx, |i, cx| i.set_text("X:\\old\\pmm.sqlite", cx));
-        p.inputs
-            .old_data
-            .update(cx, |i, cx| i.set_text("X:\\old", cx));
-        p.inputs.new_data.update(cx, |i, cx| i.set_text(&newd, cx));
-        p.make_draft(cx);
-    });
-    let written = std::fs::read_to_string(new_data.join("pmm.toml")).unwrap();
-    assert!(
-        written.contains("web.port"),
-        "what was left behind is listed: {written}"
-    );
-    win.read(|p, cx| {
-        assert!(p.draft.as_ref().unwrap().0.contains("下書きを書きました"));
-        assert!(p.migrate_ready(cx).is_ok());
-    });
-    // a second draft never overwrites
-    win.update(|p, _, cx| p.make_draft(cx));
-    win.read(|p, _| {
-        assert!(
-            p.draft
-                .as_ref()
-                .unwrap()
-                .0
-                .contains("もうあるので書きませんでした")
-        )
-    });
 }
 
 /// The 「フォルダの役割」 screen on a session whose database got `sql` first.
@@ -2480,24 +2413,19 @@ fn the_record_reads_afresh_when_shown_again() {
 }
 
 #[test]
-fn only_the_focused_input_of_the_process_screen_is_framed() {
+fn the_name_box_of_the_people_screen_is_framed_while_it_has_the_focus() {
     let mut app = TestApp::new();
-    let (_t, s) = session(&mut app, "frames");
-    let mut win = app.open_window(move |window, cx| MainWindow::new(s, window, cx));
-    win.draw();
+    let (_t, _s, mut win) = people(&mut app, "frames", "");
     let framed = |win: &TestAppWindow<MainWindow>| {
-        win.read(|m, cx| {
-            let i = &m.process.read(cx).inputs;
-            [&i.old_config, &i.old_db, &i.old_data, &i.new_data].map(|e| e.read(cx).framed())
-        })
+        win.read(|m, cx| m.people.read(cx).filter.read(cx).framed())
     };
-    assert_eq!(framed(&win), [false; 4]);
-    win.update(|m, window, cx| {
-        let f = m.process.read(cx).inputs.old_db.focus_handle(cx);
-        window.focus(&f, cx);
-    });
+    assert!(!framed(&win));
+    win.simulate_keystrokes("/");
     win.draw();
-    assert_eq!(framed(&win), [false, true, false, false]);
+    assert!(framed(&win));
+    win.simulate_keystrokes("enter");
+    win.draw();
+    assert!(!framed(&win));
 }
 
 #[test]

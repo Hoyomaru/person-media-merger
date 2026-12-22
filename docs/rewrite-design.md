@@ -47,7 +47,7 @@
        ▼                                                       │ stderr: ログ
 ┌──────────────────── pmm-worker（Python 3.14・uv・CUDA）──────────────────┐
 │ scan / analyze / folder-stats / match-people / framegrab / thumbs / crops / │
-│ serve（顔の抽出・検索）/ migrate                                            │
+│ serve（顔の抽出・検索）/ init / demo                                        │
 └──────┬─────────────────────────────────────────────────────────────────┘
        ▼
   data_dir/  pmm.sqlite（WAL）・features/{face,dino}/*.f16・thumbs/・crops/・logs/・backups/
@@ -357,6 +357,8 @@ CREATE TABLE worker_runs (
 
 ### 2.6 現行 DB（v25）からの移行
 
+> 2026-12-17 に本番で済ませ、2026-12-22 に取り除いた（M5 の 5.3）。この節は記録。新しい data_dir は `pmm-worker init` で作る。
+
 **持ち主のこれまでの判断は引き継がない**。人物は、移行後にフォルダの構成と顔から推定し直し、持ち主が「フォルダの役割」画面で一度確かめて作る。引き継ぐのは解析の結果と切り抜きの結果だけ。
 
 | 引き継ぐもの | 理由 |
@@ -409,7 +411,7 @@ pmm-worker migrate --from <旧 pmm.sqlite> --from-data <旧 data_dir> --to-data 
 
 ## 3. 新しい設定ファイル
 
-`pmm.toml`（新 data_dir に置く。旧 `config.toml` から必要な節だけ写した下書きを `pmm-core` の `config::draft_from_old` が作り、持ち主が確かめる。「処理」画面の移行のリハーサルが、`migrate` の前に呼ぶ。`migrate` は `--config` にこの下書きを受け取る）。下書きでは、写さなかった旧キーを先頭のコメントに並べる。節は、使うコードができたときに既定値と一緒に足し、そのとき旧キーからの写し方も足す。
+`pmm.toml`（新 data_dir に置く。`pmm-worker init` が最上位フォルダだけを書いて作る。書かないキーは既定値になる）。節は、使うコードができたときに既定値と一緒に足す。
 
 ```toml
 data_dir = "D:\\pmm-data2"
@@ -501,7 +503,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `thumbs --file-ids <JSON>\|-` | 未解析のファイルのサムネだけを作る（CPU）。あるサムネは置き換えない（解析が作った動画の 3×3 は顔の切り抜きの元なので、ほかのコマで作り直さない） | NAS | thumbs/ |
 | `crops --face-ids <JSON>\|- [--size 160]` | 顔の切り抜きを `data_dir/crops/<id//1000>/<id>_<size>.jpg` に作る（元のファイルから）。解析済みのファイルの顔だけ（変わったファイルの顔は位置がわからないので `failed`） | faces, NAS | crops/ |
 | `serve` | 常駐して stdin の要求に答える（4.5 節） | faces, face シャード, persons, folders | なし |
-| `migrate ...` | 2.6 節 | 旧 DB, 旧 data_dir | 新 DB, 新 data_dir |
+| `init --person-root ... [--unsorted-root ...]` | 空のフォルダに新しい data_dir を作る（写真・動画のフォルダの中と、空でないフォルダは断る） | – | 新 DB, `pmm.toml` |
 
 **`folder-stats` の役割の推定**（現行 `people/cluster.py`・`folders.py` の考えを、フォルダの下全体に広げる）
 
@@ -540,7 +542,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 
 | t | いつ | 中身 |
 |---|---|---|
-| `hello` | 起動して DB を開いた直後に 1 回 | `cmd`, `run_id`（`migrate` は `null`）, `worker_version`, `schema_version`, `pid` |
+| `hello` | 起動して DB を開いた直後に 1 回 | `cmd`, `run_id`（`init`・`demo` は `null`）, `worker_version`, `schema_version`, `pid` |
 | `phase` | 段階が変わるとき | `id`（機械用の名前）, `label`（画面に出す日本語）, `total`（わからなければ null） |
 | `progress` | 最短 200ms おき | `phase`, `done`, `total`, `rate`（任意）, `eta_s`（任意）, `counts`（例 `{"ok":120,"error":2,"retry":1}`） |
 | `item` | エラー・警告を 1 件ずつ（成功は出さない） | `level`（`warn`/`error`）, `file_id`, `path`, `message`, `retry` |
@@ -618,7 +620,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 - GPU 枠（analyze, reembed, folder-stats, match-people, compare-models, framegrab, serve）: 同時に 1 つ
 - ファイル枠（scan と、持ち主の移動操作）: 同時に 1 つ
 - CPU 枠（thumbs, crops）: 同時に 1 つ
-- 移行（migrate）はファイル枠に入れる。持ち主の移動と取り消しは待たない: ファイル枠でワーカーが動いているか待っているあいだはボタンと小窓の `1` `2` `3` を止め、動かしているあいだはファイル枠を押さえて走査を待たせる（`pmm-worker-client` の `Queue::hold`）
+- 持ち主の移動と取り消しは待たない: ファイル枠でワーカーが動いているか待っているあいだはボタンと小窓の `1` `2` `3` を止め、動かしているあいだはファイル枠を押さえて走査を待たせる（`pmm-worker-client` の `Queue::hold`）
 - 「処理」画面に順番待ちを出し、並べ替え・取り消しできる。「全部まとめて」ボタンは scan → analyze → folder-stats → （人物の行を作る）→ match-people を続けて流す
 
 ---

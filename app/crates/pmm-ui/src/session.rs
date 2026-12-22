@@ -51,10 +51,6 @@ pub struct Parts {
     /// the screens' reads
     pub ro: Connection,
     pub dry_moves: bool,
-    /// `meta.migrated_from_v25` is set: the rehearsal's database (M1 plan 2)
-    pub migrated: bool,
-    /// the owner pressed 「実際に動かす」 on this database before (`meta.real_moves_confirmed`)
-    pub moves_confirmed: bool,
     pub unsure: Vec<Unsure>,
     pub worker: Option<WorkerCommand>,
     /// why today's backup of the database could not be made (the app opens anyway, and says so)
@@ -85,20 +81,12 @@ pub fn open(
         pmm_fs::recover_planned(&mut db, &settings).map_err(|e| e.to_string())?
     };
     let ro = pmm_db::open_read_only(&db_path).map_err(|e| e.to_string())?;
-    let migrated = pmm_db::sorting::meta(&ro, "migrated_from_v25")
-        .map_err(|e| e.to_string())?
-        .is_some();
-    let moves_confirmed = pmm_db::sorting::meta(&ro, pmm_db::sorting::REAL_MOVES_KEY)
-        .map_err(|e| e.to_string())?
-        .is_some();
     Ok(Parts {
         data_dir: data_dir.to_owned(),
         settings,
         db,
         ro,
         dry_moves,
-        migrated,
-        moves_confirmed,
         unsure,
         worker,
         backup_error,
@@ -130,8 +118,6 @@ pub enum JobKind {
     MeasureFramegrab,
     /// the frame-grab search itself (M4 plan 4.3); for now only a few images at a time, to time it
     Framegrab,
-    MigrateCheck,
-    Migrate,
     /// thumbnails of files not analysed yet, asked by the screens (design doc 6.4)
     Thumbs,
     /// sharp face crops, asked by the screens
@@ -149,18 +135,15 @@ impl JobKind {
             JobKind::CompareModels => "新旧の比較",
             JobKind::MeasureFramegrab => "切り抜き探しのしきい値を測る",
             JobKind::Framegrab => "切り抜き探し",
-            JobKind::MigrateCheck => "移行の検査（--dry-run）",
-            JobKind::Migrate => "移行",
             JobKind::Thumbs => "サムネ作り",
             JobKind::Crops => "顔の切り抜き作り",
         }
     }
 
-    /// The slot it waits for (design doc 5.4). The migration writes a new data_dir from the old files, so it
-    /// takes the file slot like the scan.
+    /// The slot it waits for (design doc 5.4).
     pub fn slot(self) -> Slot {
         match self {
-            JobKind::Scan | JobKind::MigrateCheck | JobKind::Migrate => Slot::File,
+            JobKind::Scan => Slot::File,
             JobKind::Analyze
             | JobKind::Reembed
             | JobKind::FolderStats
@@ -172,20 +155,18 @@ impl JobKind {
         }
     }
 
-    /// The pmm-worker command of a job that runs on this data_dir; `None` for the migration (its arguments
-    /// come from the 「処理」 screen).
-    pub fn command(self) -> Option<&'static str> {
+    /// Its pmm-worker command.
+    pub fn command(self) -> &'static str {
         match self {
-            JobKind::Scan => Some("scan"),
-            JobKind::Analyze => Some("analyze"),
-            JobKind::Reembed => Some("reembed"),
-            JobKind::FolderStats => Some("folder-stats"),
-            JobKind::MatchPeople => Some("match-people"),
-            JobKind::CompareModels => Some("compare-models"),
-            JobKind::MeasureFramegrab | JobKind::Framegrab => Some("framegrab"),
-            JobKind::Thumbs => Some("thumbs"),
-            JobKind::Crops => Some("crops"),
-            JobKind::MigrateCheck | JobKind::Migrate => None,
+            JobKind::Scan => "scan",
+            JobKind::Analyze => "analyze",
+            JobKind::Reembed => "reembed",
+            JobKind::FolderStats => "folder-stats",
+            JobKind::MatchPeople => "match-people",
+            JobKind::CompareModels => "compare-models",
+            JobKind::MeasureFramegrab | JobKind::Framegrab => "framegrab",
+            JobKind::Thumbs => "thumbs",
+            JobKind::Crops => "crops",
         }
     }
 }
@@ -221,7 +202,7 @@ pub const ALL_STEPS: [Step; 6] = [
 /// `<command> --data-dir <data_dir>` of `kind`, with what this app always gives it: the same from the window and
 /// from `--run-all`.
 pub fn job_args(kind: JobKind, data_dir: &Path) -> Vec<OsString> {
-    let mut args: Vec<OsString> = kind.command().into_iter().map(Into::into).collect();
+    let mut args: Vec<OsString> = vec![kind.command().into()];
     args.push("--data-dir".into());
     args.push(data_dir.into());
     if kind == JobKind::MatchPeople {
@@ -423,9 +404,6 @@ pub struct Session {
     db: Arc<Mutex<Connection>>,
     ro: Arc<Mutex<Connection>>,
     pub dry_moves: bool,
-    pub migrated: bool,
-    /// the owner said real moves are meant on the rehearsal's database
-    pub moves_confirmed: bool,
     pub index: Arc<SortIndex>,
     pub data_version: i64,
     /// changes since the last finished `match-people` (`None`: no candidates yet)
@@ -528,8 +506,6 @@ impl Session {
             db: Arc::new(Mutex::new(parts.db)),
             ro: Arc::new(Mutex::new(parts.ro)),
             dry_moves: parts.dry_moves,
-            migrated: parts.migrated,
-            moves_confirmed: parts.moves_confirmed,
             index: Arc::new(index),
             data_version,
             candidates_behind,
@@ -888,31 +864,9 @@ impl Session {
         self.ro.clone()
     }
 
-    /// Whether a move really moves files: not with `--dry-moves`, and on the rehearsal's database only once the
-    /// owner said so (M1 plan 2).
+    /// Whether a move really moves files: not with `--dry-moves`.
     pub fn moves_for_real(&self) -> bool {
-        !self.dry_moves && (!self.migrated || self.moves_confirmed)
-    }
-
-    /// 「実際に動かす」: real moves from now on, remembered in the database so later starts do not ask again.
-    pub fn confirm_real_moves(&mut self, cx: &mut Context<Self>) {
-        self.moves_confirmed = true;
-        let when = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let saved = pmm_db::sorting::set_meta(
-            &self.db.lock().unwrap(),
-            pmm_db::sorting::REAL_MOVES_KEY,
-            &when.to_string(),
-        );
-        if let Err(e) = saved {
-            self.set_note(
-                format!("「実際に動かす」を覚えられませんでした（この起動の間は動かします）: {e}"),
-                None,
-                true,
-            );
-        }
-        cx.notify();
+        !self.dry_moves
     }
 
     /// Whether 「元に戻す」 is still shown under the last move.
@@ -1287,7 +1241,7 @@ impl Session {
 
     /// Queues pmm-worker for `kind` with `args` (the command and its own arguments); it starts when its slot
     /// is free (design doc 5.4). Nothing happens when a job of `kind` already runs or waits.
-    pub fn start_job(&mut self, kind: JobKind, args: Vec<OsString>, cx: &mut Context<Self>) {
+    fn start_job(&mut self, kind: JobKind, args: Vec<OsString>, cx: &mut Context<Self>) {
         if self.queued(kind) {
             return;
         }
@@ -1303,10 +1257,8 @@ impl Session {
 
     /// Queues `kind` on this data_dir (scan, analyze, folder-stats, match-people, compare-models).
     pub fn start(&mut self, kind: JobKind, cx: &mut Context<Self>) {
-        if kind.command().is_some() {
-            let args = self.data_dir_args(kind);
-            self.start_job(kind, args, cx);
-        }
+        let args = self.data_dir_args(kind);
+        self.start_job(kind, args, cx);
     }
 
     /// Queues `reembed`, for at most `limit` files.

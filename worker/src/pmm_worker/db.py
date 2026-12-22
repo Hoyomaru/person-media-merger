@@ -1,6 +1,6 @@
 """The worker's side of the database (design doc 2 and 5). The schema's master copy is schema/pmm.sql and its versions
 belong to the Rust side (pmm-db): the worker only checks meta.schema_version and stops on a mismatch (exit code 5).
-It makes a new database only for init, migrate and demo."""
+It makes a new database only for init and demo."""
 
 import json
 import sqlite3
@@ -67,7 +67,7 @@ def face_model(conn: sqlite3.Connection) -> str:
 
 
 def set_made_face_model(conn: sqlite3.Connection, model: str) -> None:
-    """meta.face_model of a database this process is making (migrate, demo): the model of the vectors put into it. In an
+    """meta.face_model of a database this process is making (demo): the model of the vectors put into it. In an
     existing database only the app changes it."""
     conn.execute("UPDATE meta SET value = ? WHERE key = 'face_model'", (model,))
 

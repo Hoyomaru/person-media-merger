@@ -35,7 +35,7 @@ pub const ENDED_KEPT: usize = 20;
 pub enum Slot {
     /// analyze, reembed, folder-stats, match-people, compare-models, framegrab, serve
     Gpu,
-    /// scan, migrate, and the owner's moves: they write where files are
+    /// scan, and the owner's moves: they write where files are
     File,
     /// thumbs, crops
     Cpu,
@@ -49,7 +49,7 @@ impl Slot {
         match command {
             "analyze" | "reembed" | "folder-stats" | "match-people" | "compare-models"
             | "framegrab" | "serve" => Some(Slot::Gpu),
-            "scan" | "migrate" => Some(Slot::File),
+            "scan" => Some(Slot::File),
             "thumbs" | "crops" => Some(Slot::Cpu),
             _ => None,
         }

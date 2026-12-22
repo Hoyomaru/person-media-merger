@@ -4,8 +4,6 @@
 //! Defaults live in one place, schema/config_defaults.toml, built in here: a key missing from pmm.toml takes its
 //! value from there, and a key the defaults do not have is refused (a typo would otherwise be dropped silently).
 //! Every field is required when deserializing, so the tests catch a field without a default as well.
-//!
-//! [`draft_from_old`] makes a first pmm.toml from the old pmm's config.toml for the owner to check.
 
 use std::fmt;
 
@@ -610,121 +608,6 @@ fn drive_key(path: &str) -> String {
     key.split_inclusive('\\').take(n).collect()
 }
 
-/// The old pmm's sections and keys that pmm.toml keeps, as (old section, old key, new section, new key).
-/// Everything else of config.toml is dropped (design doc 3) and listed at the top of the draft.
-const CARRIED: [(&str, &str, &str, &str); 31] = [
-    ("move", "retreat_dir", "move", "retreat_dir"),
-    (
-        "move",
-        "retreat_framegrab_dirname",
-        "move",
-        "retreat_framegrab_dirname",
-    ),
-    ("cleanup", "junk_names", "move", "junk_names"),
-    (
-        "analysis",
-        "frame_interval_s",
-        "analysis",
-        "frame_interval_s",
-    ),
-    (
-        "analysis",
-        "max_frames_per_video",
-        "analysis",
-        "max_frames_per_video",
-    ),
-    ("analysis", "video_fp_points", "analysis", "video_fp_points"),
-    (
-        "analysis",
-        "video_fp_chunk_bytes",
-        "analysis",
-        "video_fp_chunk_bytes",
-    ),
-    ("analysis", "io_threads", "analysis", "io_threads"),
-    ("analysis", "decode_workers", "analysis", "decode_workers"),
-    ("analysis", "gpu_threads", "analysis", "gpu_threads"),
-    ("analysis", "use_fp16", "analysis", "use_fp16"),
-    ("scan", "exclude_dirnames", "scan", "exclude_dirnames"),
-    ("media", "image_exts", "media", "image_exts"),
-    ("media", "video_exts", "media", "video_exts"),
-    ("media", "sidecar_exts", "media", "sidecar_exts"),
-    ("people", "min_det_score", "faces", "min_det_score"),
-    ("people", "min_face_px", "faces", "min_face_px"),
-    ("people", "max_abs_yaw", "faces", "max_abs_yaw"),
-    ("people", "min_blur", "faces", "min_blur"),
-    ("people", "cluster_sim", "people", "cluster_sim"),
-    ("people", "multi_share", "people", "multi_share"),
-    ("folder", "cluster_majority", "people", "cluster_majority"),
-    ("folder", "min_faced_files", "people", "min_faced_files"),
-    // the old pmm compared folders, the new one compares persons
-    ("people", "reps_per_folder", "people", "reps_per_person"),
-    ("people", "knn_k", "people", "knn_k"),
-    (
-        "people",
-        "partners_per_folder",
-        "people",
-        "partners_per_person",
-    ),
-    ("people", "propose_threshold", "people", "propose_threshold"),
-    ("people", "review_threshold", "people", "review_threshold"),
-    ("lookup", "high", "lookup", "high"),
-    ("lookup", "mid", "lookup", "mid"),
-    ("lookup", "folder_share", "lookup", "folder_share"),
-];
-
-/// A first pmm.toml made from the old pmm's config.toml (design doc 3): the roots and the keys pmm.toml still
-/// has, the defaults for the rest, and `data_dir` set to the new one. The keys left behind are listed in a
-/// comment at the top, so the owner can see what was dropped. The result passes [`Settings::from_toml`].
-pub fn draft_from_old(old_config: &str, new_data_dir: &str) -> Result<String, ConfigError> {
-    let old: Table = old_config
-        .parse()
-        .map_err(|e: toml::de::Error| ConfigError::Syntax(e.message().to_owned()))?;
-    let mut new = Table::new();
-    new.insert("data_dir".into(), Value::String(new_data_dir.to_owned()));
-    if let Some(roots) = old.get("roots") {
-        new.insert("roots".into(), roots.clone());
-    }
-    for &(old_sec, old_key, new_sec, new_key) in &CARRIED {
-        if let Some(v) = old.get(old_sec).and_then(|s| s.get(old_key)) {
-            let sec = new
-                .entry(new_sec)
-                .or_insert_with(|| Value::Table(Table::new()));
-            if let Value::Table(t) = sec {
-                t.insert(new_key.to_owned(), v.clone());
-            }
-        }
-    }
-    let mut dropped = Vec::new();
-    for (key, value) in &old {
-        match value {
-            Value::Table(t) => {
-                for k in t.keys() {
-                    if !CARRIED.iter().any(|c| c.0 == key && c.1 == k) {
-                        dropped.push(format!("{key}.{k}"));
-                    }
-                }
-            }
-            _ if key == "roots" || key == "data_dir" => {}
-            _ => dropped.push(key.clone()),
-        }
-    }
-    let settings = Settings::from_table(new)?;
-    let mut out = String::from(
-        "# pmm.toml: made from the old pmm's config.toml by pmm-core (config::draft_from_old). Check it before use.\n",
-    );
-    if dropped.is_empty() {
-        out.push_str("# Nothing of config.toml was left behind.\n");
-    } else {
-        out.push_str("# Left behind (not used by the new pmm):\n");
-        for d in dropped {
-            out.push_str(&format!("#   {d}\n"));
-        }
-    }
-    out.push('\n');
-    out.push_str(&settings.to_toml());
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -920,60 +803,5 @@ mod tests {
             ["skip", "_ごみファイル退避", "_フレーム切り抜き退避"].map(String::from)
         );
         assert_eq!(s.root("pre").map(|r| r.kind), Some(RootKind::Unsorted));
-    }
-
-    #[test]
-    fn a_draft_from_the_old_config_keeps_what_pmm_toml_has() {
-        let old = format!(
-            "data_dir = 'D:\\old'\n{ROOTS}retreat_base = 'X:\\Media\\_r'\n\
-             [move]\nretreat_dir = ''\nretreat_dup_dirname = '_dup'\ndb_backups_keep = 3\n\
-             [cleanup]\njunk_names = ['Thumbs.db']\n\
-             [analysis]\nio_threads = 4\n\
-             [lookup]\nfolder_share = 0.5\n\
-             [people]\nmin_face_px = 64\ncluster_sim = 0.5\ntarget_dir = 'X:\\t'\n\
-             reps_per_folder = 6\npartners_per_folder = 4\nreview_threshold = 0.3\n\
-             [folder]\ncluster_majority = 0.8\n\
-             [web]\nport = 1\n"
-        );
-        let draft = draft_from_old(&old, "D:\\pmm-data2").unwrap();
-        let s = Settings::from_toml(&draft).unwrap();
-        assert_eq!(s.data_dir.as_deref(), Some("D:\\pmm-data2"));
-        assert_eq!(s.roots.len(), 2);
-        assert_eq!(s.roots[1].retreat_base, "X:\\Media\\_r");
-        assert_eq!(s.move_.junk_names, ["Thumbs.db"]);
-        assert_eq!(s.analysis.io_threads, 4);
-        assert_eq!(s.analysis.gpu_threads, 2); // a default
-        assert_eq!(s.lookup.folder_share, 0.5);
-        assert_eq!(s.faces.min_face_px, 64);
-        assert_eq!(s.people.cluster_sim, 0.5);
-        assert_eq!(s.people.cluster_majority, 0.8);
-        assert_eq!(s.people.min_faced_files, 3); // a default
-        assert_eq!(
-            (s.people.reps_per_person, s.people.partners_per_person),
-            (6, 4)
-        );
-        assert_eq!(s.people.review_threshold, 0.3);
-        assert_eq!(s.people.knn_k, 50); // a default
-        for gone in [
-            "move.retreat_dup_dirname",
-            "move.db_backups_keep",
-            "people.target_dir",
-            "web.port",
-        ] {
-            assert!(draft.contains(&format!("#   {gone}\n")), "{gone}: {draft}");
-        }
-        assert!(!draft.contains("#   move.retreat_dir\n"));
-    }
-
-    #[test]
-    fn a_draft_of_a_broken_old_config_says_why() {
-        assert!(matches!(
-            draft_from_old("[[roots]]\nname = 'a'", "D:\\x"),
-            Err(ConfigError::Type(_))
-        ));
-        assert!(matches!(
-            draft_from_old("= 1", "D:\\x"),
-            Err(ConfigError::Syntax(_))
-        ));
     }
 }

@@ -97,9 +97,6 @@ pub fn run_all(data_dir: &Path, worker: &WorkerCommand) -> Result<RunAll, String
         let label = step.label();
         let ended = match step {
             Step::Job(kind) => {
-                if kind.command().is_none() {
-                    continue;
-                }
                 let mut cmd = Command::new(&worker.program);
                 cmd.args(&worker.args).args(job_args(kind, data_dir));
                 let opts = Options {

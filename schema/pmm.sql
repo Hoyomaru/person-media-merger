@@ -1,6 +1,6 @@
 -- The pmm database schema: the one master copy (design doc 2.3; the statements are as written there).
 -- pmm-db (Rust) runs it with include_str! and owns every later version change; pmm-worker (Python) runs it only
--- to make a new database (migrate, demo) and otherwise stops if meta.schema_version differs (exit code 5).
+-- to make a new database (init, demo) and otherwise stops if meta.schema_version differs (exit code 5).
 -- Change it only together with schema_version and an upgrade step in pmm-db, and update
 -- tests/golden/schema_objects.json (both the Rust and the Python test compare against it). Each version as it was
 -- is kept in app/crates/pmm-db/tests/fixtures/schema_v{N}.sql, for the upgrade tests.
@@ -11,13 +11,14 @@ CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
--- keys: schema_version='4' (2: person_reps, 3: face_vecs and frame_vecs, 4: framegrab_checked.kind), migrated_from_v25 (JSON: the old DB's path, size, mtime and row counts per table),
---       real_moves_confirmed (seconds since 1970: the owner pressed 「実際に動かす」 on the migrated DB),
+-- keys: schema_version='4' (2: person_reps, 3: face_vecs and frame_vecs, 4: framegrab_checked.kind),
+--       migrated_from_v25, real_moves_confirmed (of a DB made from the old pmm's; nothing reads them any more),
 --       data_version (a number: +1 on every change that makes the candidates stale; design doc 6.4),
 --       video_fp_settings (JSON: the [analysis] settings the video fingerprints were taken with; written by scan),
 --       face_model ('buffalo_l' or 'face_kprpe': whose face vectors the candidates are made from. Vectors of two
 --       models cannot be compared. 'buffalo_l': faces.emb_*, 'face_kprpe': face_vecs. Only the app changes it;
---       migrate and demo set it in the database they make, to the model of the vectors they put there)
+--       demo sets it in the database it makes, to the model of the vectors it puts there),
+--       demo (this is pmm-worker demo's made-up data: serve finds the drawn faces without the models)
 
 -- ===== the analysis core (compatible with the old pmm; ids are carried over as they are) =====
 CREATE TABLE files (
@@ -246,7 +247,7 @@ CREATE INDEX idx_move_log_dst   ON move_log(dst);
 
 CREATE TABLE worker_runs (
     id          INTEGER PRIMARY KEY,
-    command     TEXT NOT NULL,             -- 'scan','analyze','folder-stats','match-people','framegrab','migrate' ...
+    command     TEXT NOT NULL,             -- 'scan','analyze','folder-stats','match-people','framegrab','init' ...
     args_json   TEXT NOT NULL,
     started_at  TEXT NOT NULL,
     finished_at TEXT NULL,

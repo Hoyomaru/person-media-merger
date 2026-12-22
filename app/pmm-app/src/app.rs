@@ -1,7 +1,7 @@
 //! `pmm --data-dir DIR`: the app itself (M1 plan 1.15, 1.16). The main window and the watch window share one
 //! session (design doc 6.3); closing the main window ends the app.
 //!
-//! `--dry-moves` plans moves without moving anything (the rehearsal's database, M1 plan 2). `--worker EXE`
+//! `--dry-moves` plans moves without moving anything. `--worker EXE`
 //! names pmm-worker; without it the repository's `worker\.venv\Scripts\pmm-worker.exe` is looked for above the
 //! executable and the current folder. Window positions go to `%APPDATA%\pmm\window.json`, or `--window-store`.
 

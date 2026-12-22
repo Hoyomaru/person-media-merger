@@ -461,7 +461,7 @@ def _classify_sidecars(run: _Run, root: Root) -> None:
 
 
 def fp_settings_json(settings: Settings) -> str:
-    """meta.video_fp_settings for these settings, spelled as the old pmm's fpsettings did (migrate copies its value)."""
+    """meta.video_fp_settings for these settings, spelled as the old pmm's fpsettings did (the database's first value came from it)."""
     return json.dumps({"points": list(settings.video_fp_points), "chunk_bytes": settings.video_fp_chunk_bytes})
 
 
