@@ -12,7 +12,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 
 use pmm_core::config::Settings;
 use pmm_core::paths::path_key;
@@ -170,7 +170,9 @@ pub fn undo(
         return Err(UndoError::Blocked(later));
     }
     if let Some((last, ..)) = steps.last() {
-        log::set_state(conn, *last, "undo_failed", Some(UNDOING))?;
+        log::write(conn, |tx| {
+            log::set_state(tx, *last, "undo_failed", Some(UNDOING))
+        })?;
     }
     for (i, (id, _, step)) in steps.iter().enumerate().rev() {
         let r = match undo_step(settings, step) {
@@ -184,18 +186,19 @@ pub fn undo(
             }
             Err(StepError::Unknown { why, .. }) => Err(why),
         };
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match &r {
-            Ok(()) => {
-                log::set_state(&tx, *id, "undone", None)?;
-                log::after_undone(&tx, settings, step)?;
+        log::write(conn, |tx| {
+            match &r {
+                Ok(()) => {
+                    log::set_state(tx, *id, "undone", None)?;
+                    log::after_undone(tx, settings, step)?;
+                }
+                Err(e) => log::set_state(tx, *id, "undo_failed", Some(e))?,
             }
-            Err(e) => log::set_state(&tx, *id, "undo_failed", Some(e))?,
-        }
-        if let Some(next) = i.checked_sub(1) {
-            log::set_state(&tx, steps[next].0, "undo_failed", Some(UNDOING))?;
-        }
-        tx.commit()?;
+            if let Some(next) = i.checked_sub(1) {
+                log::set_state(tx, steps[next].0, "undo_failed", Some(UNDOING))?;
+            }
+            Ok(())
+        })?;
         match r {
             Ok(()) => report.undone += 1,
             Err(e) => report.failed.push(failure(step, &e)),

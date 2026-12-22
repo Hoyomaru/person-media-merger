@@ -827,6 +827,64 @@ fn an_undo_stops_where_the_disk_goes_away_and_goes_on_later() {
     assert_eq!(env.place(y).1, r"a\y.jpg");
 }
 
+// ----- another process writes the database -----
+
+/// Another connection takes the database's write lock as soon as row `id` is `state`, and keeps it for longer than
+/// this connection waits at a time.
+fn hold_the_database_when(env: &Env, id: i64, state: &'static str) -> std::thread::JoinHandle<()> {
+    env.conn
+        .busy_timeout(std::time::Duration::from_millis(20))
+        .unwrap();
+    let path = env.dir.join("pmm.sqlite");
+    let (ready, wait) = std::sync::mpsc::channel();
+    let t = std::thread::spawn(move || {
+        let c = Connection::open(path).unwrap();
+        c.busy_timeout(std::time::Duration::from_secs(20)).unwrap();
+        ready.send(()).unwrap();
+        loop {
+            c.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let now: Option<String> = c
+                .query_row("SELECT state FROM move_log WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .ok();
+            if now.as_deref() == Some(state) {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                c.execute_batch("COMMIT").unwrap();
+                return;
+            }
+            c.execute_batch("COMMIT").unwrap();
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    });
+    wait.recv().unwrap();
+    t
+}
+
+#[test]
+fn a_move_and_its_undo_wait_for_a_database_held_by_another() {
+    let mut env = Env::new();
+    let items: Vec<Item> = (0..60)
+        .map(|i| {
+            let id = env.file(&format!(r"pre\a\{i}.jpg"), "x");
+            env.item(Some(id), &format!(r"pre\a\{i}.jpg"), r"person\Alice")
+        })
+        .collect();
+    let t = hold_the_database_when(&env, 3, "done");
+    let r = env.move_items(&items);
+    t.join().unwrap();
+    assert_eq!((r.moved, r.failed.len()), (60, 0));
+    let batch = r.batch.unwrap();
+    assert!(env.states(batch).iter().all(|s| s == "done"));
+
+    let last = *env.row_ids(batch).last().unwrap();
+    let t = hold_the_database_when(&env, last, "undone");
+    let r = pmm_fs::undo(&mut env.conn, &env.settings, batch).unwrap();
+    t.join().unwrap();
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    assert!(env.states(batch).iter().all(|s| s == "undone"));
+}
+
 // ----- M3 3.5 whole folders -----
 
 impl Env {

@@ -508,12 +508,12 @@ fn part(
     let other = moved_by_merges(conn, settings, Some(batch))?;
     let back: Vec<i64> = away.into_iter().filter(|p| !other.contains(p)).collect();
     if !back.is_empty() {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for p in &back {
-            tx.execute("UPDATE persons SET merged_into = NULL WHERE id = ?1", [p])?;
-        }
-        pmm_db::bump_data_version(&tx)?;
-        tx.commit()?;
+        pmm_fs::write(conn, |tx| {
+            for p in &back {
+                tx.execute("UPDATE persons SET merged_into = NULL WHERE id = ?1", [p])?;
+            }
+            pmm_db::bump_data_version(tx).map(|_| ())
+        })?;
     }
     Ok(back)
 }
