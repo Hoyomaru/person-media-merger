@@ -14,8 +14,8 @@
 | [rewrite-m0-plan.md](rewrite-m0-plan.md)・[rewrite-m0-result.md](rewrite-m0-result.md) | GPUI が使えるかを試作で確かめた計画と結果 |
 | [rewrite-m1-plan.md](rewrite-m1-plan.md) | 走査・小窓・基本の移動・記録（済み） |
 | [rewrite-m2-plan.md](rewrite-m2-plan.md) | 解析・役割・候補・振り分け画面と、本番の切り替え（済み） |
-| [rewrite-m3-plan.md](rewrite-m3-plan.md) | 人物・統合候補・混入候補（残りは持ち主の確かめ 3.13） |
-| [rewrite-m4-plan.md](rewrite-m4-plan.md) | 切り抜きと検索（残りは持ち主の確かめ 4.13〜4.15） |
-| [rewrite-m5-plan.md](rewrite-m5-plan.md) | 旧 pmm・移行・古いモデルと特徴の片付け（作業中） |
+| [rewrite-m3-plan.md](rewrite-m3-plan.md) | 人物・統合候補・混入候補（済み） |
+| [rewrite-m4-plan.md](rewrite-m4-plan.md) | 切り抜きと検索（済み） |
+| [rewrite-m5-plan.md](rewrite-m5-plan.md) | 旧 pmm・移行・古いモデルと特徴の片付け（済み） |
 
 作り直す前の pmm の文書とコードは、タグ `v25-final` にあります。
