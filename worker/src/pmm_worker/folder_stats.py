@@ -19,8 +19,8 @@ Distinct people: each person below has the unit mean of its largest group of fac
 `cluster_sim` alike or more are the same person (a person's folder split into subfolders by event stays a person).
 
 The statistics and roles are worked out in memory and written in one transaction at the end: a cancelled run
-writes nothing. Only the estimated rows' roles are written, and only while they are still estimated (the owner
-may decide one while this runs).
+writes nothing. Only the estimated rows' roles are written. The owner may decide one while this runs: the roles are
+read again when writing, and the estimate is made again from what the owner decided.
 """
 
 import json
@@ -235,19 +235,45 @@ def folder_stats(
         tree_rows[node.id] = rows
         node.stats.n_tree = node.stats.n_direct + sum(c.stats.n_tree for c in node.children)
         _group_stats(node.stats, faces, rows, settings.people)
-        node.guess = (node.role, 0) if node.owner else _guess(node, settings.people)
         emit.progress("folder_stats", i, len(every), force=i == len(every))
-    for top in tops:
-        _decide(top, False)
-    cancel.check()
-    _write(conn, every)
+    # the owner may have decided roles since they were read: the estimate follows them, those below included
+    _estimate(every, tops, settings.people)
+    while True:
+        cancel.check()
+        if _write(conn, every):
+            break
+        _estimate(every, tops, settings.people)
     return _report(conn, person_roots)
 
 
-def _write(conn: sqlite3.Connection, nodes: list[Node]) -> None:
+def _estimate(nodes: list[Node], tops: list[Node], people: People) -> None:
+    """Every folder's role from the statistics and the owner's roles."""
+    for node in sorted(nodes, key=lambda n: -_depth(n.rel_dir)):  # children first
+        node.guess = (node.role, 0) if node.owner else _guess(node, people)
+    for top in tops:
+        _decide(top, False)
+
+
+def _take_owner_roles(conn: sqlite3.Connection, nodes: list[Node]) -> bool:
+    """Bring the nodes in line with the roles in the database that are the owner's. True: one changed."""
+    owned = dict(conn.execute("SELECT id, role FROM folders WHERE role_source='owner'"))
+    changed = False
+    for n in nodes:
+        role = owned.get(n.id)
+        if role is not None and (not n.owner or n.role != role):
+            n.owner, n.role, changed = True, role, True
+    return changed
+
+
+def _write(conn: sqlite3.Connection, nodes: list[Node]) -> bool:
+    """Write the statistics and the estimated roles. False: the owner decided a role meanwhile (`nodes` have it now),
+    nothing was written, and the estimate is to be made again."""
     now = datetime.now().isoformat(timespec="seconds")
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if _take_owner_roles(conn, nodes):
+            conn.execute("ROLLBACK")
+            return False
         for n in nodes:
             st = n.stats
             conn.execute(
@@ -274,6 +300,7 @@ def _write(conn: sqlite3.Connection, nodes: list[Node]) -> None:
     except BaseException:
         conn.execute("ROLLBACK")
         raise
+    return True
 
 
 def _report(conn: sqlite3.Connection, person_roots: list[str]) -> FolderStatsReport:

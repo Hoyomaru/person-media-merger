@@ -1007,7 +1007,15 @@ impl Session {
             let mut conn = db.lock().unwrap();
             let side = pmm_db::sorting::sidecars(&conn, &files).map_err(|e| e.to_string())?;
             let items = match &target {
-                Target::Person(p) => index.sort_items(&files, *p, &side)?,
+                Target::Person(p) => {
+                    let items = index.sort_items(&files, *p, &side)?;
+                    if let Some(p) = index.person(*p)
+                        && let Some(dest) = &p.dest
+                    {
+                        people::check_home(&p.name, dest)?;
+                    }
+                    items
+                }
                 Target::New { root, rel } => {
                     let base = index
                         .root_path(root)

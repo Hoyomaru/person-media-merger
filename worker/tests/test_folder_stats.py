@@ -219,6 +219,28 @@ def test_a_second_run_keeps_what_the_owner_decided_since(env):
     }
 
 
+def test_a_role_decided_while_it_runs_leads_the_estimate_below(env, monkeypatch):
+    build_tree(env)
+    env.run()
+    assert env.roles()["男優\\国内\\C"] == ("person", 0)
+    real, calls = folder_stats._write, []
+
+    def write(conn, nodes):
+        if not calls:  # as the app does on `G`: the folder, and what is below it
+            env.own("男優\\国内", "group")
+            conn.execute("UPDATE folders SET role='content' WHERE rel_dir LIKE '男優\\国内\\%'")
+        calls.append(1)
+        return real(conn, nodes)
+
+    monkeypatch.setattr(folder_stats, "_write", write)
+    env.run()
+    roles = env.roles()
+    assert roles["男優\\国内"] == ("group", 0)
+    assert roles["男優\\国内\\C"] == roles["男優\\国内\\D"] == ("content", 0)
+    assert roles["男優"] == ("person", 0)  # only E is left as a person below it
+    assert len(calls) == 2
+
+
 def test_owner_rows_above_lead_the_estimate_below(env):
     for i in range(4):
         env.file(f"P\\p{i}.jpg", "P")
