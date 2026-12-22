@@ -277,10 +277,11 @@ def _framegrab(ctx: Context) -> dict[str, Any]:
 
 
 def _serve(ctx: Context) -> dict[str, Any]:
-    from pmm_worker import serve  # numpy (the models only once a request needs them)
+    from pmm_worker import demo_faces, serve  # numpy, OpenCV (the models only once a request needs them)
     from pmm_worker.cancel import stdin_lines
 
-    server = serve.Server(ctx.conn, config.load(ctx.config), ctx.data_dir)
+    loader = demo_faces.load_models if demo_faces.is_demo(ctx.conn) else serve.load_models
+    server = serve.Server(ctx.conn, config.load(ctx.config), ctx.data_dir, loader)
     return serve.serve(server, stdin_lines(), ctx.emit)
 
 

@@ -1,7 +1,7 @@
 //! The M3 run-through (M3 plan 3.12 and chapter 5, with 切り抜き of M4 plan 4.8) on the demo `pmm-worker demo`
 //! makes: the real worker makes the candidates, the keys decide about them on the main window's screens, everything
-//! is undone newest first, and the folder tree and the database are as they were. Made-up data only, in a temporary
-//! folder.
+//! is undone newest first, and the folder tree and the database are as they were. Then 検索 (M4 plan 4.12): the real
+//! `serve` finds the faces the demo draws. Made-up data only, in a temporary folder.
 //!
 //! It needs `worker\.venv` (scripts\setup_env.ps1), as scripts\check.ps1 does. No GPU and no models.
 
@@ -12,14 +12,14 @@ use std::process::Command;
 use gpui::{AppContext, TestApp, TestAppWindow};
 use rusqlite::Connection;
 
-use crate::main_window::MainWindow;
+use crate::main_window::{MainWindow, Screen};
 use crate::record::in_effect;
 use crate::screen_tests::{click_files, listed, note, odd, press, two};
-use crate::session::{self, Session};
+use crate::session::{self, Session, WorkerCommand};
 use crate::test_support::Temp;
 use crate::text_input::bind_keys;
 
-fn worker(args: &[&str]) {
+fn worker_exe() -> PathBuf {
     let exe = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..\\..\\..\\worker\\.venv\\Scripts\\pmm-worker.exe");
     assert!(
@@ -27,6 +27,11 @@ fn worker(args: &[&str]) {
         "{} がありません。先に pwsh -File scripts\\setup_env.ps1 を実行してください",
         exe.display()
     );
+    exe
+}
+
+fn worker(args: &[&str]) {
+    let exe = worker_exe();
     let got = Command::new(exe).args(args).output().unwrap();
     assert!(
         got.status.success(),
@@ -253,4 +258,76 @@ fn the_demo_is_decided_by_keys_and_undone_to_what_it_was() {
     for (b, a) in before.1.iter().zip(&after.1) {
         assert_eq!(a, b);
     }
+
+    // 検索: the real worker from here on
+    app.update(|cx| {
+        s.update(cx, |s, cx| {
+            s.worker = Some(WorkerCommand {
+                program: worker_exe(),
+                args: Vec::new(),
+            });
+            s.reload(cx);
+        })
+    });
+    let give = |app: &mut TestApp, win: &mut TestAppWindow<MainWindow>, path: PathBuf| {
+        win.update(|m, _, cx| m.search.update(cx, |s, cx| s.give_files(&[path], cx)));
+        app.run_until_parked();
+        win.draw();
+    };
+    let person = |name: &str| -> i64 {
+        db.query_row("SELECT id FROM persons WHERE name = ?1", [name], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    // the faces found and the chosen one, the most alike person, and the files
+    let seen = |win: &TestAppWindow<MainWindow>| {
+        win.read(|m, cx| {
+            let s = m.search.read(cx);
+            assert_eq!((s.doing(), s.error()), (None, None));
+            let first = s.persons().first().map(|p| p.person_id);
+            (s.faces(), first, s.grid.read(cx).items())
+        })
+    };
+    press(&mut app, &mut win, "ctrl-7");
+    // one face, of a picture that is there twice: both come first
+    give(
+        &mut app,
+        &mut win,
+        base.join("アイドル\\グループA\\山田花子\\IMG_1001.jpg"),
+    );
+    let (faces, first, files) = seen(&win);
+    assert_eq!(
+        (faces, first),
+        ((Some(1), Some(0)), Some(person("山田花子")))
+    );
+    let mut same = [file("IMG_1001.jpg"), file("IMG_1001 のコピー.jpg")].map(|f| f as u32);
+    same.sort();
+    assert_eq!(files[..2], same);
+    assert!(files.len() > 4, "and others of the person: {files:?}");
+    // two faces: one of each
+    give(&mut app, &mut win, base.join("集合写真\\集合_0004.jpg"));
+    assert_eq!(seen(&win).0, (Some(2), None));
+    let mut two = Vec::new();
+    for _ in 0..2 {
+        press(&mut app, &mut win, "right");
+        two.extend(seen(&win).1);
+    }
+    two.sort();
+    let mut both = ["鈴木あや", "高橋りな"].map(person);
+    both.sort();
+    assert_eq!(two, both);
+    // a video
+    give(
+        &mut app,
+        &mut win,
+        t.nas().join("Pre\\2024-05 撮影\\MOV_0107.mp4"),
+    );
+    assert_eq!(seen(&win).1, Some(person("山田花子")));
+    press(&mut app, &mut win, "enter");
+    win.read(|m, _| assert_eq!(m.screen, Screen::People));
+    assert_eq!(listed(&win).1.as_deref(), Some("山田花子"));
+    let left = std::fs::read_dir(t.data().join(crate::search::TMP_DIR)).unwrap();
+    assert_eq!(left.count(), 0, "no copy is left");
+    assert!(tree(&t.nas()) == before.0, "nothing given is changed");
 }
