@@ -9,6 +9,7 @@ pub mod large;
 pub mod main_window;
 pub mod measured;
 pub mod merge_box;
+pub mod nightly;
 pub mod outliers;
 pub mod pairs;
 pub mod people;

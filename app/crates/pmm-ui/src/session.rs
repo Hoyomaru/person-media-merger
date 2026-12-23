@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use gpui::{Context, Task};
 use rusqlite::Connection;
 
+use crate::nightly::Nightly;
 use pmm_core::config::Settings;
 use pmm_domain::people::{self, TakeOut};
 use pmm_domain::sorting::{SortIndex, View};
@@ -153,6 +154,10 @@ impl SwapGuard {
     pub fn holds(&self) -> bool {
         self.swapped.is_some_and(|at| at.elapsed() < SWAP_HELD)
     }
+}
+
+fn last_scan(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    Ok(pmm_db::reads::last_done_run(conn, "scan")?.map(|r| r.started_at))
 }
 
 /// The persons on `1` `2` `3`.
@@ -470,6 +475,12 @@ pub struct Session {
     pub data_version: i64,
     /// changes since the last finished `match-people` (`None`: no candidates yet)
     pub candidates_behind: Option<i64>,
+    /// how the last nightly run went
+    pub nightly: Option<Nightly>,
+    /// when the last scan that ended well began: a night passed over before it no longer matters
+    last_scan: Option<String>,
+    /// the `at` of the night the owner closed the notice of, until the app is closed
+    nightly_closed: Option<String>,
     /// raised whenever the database may have changed: the screens read again when it moves
     pub generation: u64,
     pub note: Option<Note>,
@@ -535,6 +546,8 @@ impl Session {
         let index = SortIndex::load(&parts.ro, &parts.settings);
         let data_version = pmm_db::data_version(&parts.ro).unwrap_or(0);
         let candidates_behind = pmm_db::reads::candidates_behind(&parts.ro).ok().flatten();
+        let last_scan = last_scan(&parts.ro).ok().flatten();
+        let nightly = Nightly::read(&parts.data_dir);
         let (index, error) = match index {
             Ok(i) => (i, None),
             Err(e) => (SortIndex::default(), Some(format!("DB を読めません: {e}"))),
@@ -542,7 +555,11 @@ impl Session {
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(DATA_POLL).await;
-                if this.update(cx, |s, cx| s.check_data_version(cx)).is_err() {
+                let looked = this.update(cx, |s, cx| {
+                    s.check_data_version(cx);
+                    s.check_nightly(cx);
+                });
+                if looked.is_err() {
                     break;
                 }
             }
@@ -572,6 +589,9 @@ impl Session {
             index: Arc::new(index),
             data_version,
             candidates_behind,
+            nightly,
+            last_scan,
+            nightly_closed: None,
             generation: 0,
             note: parts.backup_error.map(|text| Note {
                 text,
@@ -966,6 +986,29 @@ impl Session {
             .map(|n| format!("候補が古い（{n} 回変わったあと）"))
     }
 
+    /// The app may have been open all night: looks at how the nightly run went again.
+    fn check_nightly(&mut self, cx: &mut Context<Self>) {
+        let now = Nightly::read(&self.data_dir);
+        if now.is_some() && now != self.nightly {
+            self.nightly = now;
+            cx.notify();
+        }
+    }
+
+    /// The last night was passed over or stopped, and nothing was scanned since (nor is being).
+    pub fn nightly_notice(&self) -> Option<String> {
+        let n = self.nightly.as_ref().filter(|n| !n.went_well())?;
+        let since = self.last_scan.as_ref().is_some_and(|scan| *scan > n.at);
+        let closed = self.nightly_closed.as_ref() == Some(&n.at);
+        let running = self.chain.as_ref().is_some_and(Chain::running);
+        (!since && !closed && !running).then(|| n.line())
+    }
+
+    pub fn close_nightly_notice(&mut self, cx: &mut Context<Self>) {
+        self.nightly_closed = self.nightly.as_ref().map(|n| n.at.clone());
+        cx.notify();
+    }
+
     /// Says why `1` `2` `3` did nothing ([`SwapGuard`]).
     pub fn say_swapped(&mut self, cx: &mut Context<Self>) {
         let text = "候補が新しくなりました。確かめてから、もう一度押してください";
@@ -990,16 +1033,19 @@ impl Session {
             let unsure = count.then(|| pmm_fs::unsettled(&conn)).transpose()?;
             let v = pmm_db::data_version(&conn)?;
             let behind = pmm_db::reads::candidates_behind(&conn)?;
-            Ok::<_, rusqlite::Error>((SortIndex::load(&conn, &settings)?, v, behind, unsure))
+            let scan = last_scan(&conn)?;
+            let index = SortIndex::load(&conn, &settings)?;
+            Ok::<_, rusqlite::Error>((index, v, behind, unsure, scan))
         });
         cx.spawn(async move |this, cx| {
             let got = read.await;
             let _ = this.update(cx, |s, cx| {
                 match got {
-                    Ok((index, v, behind, unsure)) => {
+                    Ok((index, v, behind, unsure, scan)) => {
                         s.index = Arc::new(index);
                         s.data_version = v;
                         s.candidates_behind = behind;
+                        s.last_scan = scan;
                         s.unsure = unsure.unwrap_or(s.unsure);
                     }
                     Err(e) => s.error = Some(format!("DB を読めません: {e}")),
