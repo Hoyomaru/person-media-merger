@@ -13,7 +13,8 @@ reference and gets no candidate.
 - the files to sort: the photos and videos in the `unsorted` roots and under `sort` folders the owner no longer has
   to check (`needs_check=0`: a folder still to be checked may be a group to keep, #26).
 - for each file to sort, the top 3 persons: first each person that has a file of the same content (`full_hash` or
-  `fp`) as `via='same_content'` with score 1.0, then the persons its faces are nearest (`file_top_people`).
+  `fp`) as `via='same_content'` with score 1.0, then the persons its faces are nearest, by points
+  (`file_people_by_points`: how alike, and how far ahead of the next person).
 - with `scene`, an analysed file without a face to compare gets, in the place of the latter, the persons one of whose
   pictures or video frames is nearest any of its own (SigLIP2), as `via='scene'`: at least `[lookup] scene_min` alike.
   Its q_face_id and ref_face_id are the most alike pair of `frames.id`. A hint only: wrong too often to count as a face.
@@ -53,7 +54,7 @@ from pmm_worker.cancel import CancelWatch
 from pmm_worker.config import Settings
 from pmm_worker.people.cluster import condense_videos, group_faces, pick_reps
 from pmm_worker.people.faces import FaceSet, face_kind, load_faces, open_store
-from pmm_worker.people.match import file_top_people
+from pmm_worker.people.match import file_people_by_points, file_top_people
 from pmm_worker.people.outliers import Limits, find_outliers
 from pmm_worker.people.pairs import Unit, person_pairs
 from pmm_worker.people.scenes import load_scenes
@@ -382,16 +383,18 @@ def _pre(
     index = {p: i for i, p in enumerate(persons)}
     emit.phase("match", "候補を探す", len(qry))
     exclude = {(f, index[p]) for f, p in not_member if p in index}
-    exclude |= {(f, index[p]) for f, ps in same.items() for p in ps if p in index}
-    top = file_top_people(
+    holders = {(f, index[p]) for f, ps in same.items() for p in ps if p in index}
+    top = file_people_by_points(
         qry.vecs,
         qry.file_ids,
         ref.vecs,
         np.array([index[files.ref_person[int(f)]] for f in ref.file_ids.tolist()], np.int64),
+        files.videos,
         top=TOP,
         k=NEIGHBOURS,
         use_gpu=use_gpu,
         exclude=exclude,
+        leave_out=holders,
     )
     emit.progress("match", len(qry), len(qry), force=True)
     cancel.check()
