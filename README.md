@@ -91,7 +91,7 @@ powershell -ExecutionPolicy Bypass -File <入れる先>\scripts\register_nightly
 
 - 毎晩の取り込みは、「全部まとめて」を窓を出さずに流します。ファイルは動きません
 - ログオン中だけ動きます。PC が止まっている夜と、アプリが開いている夜は飛ばします。長くても 12 時間で止まり、次の夜に続きから進みます
-- 記録は `<data_dir>\logs\run-all.log`、最後の結果は `<data_dir>\logs\nightly.json` にあります。止まったときは画面にメッセージが出ます
+- 記録は `<data_dir>\logs\run-all.log`、最後の結果は `<data_dir>\logs\nightly.json` にあります。止まったときは画面にメッセージが出ます。飛ばした夜と止まった夜は、アプリの上にも出ます
 - 外すときは `<入れる先>\scripts\register_nightly_app.ps1 -Remove`
 
 ## 使い方

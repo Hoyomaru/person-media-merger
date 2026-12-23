@@ -183,6 +183,8 @@ impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
         let dry = s.dry_moves;
+        let nightly = s.nightly_notice();
+        let can_run = s.worker.is_some();
         let mut band: Vec<String> = s.running_jobs().map(|j| job_lines(j).join("　")).collect();
         if let Some(c) = s.chain.as_ref().filter(|c| c.running()) {
             band.insert(0, format!("{} {}/{}", c.title, c.at + 1, c.steps.len()));
@@ -226,6 +228,37 @@ impl Render for MainWindow {
                 d.child(div().px_2().py_1().text_sm().bg(gpui::rgb(0x3e2f10)).text_color(theme::warn()).child(
                     "--dry-moves: ファイルは動かしません。移動は計画を出すだけで、記録にも書きません",
                 ))
+            })
+            .when_some(nightly, |d, line| {
+                d.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .bg(theme::panel())
+                        .text_sm()
+                        .text_color(theme::warn())
+                        .child(line)
+                        .child(theme::button(
+                            "nightly-run",
+                            "いま全部まとめて流す",
+                            can_run,
+                            cx.listener(|this, _, _, cx| {
+                                this.session.update(cx, |s, cx| s.start_all(cx))
+                            }),
+                        ))
+                        .child(theme::button(
+                            "nightly-close",
+                            "閉じる",
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.session.update(cx, |s, cx| s.close_nightly_notice(cx))
+                            }),
+                        )),
+                )
             })
             .child(
                 div()

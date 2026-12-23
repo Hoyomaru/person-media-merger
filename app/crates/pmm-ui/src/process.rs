@@ -315,6 +315,7 @@ impl Render for ProcessScreen {
         let can_retry = !no_worker && !s.queued(JobKind::RetryErrors);
         let failed_files = self.failed_files;
         let error = s.error.clone();
+        let nightly = s.nightly.as_ref().map(|n| (n.line(), n.went_well()));
         let stale = s.stale_candidates();
         let section = |title: &'static str| {
             div()
@@ -419,6 +420,14 @@ impl Render for ProcessScreen {
                                 }),
                             )),
                     )
+                    .when_some(nightly, |d, (line, well)| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(if well { theme::dim() } else { theme::warn() })
+                                .child(line),
+                        )
+                    })
                     .when_some(chain, |d, (line, bad)| {
                         d.child(
                             div()

@@ -641,6 +641,54 @@ fn all_at_once_runs_every_step_in_turn() {
 }
 
 #[test]
+fn a_night_passed_over_is_told_until_a_scan_or_the_owner_closes_it() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "nightly");
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| MainWindow::new(s2, window, cx));
+    let notice = |app: &TestApp| app.read(|cx| s.read(cx).nightly_notice());
+    assert_eq!(notice(&app), None, "no nightly run at all");
+
+    // the app is open when the night comes
+    let night = |app: &mut TestApp, day: u32, status: &str| {
+        let path = crate::nightly::path(&t.data());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = format!(
+            r#"{{"at": "2026-12-{day}T03:00:05", "status": "{status}", "exit_code": 0, "note": "x"}}"#
+        );
+        std::fs::write(path, text).unwrap();
+        app.advance_clock(crate::session::DATA_POLL);
+        app.run_until_parked();
+    };
+    night(&mut app, 21, "skipped");
+    let line = notice(&app).unwrap();
+    assert!(line.starts_with("12-21 03:00") && line.contains("飛ばしました"));
+    win.draw();
+    app.update(|cx| s.update(cx, |s, cx| s.close_nightly_notice(cx)));
+    assert_eq!(notice(&app), None);
+
+    // closed for that night only; a scan since then ends it, one before does not
+    night(&mut app, 22, "skipped");
+    let scan = |app: &mut TestApp, at: &str| {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute(
+            "INSERT INTO worker_runs (command, args_json, started_at, status) VALUES ('scan', '{}', ?1, 'done')",
+            [at],
+        )
+        .unwrap();
+        app.update(|cx| s.update(cx, |s, cx| s.reload(cx)));
+        app.run_until_parked();
+    };
+    scan(&mut app, "2026-12-21T20:00:00.000");
+    assert!(notice(&app).is_some());
+    scan(&mut app, "2026-12-22T08:00:00.000");
+    assert_eq!(notice(&app), None);
+
+    night(&mut app, 23, "ok");
+    assert_eq!(notice(&app), None);
+}
+
+#[test]
 fn all_at_once_stops_where_a_step_failed() {
     let mut app = TestApp::new();
     let (t, s, mut win) = process_on_fake(&mut app, "all-failed");
