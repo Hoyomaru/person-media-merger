@@ -137,6 +137,21 @@ pub fn build(ix: &SortIndex, rest: bool) -> Built {
     }
 }
 
+/// Why a file could not be analysed, for the owner: the worker's words, the common ones in Japanese.
+pub fn why_failed(reason: &str) -> String {
+    match reason {
+        "" => "理由は残っていません".into(),
+        "empty file" => "中身が空です（0 バイト）".into(),
+        "no frames decoded" => "動画のコマを 1 つも読めません".into(),
+        "decoder process crashed" => "読み取りの途中で落ちます".into(),
+        r if r.starts_with("image decode failed") => format!("画像として読めません（{r}）"),
+        r => r.to_owned(),
+    }
+}
+
+/// How many files the right side says the reason of.
+const FAILED_SHOWN: usize = 3;
+
 pub struct SortScreen {
     session: Entity<Session>,
     pub tree: Entity<Tree>,
@@ -347,6 +362,8 @@ impl SortScreen {
             .map(|&f| {
                 let (text, color) = if index.is_skipped(f) {
                     ("見送り", theme::warn())
+                } else if index.failure(f).is_some() {
+                    ("解析できない", theme::bad())
                 } else if !index.analysed(f) {
                     ("未解析", theme::dim())
                 } else if index.has_face(f) {
@@ -787,17 +804,47 @@ impl SortScreen {
             .into_any_element()
     }
 
+    /// The files shown that could not be analysed, and why (the first few), and what can be done.
+    pub fn failed_lines(&self, cx: &App) -> Vec<String> {
+        let index = &self.session.read(cx).index;
+        let mut out: Vec<String> = Vec::new();
+        let mut n = 0;
+        for (f, why) in self
+            .shown
+            .iter()
+            .filter_map(|f| Some((*f, index.failure(*f)?)))
+        {
+            n += 1;
+            if n <= FAILED_SHOWN {
+                let rel = index.rel_path(f).unwrap_or("");
+                let name = rel.rsplit('\\').next().unwrap_or(rel);
+                out.push(format!("{name}: {}", why_failed(why)));
+            }
+        }
+        if n > 0 {
+            out.insert(0, format!("解析できないファイル {n} 件"));
+            if n > FAILED_SHOWN {
+                out.push(format!("ほか {} 件", n - FAILED_SHOWN));
+            }
+            out.push("名前で探して（/）移せます。解析は「処理」でやり直せます".into());
+        }
+        out
+    }
+
     fn large_box(&self, cx: &App) -> gpui::AnyElement {
         let grid = self.grid.read(cx);
         let at = grid.cursor().min(self.shown.len().saturating_sub(1));
         let file = self.shown.get(at).copied();
         let s = self.session.read(cx);
-        let caption = format!(
+        let mut caption = format!(
             "{} / {}　{}",
             at + 1,
             self.shown.len(),
             file.and_then(|f| s.index.rel_path(f)).unwrap_or("")
         );
+        if let Some(why) = file.and_then(|f| s.index.failure(f)) {
+            caption.push_str(&format!("　解析できない: {}", why_failed(why)));
+        }
         crate::large::large_box(
             file.and_then(|f| s.index.path_of(f)),
             file.map(|f| pmm_media::face::thumb_path(&s.data_dir, f)),
@@ -852,6 +899,9 @@ impl Render for SortScreen {
                 if v.n_unanalysed > 0 {
                     t.push_str(&format!("・未解析 {}", v.n_unanalysed));
                 }
+                if v.n_failed > 0 {
+                    t.push_str(&format!("・解析できない {}", v.n_failed));
+                }
                 t.push('）');
                 if v.cands.is_empty() {
                     t.push_str(" 候補なし");
@@ -871,6 +921,7 @@ impl Render for SortScreen {
             .enumerate()
             .map(|(i, c)| self.cand_row(i, c, busy, cx))
             .collect();
+        let failed = self.failed_lines(cx);
         let (denying, has_cands) = (self.denying, !v.cands.is_empty());
         let rest = self.rest;
         let faceless = self.with_faceless;
@@ -1007,6 +1058,17 @@ impl Render for SortScreen {
                                     true,
                                     cx.listener(|w, _, _, cx| w.toggle_deny(cx)),
                                 ))
+                            })
+                            .when(!failed.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .pt_2()
+                                        .flex()
+                                        .flex_col()
+                                        .text_xs()
+                                        .text_color(theme::dim())
+                                        .children(failed.into_iter().map(|l| div().child(l))),
+                                )
                             })
                             .child(div().flex_1())
                             .when_some(offer, |d, _| {

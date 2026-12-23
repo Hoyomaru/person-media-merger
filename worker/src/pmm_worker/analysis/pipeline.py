@@ -867,6 +867,19 @@ def _select(conn, settings, limit: int | None, file_ids: list[int] | None) -> li
     return jobs
 
 
+def put_back_errors(conn: sqlite3.Connection, file_ids: list[int] | None = None) -> int:
+    """The files that could not be analyzed (those of `file_ids`, or all) wait for the analysis again, their strikes
+    forgotten. Returns how many."""
+    sql = f"UPDATE files SET analysis_state='pending', analysis_error=NULL, model_failures=0 WHERE {db.FAILED_MEDIA}"
+    params: list = []
+    if file_ids is not None:
+        sql += " AND id IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(list(file_ids)))
+    n = conn.execute(sql, params).rowcount
+    conn.commit()
+    return n
+
+
 def _final_timings(stats: _Stats, wall: float, files: int) -> dict[str, float]:
     v = dict(stats.v)
 

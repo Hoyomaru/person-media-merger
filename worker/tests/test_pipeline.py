@@ -491,6 +491,14 @@ def test_broken_media_marked_error_and_run_continues(env):
     assert frow(conn, "a_good.jpg")["analysis_state"] == "done" == frow(conn, "g_good.png")["analysis_state"]
     # errors are final: a second run does not pick them up again
     assert scan_and_analyze(env).done == 0
+    # unless they are put back: one of them, then all
+    zero = frow(conn, "b_zero.jpg")["id"]
+    assert pipeline.put_back_errors(conn, [zero]) == 1
+    assert frow(conn, "b_zero.jpg")["analysis_error"] is None
+    assert (env.analyze().errors, pipeline.put_back_errors(conn)) == (1, 5)
+    assert frow(conn, "a_good.jpg")["analysis_state"] == "done"
+    rep = env.analyze()
+    assert (rep.done, rep.errors) == (0, 5)
 
 
 def test_oserror_keeps_pending_and_counts_retry(env, monkeypatch):
@@ -891,6 +899,27 @@ def test_cli_analyze_without_models_is_exit_4_and_a_failed_run(protocol, data_di
     conn = db.open_db(data_dir)
     try:
         assert conn.execute("SELECT command, status FROM worker_runs").fetchall() == [("analyze", "failed")]
+    finally:
+        conn.close()
+
+
+def test_cli_retry_errors_keeps_the_reasons_when_the_models_are_missing(protocol, data_dir, tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (data_dir / "pmm.toml").write_text(f"[[roots]]\nname = 'R'\npath = '{root}'\nkind = 'unsorted'\n", encoding="utf-8")
+    conn = db.open_db(data_dir)
+    conn.execute(
+        "INSERT INTO files (id, root, rel_path, kind, analysis_state, analysis_error)"
+        " VALUES (1, 'R', 'a.jpg', 'image', 'error', 'empty file')"
+    )
+    conn.commit()
+    conn.close()
+    assert run_worker(protocol, "analyze", "--data-dir", data_dir)[0] == 0, "an error is not pending"
+    code, lines, err = run_worker(protocol, "analyze", "--data-dir", data_dir, "--retry-errors")
+    assert code == 4 and "モデルファイルがありません" in lines[1]["message"], err
+    conn = db.open_db(data_dir)
+    try:
+        assert conn.execute("SELECT analysis_state, analysis_error FROM files").fetchall() == [("error", "empty file")]
     finally:
         conn.close()
 

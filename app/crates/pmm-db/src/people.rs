@@ -66,6 +66,8 @@ pub struct Media {
     pub rel_path: String,
     /// `analysis_state = 'done'`
     pub analysed: bool,
+    /// `analysis_state = 'error'`: it could not be analysed
+    pub failed: bool,
 }
 
 /// The present photos and videos in `roots`, by root and path.
@@ -75,7 +77,7 @@ pub fn media(conn: &Connection, roots: &[String]) -> rusqlite::Result<Vec<Media>
     }
     let marks = vec!["?"; roots.len()].join(",");
     conn.prepare(&format!(
-        "SELECT id, root, rel_path, analysis_state = 'done' FROM files
+        "SELECT id, root, rel_path, analysis_state = 'done', analysis_state = 'error' FROM files
          WHERE present = 1 AND kind IN ('image', 'video') AND root IN ({marks}) ORDER BY root, rel_path"
     ))?
     .query_map(params_from_iter(roots), |r| {
@@ -84,6 +86,7 @@ pub fn media(conn: &Connection, roots: &[String]) -> rusqlite::Result<Vec<Media>
             root: r.get(1)?,
             rel_path: r.get(2)?,
             analysed: r.get(3)?,
+            failed: r.get(4)?,
         })
     })?
     .collect()

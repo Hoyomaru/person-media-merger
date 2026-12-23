@@ -320,6 +320,9 @@ impl Render for WatchWindow {
                 if v.n_unanalysed > 0 {
                     t.push_str(&format!("・未解析 {}", v.n_unanalysed));
                 }
+                if v.n_failed > 0 {
+                    t.push_str(&format!("・解析できない {}", v.n_failed));
+                }
                 t.push('）');
                 if v.cands.is_empty() {
                     t.push_str(" 候補なし");

@@ -25,6 +25,8 @@ pub struct Held {
     pub root: String,
     pub rel_path: String,
     pub analysed: bool,
+    /// it could not be analysed
+    pub failed: bool,
     /// why it may be someone else's: an outlier the owner has not decided about
     pub outlier: Option<Outlier>,
 }
@@ -408,6 +410,7 @@ fn arrange(
             root: m.root.clone(),
             rel_path: m.rel_path.clone(),
             analysed: m.analysed,
+            failed: m.failed,
             outlier: outlier(m.id),
         });
     }
