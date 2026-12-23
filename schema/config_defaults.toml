@@ -55,8 +55,8 @@ scene_min = 0.95
 [framegrab]
 # an image that is a frame of a video: first the video frames nearest it (DINOv3), then each checked by its geometry
 coarse_top_k = 5         # nearest video frames kept for each image
-# at least this alike (DINOv3, cosine) to be checked. For now a guess: the old pmm's 0.5 was for DINOv2's vectors,
-# which were not normalized. To be set by what framegrab --measure finds (M4 plan 4.2)
+# at least this alike (DINOv3, cosine) to be checked. Measured on the owner's files (2026-12-21): 98.3% of the frame
+# grabs known then were found with it (M4 plan 4.13)
 coarse_min_sim = 0.5
 fine_min_inliers = 30    # matched points the similarity transform must agree with
 fine_min_ncc = 0.9       # the image and the transformed frame must be this alike (normalized cross-correlation)

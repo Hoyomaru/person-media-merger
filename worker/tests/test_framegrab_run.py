@@ -1,6 +1,6 @@
 """`framegrab` (pmm_worker/framegrab/run.py, M4 plan 4.3), carried over from the old pmm's run_framegrab tests: a
 made-up video and frames cut from it, with made-up DINOv3 vectors written straight into the DB and the feature store
-(test_framegrab_measure.Made). Never real media."""
+(make_framegrab.Made). Never real media."""
 
 import json
 import shutil
@@ -11,15 +11,15 @@ import cv2
 import numpy as np
 import pytest
 from conftest import run_worker
+from make_framegrab import ROOT, Made
 from make_media import make_video
 from PIL import Image
 from pmm_worker import config
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.errors import Cancelled
-from pmm_worker.framegrab import run
+from pmm_worker.framegrab import coarse, run
 from pmm_worker.media.frames import decode_window
 from test_framegrab_fine import FPS, make_grab
-from test_framegrab_measure import ROOT, Made
 
 FRAMEGRAB = {
     "coarse_top_k": 5,
@@ -286,7 +286,24 @@ def test_the_command(protocol, env):
     (args, summary) = env.conn.execute(
         "SELECT args_json, summary_json FROM worker_runs WHERE command = 'framegrab'"
     ).fetchone()
-    assert json.loads(args)["limit"] == 5 and not json.loads(args)["measure"]
+    assert json.loads(args)["limit"] == 5
     assert json.loads(summary)["matched"] == 1
-    code, lines, _ = run_worker(protocol, "framegrab", "--data-dir", env.data_dir, "--measure", "--limit", "5")
-    assert code == 4 and [x["kind"] for x in lines if x["t"] == "error"] == ["config"]
+
+
+def test_the_images_to_check(data_dir):
+    made = Made(data_dir)
+    made.video("v.mp4")
+    made.image("new.jpg")
+    made.image("matched.jpg", ("v.mp4", 2, 0.97))
+    made.match("matched.jpg", "v.mp4", "dismissed")
+    made.image("no vector.jpg", vector=False)
+    made.image("checked.jpg")
+    made.checked("checked.jpg", "dinov3")
+    made.image("by the old pmm.jpg")
+    made.checked("by the old pmm.jpg", "dino")  # with DINOv2: checked again
+    made.image("changed since.jpg")
+    made.checked("changed since.jpg", "dinov3", "fp-before")
+    made.done()
+    want = [made.ids[n] for n in ("new.jpg", "by the old pmm.jpg", "changed since.jpg")]
+    assert coarse.images_to_check(made.conn) == want
+    made.conn.close()

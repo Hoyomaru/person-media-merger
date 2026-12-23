@@ -11,8 +11,7 @@
    recorded: tried again next run. An image with no candidate is not recorded either: a lower threshold later finds
    it again
 
-Reads the media, never writes to them. The summary has how fast the fine step went (seconds per image and per pair),
-for the estimate of a whole run (M4 plan 4.13)."""
+Reads the media, never writes to them. The summary has how fast the fine step went (seconds per image and per pair)."""
 
 from __future__ import annotations
 
