@@ -139,6 +139,11 @@ pub fn candidates(conn: &Connection) -> rusqlite::Result<Vec<Candidate>> {
     .collect()
 }
 
+/// The run that made the candidates now in the database; `None`: there are none.
+pub fn candidates_run(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    conn.query_row("SELECT MAX(run_id) FROM match_candidates", [], |r| r.get(0))
+}
+
 /// A person that is not merged away, with the folder files are moved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Person {
@@ -334,6 +339,7 @@ mod tests {
         let cands = candidates(&c).unwrap();
         assert_eq!(cands.len(), 2);
         assert_eq!(cands[0].ref_face_id, Some(10));
+        assert_eq!(candidates_run(&c).unwrap(), Some(1));
         let f = face_spot(&c, 10).unwrap().unwrap();
         assert_eq!(
             (f.file_id, f.frame_idx, f.frames, f.bbox),

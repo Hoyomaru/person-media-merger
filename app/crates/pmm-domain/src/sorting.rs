@@ -116,6 +116,8 @@ pub struct SortIndex {
     unchecked: Vec<(Key, String)>,
     persons: HashMap<i64, Person>,
     lookup: Option<LookupSettings>,
+    /// the run that made the candidates (`None`: there are none)
+    candidates_run: Option<i64>,
 }
 
 /// A folder holding files to sort directly (the sorting screen's tree).
@@ -191,6 +193,7 @@ impl SortIndex {
             .filter(|c| c.via == "face")
             .map(|c| c.file_id)
             .collect();
+        ix.candidates_run = sorting::candidates_run(conn)?;
         ix.set_skipped(verdicts::skipped(conn)?);
         ix.set_unchecked(sorting::unchecked_folders(conn)?);
         Ok(ix)
@@ -440,6 +443,11 @@ impl SortIndex {
         view.has_candidate = self.candidate_folders.contains(key);
         self.add_scenes(&mut view);
         view
+    }
+
+    /// The run of `match-people` the candidates are from.
+    pub fn candidates_run(&self) -> Option<i64> {
+        self.candidates_run
     }
 
     pub fn analysed(&self, file: i64) -> bool {

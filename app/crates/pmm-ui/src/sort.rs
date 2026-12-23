@@ -15,7 +15,8 @@
 //! the move just made (later, the newest operation still in effect, as on 「記録」), `/` finds a person by name to move to, `N` makes a new person (a name, then the
 //! category folder to make its folder in), `A` chooses every file (a click chooses one, `Ctrl`+click more; a
 //! move takes the chosen files, or all shown when none is), `Space` shows the clicked file large (`←` `→`
-//! the others, `Space` or `Esc` back).
+//! the others, `Space` or `Esc` back), `R` makes the candidates again (after a new person was made, say) while
+//! the sorting goes on.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,7 +32,7 @@ use pmm_domain::sorting::{SortIndex, View, ViewKind};
 
 use crate::faces::FaceCache;
 use crate::picker::{Choice, NO_PLACES, Picker, PickerEvent, places};
-use crate::session::{Session, Written};
+use crate::session::{JobKind, Session, SwapGuard, Written, persons_of};
 use crate::theme;
 use crate::thumb_grid::{Badge, GridEvent, ThumbGrid};
 use crate::tree::{Tree, TreeNode};
@@ -159,6 +160,7 @@ pub struct SortScreen {
     large: bool,
     /// `D`: the next `1` `2` `3` (or click) says the files are not that candidate's, and moves nothing
     denying: bool,
+    swap: SwapGuard,
     _subs: Vec<Subscription>,
 }
 
@@ -215,6 +217,7 @@ impl SortScreen {
             }
         })
         .detach();
+        let swap = SwapGuard::new(&session.read(cx).index);
         let mut s = SortScreen {
             generation: session.read(cx).generation,
             session,
@@ -232,6 +235,7 @@ impl SortScreen {
             picker: None,
             large: false,
             denying: false,
+            swap,
             _subs: subs,
         };
         s.rebuild(cx);
@@ -294,8 +298,11 @@ impl SortScreen {
         });
         // follow_tree runs from the observer too; the view must change even when the node number did not
         let denying = self.denying;
+        let before = persons_of(&self.view);
         self.key = None;
         self.follow_tree(cx);
+        let changed = self.key == keep && persons_of(&self.view) != before;
+        self.swap.read_again(&index, changed);
         // the same folder read again: what was asked with `D` still stands (else the next `1` would move files)
         self.denying = denying && self.key == keep;
     }
@@ -435,7 +442,9 @@ impl SortScreen {
 
     /// `1` `2` `3` and a click on a candidate: moves the files there, or, after `D`, says they are not theirs.
     pub fn choose(&mut self, n: usize, cx: &mut Context<Self>) {
-        if self.denying {
+        if self.swap.holds() {
+            self.session.update(cx, |s, cx| s.say_swapped(cx));
+        } else if self.denying {
             self.deny(n, cx);
         } else {
             self.move_to(n, cx);
@@ -669,6 +678,12 @@ impl SortScreen {
         cx.notify();
     }
 
+    /// `R`: makes the candidates again; the files can be moved meanwhile.
+    pub fn remake_candidates(&mut self, cx: &mut Context<Self>) {
+        self.session
+            .update(cx, |s, cx| s.start(JobKind::MatchPeople, cx));
+    }
+
     pub fn undo_last(&mut self, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| s.undo_last(cx));
     }
@@ -694,6 +709,7 @@ impl SortScreen {
             (false, "s") => self.skip(cx),
             (false, "f") => self.toggle_faceless(cx),
             (false, "l") => self.toggle_rest(cx),
+            (false, "r") => self.remake_candidates(cx),
             (true, "z") => self.undo_last(cx),
             _ => return,
         }
@@ -812,6 +828,8 @@ impl Render for SortScreen {
         let real = s.moves_for_real();
         let offer = s.undo_offer();
         let stale = s.stale_candidates();
+        let making = s.queued(JobKind::MatchPeople);
+        let can_make = s.worker.is_some() && !making;
         let v = &self.view;
         let summary = match (self.key.is_some(), v.kind) {
             (false, _) => {
@@ -887,6 +905,16 @@ impl Render for SortScreen {
                     .child(div().text_sm().child(summary))
                     .when_some(stale, |d, t| {
                         d.child(div().text_xs().text_color(theme::warn()).child(t))
+                            .child(theme::button(
+                                "remake",
+                                if making {
+                                    "候補を作り直しています…"
+                                } else {
+                                    "候補を作り直す (R)"
+                                },
+                                can_make,
+                                cx.listener(|w, _, _, cx| w.remake_candidates(cx)),
+                            ))
                     }),
             )
             .child(
@@ -1003,6 +1031,7 @@ impl Render for SortScreen {
                 ("N", "新しい人物"),
                 ("A", "全部選ぶ"),
                 ("Space", "大きく見る"),
+                ("R", "候補を作り直す"),
                 ("Ctrl+Z", "元に戻す"),
             ]))
             .children(large)

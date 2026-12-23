@@ -20,7 +20,7 @@ use rusqlite::Connection;
 
 use pmm_core::config::Settings;
 use pmm_domain::people::{self, TakeOut};
-use pmm_domain::sorting::SortIndex;
+use pmm_domain::sorting::{SortIndex, View};
 use pmm_fs::{Plan, Report, plan_moves};
 use pmm_worker_client::{
     FileLock, Hold, JobId, Outcome, Queue, ServeError, Server, Slot, Spec, State, Status,
@@ -119,6 +119,45 @@ pub struct Note {
     pub batch: Option<i64>,
     pub error: bool,
     pub at: Instant,
+}
+
+/// How long `1` `2` `3` do nothing after new candidates changed who they stand for.
+pub const SWAP_HELD: Duration = Duration::from_secs(1);
+
+/// Keeps a key pressed for the candidates just replaced from moving files to someone else: a run of `match-people`
+/// can end while the owner is about to press `1`.
+pub struct SwapGuard {
+    run: Option<i64>,
+    swapped: Option<Instant>,
+}
+
+impl SwapGuard {
+    pub fn new(index: &SortIndex) -> Self {
+        SwapGuard {
+            run: index.candidates_run(),
+            swapped: None,
+        }
+    }
+
+    /// The index was read again; `changed`: the same files now have other persons on `1` `2` `3`.
+    pub fn read_again(&mut self, index: &SortIndex, changed: bool) {
+        let run = index.candidates_run();
+        if run != self.run {
+            self.run = run;
+            if changed {
+                self.swapped = Some(Instant::now());
+            }
+        }
+    }
+
+    pub fn holds(&self) -> bool {
+        self.swapped.is_some_and(|at| at.elapsed() < SWAP_HELD)
+    }
+}
+
+/// The persons on `1` `2` `3`.
+pub fn persons_of(view: &View) -> Vec<i64> {
+    view.cands.iter().map(|c| c.person).collect()
 }
 
 /// What the worker is for.
@@ -918,6 +957,12 @@ impl Session {
         self.candidates_behind
             .filter(|&n| n > 0)
             .map(|n| format!("候補が古い（{n} 回変わったあと）"))
+    }
+
+    /// Says why `1` `2` `3` did nothing ([`SwapGuard`]).
+    pub fn say_swapped(&mut self, cx: &mut Context<Self>) {
+        let text = "候補が新しくなりました。確かめてから、もう一度押してください";
+        self.say(text.into(), true, cx);
     }
 
     fn check_data_version(&mut self, cx: &mut Context<Self>) {
