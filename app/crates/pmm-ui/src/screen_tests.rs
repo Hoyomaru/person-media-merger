@@ -1171,6 +1171,65 @@ fn d_says_the_files_are_not_a_candidates_and_ctrl_z_takes_it_back() {
 }
 
 #[test]
+fn r_makes_the_candidates_again_and_a_key_pressed_as_they_change_moves_nothing() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = sort_screen_with(&mut app, "sort-remake", |t, parts| {
+        std::fs::create_dir_all(t.nas().join("人物別").join("佐藤")).unwrap();
+        parts.worker = Some(test_support::fake_worker(t));
+        parts
+            .db
+            .execute_batch(
+                "INSERT INTO persons (id, name, created_at) VALUES (2, '佐藤', 't');
+                 INSERT INTO folders (root, rel_dir, role, person_id, is_primary)
+                     VALUES ('人物別', '佐藤', 'person', 2, 1);",
+            )
+            .unwrap();
+    });
+    let folder = t.nas().join("Pre").join("撮影");
+    let mut small = watch(&mut app, &s, &t);
+    win.simulate_keystrokes("j j");
+    assert_eq!(sort_folder(&win).as_deref(), Some("撮影"));
+
+    // what the run finds: 佐藤, where 山田 was
+    let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+    c.execute_batch(
+        "INSERT INTO worker_runs (id, command, args_json, started_at, status) VALUES (2, 'match-people', '{}', 't', 'done');
+         UPDATE match_candidates SET person_id = 2, run_id = 2;",
+    )
+    .unwrap();
+    win.simulate_keystrokes("r r");
+    until(&mut app, "the candidates are read again", |app| {
+        app.read(|cx| s.read(cx).index.candidates_run() == Some(2))
+    });
+    assert_eq!(
+        test_support::fake_ran(&t),
+        ["match-people"],
+        "one at a time"
+    );
+    assert!(test_support::fake_args(&t)[0].ends_with(" --scene"));
+    assert_eq!(win.read(|w, _| w.view().cands[0].person), 2);
+
+    // meant for 山田: neither window moves anything
+    for press in [true, false] {
+        app.update(|cx| s.update(cx, |s, _| s.note = None));
+        if press {
+            win.simulate_keystrokes("1");
+        } else {
+            small.simulate_keystrokes("1");
+        }
+        app.run_until_parked();
+        assert!(folder.join("a.jpg").is_file() && folder.join("b.jpg").is_file());
+        let note = app.read(|cx| s.read(cx).note.clone().unwrap().text);
+        assert!(note.starts_with("候補が新しくなりました"), "{note}");
+    }
+    // looked at again
+    std::thread::sleep(crate::session::SWAP_HELD);
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(t.nas().join("人物別").join("佐藤").join("a.jpg").is_file());
+}
+
+#[test]
 fn the_rest_shows_every_file_of_a_folder_without_a_decisive_candidate() {
     let mut app = TestApp::new();
     let (_t, _s, mut win) = sort_screen_with(&mut app, "rest-split", |t, parts| {

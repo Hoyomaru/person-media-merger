@@ -20,7 +20,7 @@ use pmm_shell::Reading;
 
 use crate::explorer_feed::ExplorerFeed;
 use crate::faces::FaceCache;
-use crate::session::Session;
+use crate::session::{Session, SwapGuard, persons_of};
 use crate::theme;
 
 /// The window's title (the tools find it by it).
@@ -42,6 +42,7 @@ pub struct WatchWindow {
     /// the folder `N` asked Explorer to open last
     pub navigated: Option<String>,
     offer_shown: bool,
+    swap: SwapGuard,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -56,7 +57,10 @@ impl WatchWindow {
             let generation = s.read(cx).generation;
             if generation != this.generation {
                 this.generation = generation;
+                let before = persons_of(&this.view);
                 this.refresh(cx);
+                let changed = persons_of(&this.view) != before;
+                this.swap.read_again(&s.read(cx).index, changed);
             }
             cx.notify();
         });
@@ -88,6 +92,7 @@ impl WatchWindow {
         let generation = session.read(cx).generation;
         let faces = cx.new(|cx| FaceCache::new(session.clone(), cx));
         let faces_sub = cx.observe(&faces, |_, _, cx| cx.notify());
+        let swap = SwapGuard::new(&session.read(cx).index);
         WatchWindow {
             session,
             feed,
@@ -97,6 +102,7 @@ impl WatchWindow {
             faces,
             navigated: None,
             offer_shown: false,
+            swap,
             focus: cx.focus_handle(),
             _subs: vec![sub, faces_sub],
         }
@@ -153,6 +159,10 @@ impl WatchWindow {
             return;
         };
         let (files, person) = (self.view.files.clone(), c.person);
+        if self.swap.holds() {
+            self.session.update(cx, |s, cx| s.say_swapped(cx));
+            return;
+        }
         self.session
             .update(cx, |s, cx| s.sort_move(files, person, cx));
     }
