@@ -13,7 +13,7 @@
 | `tests/golden/` | Rust と Python で同じ答えになるべき例 |
 | `docs/` | [設計書と記録](docs/README.md) |
 
-作りは [docs/design.md](docs/design.md)、守る決まりは [CLAUDE.md](CLAUDE.md) にあります（コーディング AI への指示ですが、人が直すときも同じです）。
+作りは [docs/design.md](docs/design.md)、守る決まりは [AGENTS.md](AGENTS.md) にあります（コーディング AI への指示ですが、人が直すときも同じです）。
 
 ## 環境を作る
 
