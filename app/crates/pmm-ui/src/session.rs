@@ -165,6 +165,8 @@ pub fn persons_of(view: &View) -> Vec<i64> {
 pub enum JobKind {
     Scan,
     Analyze,
+    /// `analyze`, with the files that could not be analysed too
+    RetryErrors,
     FolderStats,
     MatchPeople,
     /// how low the frame-grab search's coarse threshold has to be, numbers only (M4 plan 4.2)
@@ -182,6 +184,7 @@ impl JobKind {
         match self {
             JobKind::Scan => "走査",
             JobKind::Analyze => "解析",
+            JobKind::RetryErrors => "解析できなかったファイルの解析",
             JobKind::FolderStats => "推定",
             JobKind::MatchPeople => "候補作り",
             JobKind::MeasureFramegrab => "切り抜き探しのしきい値を測る",
@@ -196,6 +199,7 @@ impl JobKind {
         match self {
             JobKind::Scan => Slot::File,
             JobKind::Analyze
+            | JobKind::RetryErrors
             | JobKind::FolderStats
             | JobKind::MatchPeople
             | JobKind::MeasureFramegrab
@@ -208,7 +212,7 @@ impl JobKind {
     pub fn command(self) -> &'static str {
         match self {
             JobKind::Scan => "scan",
-            JobKind::Analyze => "analyze",
+            JobKind::Analyze | JobKind::RetryErrors => "analyze",
             JobKind::FolderStats => "folder-stats",
             JobKind::MatchPeople => "match-people",
             JobKind::MeasureFramegrab | JobKind::Framegrab => "framegrab",
@@ -252,6 +256,9 @@ pub fn job_args(kind: JobKind, data_dir: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![kind.command().into()];
     args.push("--data-dir".into());
     args.push(data_dir.into());
+    if kind == JobKind::RetryErrors {
+        args.push("--retry-errors".into());
+    }
     if kind == JobKind::MatchPeople {
         args.push("--scene".into()); // this app tells these candidates from the faces'
     }

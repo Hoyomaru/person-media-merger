@@ -677,6 +677,12 @@ fn badge(f: &Held) -> Option<Badge> {
             color: theme::warn(),
             framed: true,
         })
+    } else if f.failed {
+        Some(Badge {
+            text: "解析できない".into(),
+            color: theme::bad(),
+            framed: false,
+        })
     } else if !f.analysed {
         Some(Badge {
             text: "未解析".into(),

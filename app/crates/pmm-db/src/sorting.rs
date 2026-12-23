@@ -15,6 +15,8 @@ pub struct SortFile {
     pub rel_path: String,
     /// `analysis_state = 'done'`
     pub analysed: bool,
+    /// why it could not be analysed (`analysis_state = 'error'`), in the worker's words
+    pub failed: Option<String>,
 }
 
 /// The present folders of the person roots that are not `content`, by (root, rel_dir): whether files that are
@@ -65,7 +67,8 @@ pub fn files_to_sort(
 ) -> rusqlite::Result<Vec<SortFile>> {
     let owners = Owners::read(conn, person_roots)?;
     let mut stmt = conn.prepare(
-        "SELECT id, root, rel_path, analysis_state = 'done' FROM files \
+        "SELECT id, root, rel_path, analysis_state = 'done', \
+         CASE WHEN analysis_state = 'error' THEN coalesce(analysis_error, '') END FROM files \
          WHERE present = 1 AND kind IN ('image', 'video') ORDER BY id",
     )?;
     let mut rows = stmt.query([])?;
@@ -78,6 +81,7 @@ pub fn files_to_sort(
                 root: root.to_owned(),
                 rel_path: rel.to_owned(),
                 analysed: r.get(3)?,
+                failed: r.get(4)?,
             });
         }
     }

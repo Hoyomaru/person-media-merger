@@ -14,6 +14,7 @@ SCHEMA_VERSION = "5"
 FACE_MODEL = "face_kprpe"  # whose face vectors are compared
 # the files `analyze` works on (a WHERE clause on `files`)
 PENDING_MEDIA = "kind IN ('image','video') AND present=1 AND analysis_state='pending'"
+FAILED_MEDIA = "kind IN ('image','video') AND present=1 AND analysis_state='error'"
 DB_NAME = "pmm.sqlite"
 # worker/src/pmm_worker/db.py -> the repository root (the worker runs from the repository, as an editable install)
 SCHEMA_SQL_PATH = Path(__file__).resolve().parents[3] / "schema" / "pmm.sql"

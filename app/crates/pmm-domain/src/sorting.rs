@@ -55,7 +55,10 @@ pub struct View {
     pub has_candidate: bool,
     pub n_face: usize,
     pub n_faceless: usize,
+    /// waiting for the analysis
     pub n_unanalysed: usize,
+    /// could not be analysed
+    pub n_failed: usize,
 }
 
 impl View {
@@ -69,6 +72,7 @@ impl View {
             n_face: 0,
             n_faceless: 0,
             n_unanalysed: 0,
+            n_failed: 0,
         }
     }
 }
@@ -95,6 +99,8 @@ pub struct SortIndex {
     files: HashMap<Key, i64>,
     paths: HashMap<i64, Key>,
     analysed: HashMap<i64, bool>,
+    /// the files that could not be analysed, and why (the worker's words)
+    failed: HashMap<i64, String>,
     /// each file's most alike person by face, and every face row at least `mid` (for a single file)
     best: HashMap<i64, FaceRow<i64>>,
     rows: HashMap<i64, Vec<FaceRow<i64>>>,
@@ -139,7 +145,11 @@ impl SortIndex {
             of_kind.map(|r| r.name.clone()).collect()
         };
         let unsorted = roots_of(RootKind::Unsorted);
-        let files = sorting::files_to_sort(conn, &unsorted, &roots_of(RootKind::Person))?;
+        let mut files = sorting::files_to_sort(conn, &unsorted, &roots_of(RootKind::Person))?;
+        let failed = files
+            .iter_mut()
+            .filter_map(|f| Some((f.id, f.failed.take()?)))
+            .collect();
         let mut places: Vec<Key> = unsorted
             .iter()
             .map(|r| (r.clone(), String::new()))
@@ -193,6 +203,7 @@ impl SortIndex {
             .filter(|c| c.via == "face")
             .map(|c| c.file_id)
             .collect();
+        ix.failed = failed;
         ix.candidates_run = sorting::candidates_run(conn)?;
         ix.set_skipped(verdicts::skipped(conn)?);
         ix.set_unchecked(sorting::unchecked_folders(conn)?);
@@ -432,9 +443,7 @@ impl SortIndex {
             view.kind = ViewKind::Empty;
             return view;
         }
-        view.n_face = view.files.iter().filter(|f| self.has_face(**f)).count();
-        view.n_unanalysed = view.files.iter().filter(|f| !self.analysed(**f)).count();
-        view.n_faceless = view.files.len() - view.n_face - view.n_unanalysed;
+        self.count(&mut view);
         if view.n_face == 0 && view.n_unanalysed > 0 {
             view.kind = ViewKind::NotAnalysed;
             return view;
@@ -448,6 +457,21 @@ impl SortIndex {
     /// The run of `match-people` the candidates are from.
     pub fn candidates_run(&self) -> Option<i64> {
         self.candidates_run
+    }
+
+    /// Counts the view's files: with a face, waiting for the analysis, failed, and analysed without a face. One
+    /// changed since the candidates were made may count twice: it still has the old face's row.
+    fn count(&self, view: &mut View) {
+        let n = |of: &dyn Fn(i64) -> bool| view.files.iter().filter(|f| of(**f)).count();
+        let (face, failed) = (n(&|f| self.has_face(f)), n(&|f| self.failure(f).is_some()));
+        let waiting = n(&|f| !self.analysed(f) && self.failure(f).is_none());
+        view.n_faceless = n(&|f| self.analysed(f) && !self.has_face(f));
+        (view.n_face, view.n_failed, view.n_unanalysed) = (face, failed, waiting);
+    }
+
+    /// Why the file could not be analysed, in the worker's words; `None`: it was, or waits to be.
+    pub fn failure(&self, file: i64) -> Option<&str> {
+        self.failed.get(&file).map(String::as_str)
     }
 
     pub fn analysed(&self, file: i64) -> bool {
@@ -602,17 +626,7 @@ impl SortIndex {
             view.kind = ViewKind::Empty;
             return view;
         }
-        view.n_face = view
-            .files
-            .iter()
-            .filter(|f| self.best.contains_key(f))
-            .count();
-        view.n_unanalysed = view
-            .files
-            .iter()
-            .filter(|f| !self.analysed.get(f).copied().unwrap_or(false))
-            .count();
-        view.n_faceless = view.files.len() - view.n_face - view.n_unanalysed;
+        self.count(&mut view);
         if view.n_face == 0 && view.n_unanalysed > 0 {
             view.kind = ViewKind::NotAnalysed;
             return view;
@@ -902,6 +916,24 @@ mod tests {
             ViewKind::NotAnalysed
         );
         assert_eq!(ix.view(Some("X:\\Pre\\空"), &[]).kind, ViewKind::Empty);
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_analysed_is_not_one_still_waiting() {
+        let mut ix = index();
+        ix.failed.insert(6, "empty file".into());
+        for v in [
+            ix.view(Some("X:\\Pre\\未"), &[]),
+            ix.folder_view(&key("Pre", "未"), "未"),
+        ] {
+            assert_eq!(v.kind, ViewKind::Ready, "nothing to wait for");
+            assert_eq!((v.n_failed, v.n_unanalysed, v.n_faceless), (1, 0, 0));
+        }
+        // 7 has a candidate from before it changed
+        ix.failed.insert(7, "empty file".into());
+        ix.analysed.insert(7, false);
+        let v = ix.folder_view(&key("人物別", "箱"), "箱");
+        assert_eq!((v.n_face, v.n_failed, v.n_faceless), (1, 1, 0));
     }
 
     #[test]

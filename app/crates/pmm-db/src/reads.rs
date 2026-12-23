@@ -103,6 +103,15 @@ pub fn candidates_behind(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     Ok(Some(now - last.data_version.unwrap_or(0)))
 }
 
+/// How many photos and videos could not be analysed.
+pub fn failed_files(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM files WHERE present = 1 AND kind IN ('image', 'video') AND analysis_state = 'error'",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// One operation of the record (a `move_log` batch): the unit the owner undoes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Batch {

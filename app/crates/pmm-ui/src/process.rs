@@ -30,6 +30,8 @@ pub struct ProcessScreen {
     generation: u64,
     /// what the last `framegrab --measure` found
     pub measured: Option<Measured>,
+    /// photos and videos that could not be analysed
+    pub failed_files: i64,
     focus: FocusHandle,
     _sub: Subscription,
 }
@@ -49,6 +51,7 @@ impl ProcessScreen {
             session,
             runs: Vec::new(),
             measured: None,
+            failed_files: 0,
             focus: cx.focus_handle(),
             _sub: sub,
         };
@@ -65,6 +68,9 @@ impl ProcessScreen {
         let conn = ro.lock().unwrap();
         if let Ok(r) = pmm_db::reads::runs(&conn, RUNS) {
             self.runs = r;
+        }
+        if let Ok(n) = pmm_db::reads::failed_files(&conn) {
+            self.failed_files = n;
         }
         if let Ok(m) = measured::last(&conn) {
             self.measured = m;
@@ -306,6 +312,8 @@ impl Render for ProcessScreen {
             Some(p.done as f32 / p.total?.max(1) as f32)
         });
         let no_worker = s.worker.is_none();
+        let can_retry = !no_worker && !s.queued(JobKind::RetryErrors);
+        let failed_files = self.failed_files;
         let error = s.error.clone();
         let stale = s.stale_candidates();
         let section = |title: &'static str| {
@@ -359,6 +367,27 @@ impl Render for ProcessScreen {
                             }),
                         ),
                     )
+                    .when(failed_files > 0, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(div().text_xs().text_color(theme::warn()).child(format!(
+                                    "解析できないファイルが {failed_files} 件あります（壊れているなど。ふだんの解析では読み直しません）"
+                                )))
+                                .child(theme::button(
+                                    "retry-errors",
+                                    "もう一度解析する",
+                                    can_retry,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.session
+                                            .update(cx, |s, cx| s.start(JobKind::RetryErrors, cx))
+                                    }),
+                                )),
+                        )
+                    })
                     .child(
                         div()
                             .flex()

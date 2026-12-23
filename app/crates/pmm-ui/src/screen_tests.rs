@@ -1171,6 +1171,46 @@ fn d_says_the_files_are_not_a_candidates_and_ctrl_z_takes_it_back() {
 }
 
 #[test]
+fn a_file_that_could_not_be_analysed_says_why_and_can_be_analysed_again() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = sort_screen_with(&mut app, "sort-failed", |t, parts| {
+        parts.worker = Some(test_support::fake_worker(t));
+        parts
+            .db
+            .execute_batch(
+                "INSERT INTO files (id, root, rel_path, kind, analysis_state, analysis_error) VALUES
+                     (6, 'Pre', '別\\e.jpg', 'image', 'error', 'empty file');",
+            )
+            .unwrap();
+    });
+    win.simulate_keystrokes("j");
+    win.draw();
+    win.read(|w, cx| {
+        let v = w.view();
+        assert_eq!((v.files.len(), v.n_failed, v.n_unanalysed), (2, 1, 0));
+        let lines = w.failed_lines(cx);
+        assert_eq!(lines[0], "解析できないファイル 1 件");
+        assert_eq!(lines[1], "e.jpg: 中身が空です（0 バイト）");
+    });
+    let s2 = s.clone();
+    let mut process = app.open_window(move |_, cx| ProcessScreen::new(s2, cx));
+    process.draw();
+    assert_eq!(process.read(|p, _| p.failed_files), 1);
+    app.update(|cx| s.update(cx, |s, cx| s.start(JobKind::RetryErrors, cx)));
+    until(&mut app, "the job ends", |app| {
+        app.read(|cx| {
+            s.read(cx)
+                .jobs
+                .iter()
+                .any(|j| j.kind == JobKind::RetryErrors && j.over())
+        })
+    });
+    let args = test_support::fake_args(&t);
+    let retried = args.iter().find(|a| a.starts_with("analyze ")).unwrap();
+    assert!(retried.ends_with(" --retry-errors"), "{args:?}");
+}
+
+#[test]
 fn r_makes_the_candidates_again_and_a_key_pressed_as_they_change_moves_nothing() {
     let mut app = TestApp::new();
     let (t, s, mut win) = sort_screen_with(&mut app, "sort-remake", |t, parts| {

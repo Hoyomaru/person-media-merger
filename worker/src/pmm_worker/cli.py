@@ -122,7 +122,8 @@ def _load(load: Callable[[], Any]) -> Any:
 def _analyze(ctx: Context) -> dict[str, Any]:
     settings = config.load(ctx.config)
     file_ids = _file_ids(ctx.args.file_ids)
-    sql = f"SELECT EXISTS (SELECT 1 FROM files WHERE {db.PENDING_MEDIA}"
+    wanted = f"(({db.PENDING_MEDIA}) OR ({db.FAILED_MEDIA}))" if ctx.args.retry_errors else db.PENDING_MEDIA
+    sql = f"SELECT EXISTS (SELECT 1 FROM files WHERE {wanted}"
     params: list[Any] = []
     if file_ids is not None:
         sql += " AND id IN (SELECT value FROM json_each(?))"
@@ -137,6 +138,8 @@ def _analyze(ctx: Context) -> dict[str, Any]:
     from pmm_worker.analysis import pipeline  # heavy (onnxruntime, PyAV, OpenCV): only for this command
 
     loaded = _load(lambda: pipeline.load_models(models_dir))
+    if ctx.args.retry_errors:  # only now: without the models they keep their reasons
+        pipeline.put_back_errors(ctx.conn, file_ids)
     try:
         report = pipeline.analyze(
             ctx.conn, settings, ctx.data_dir, loaded, ctx.emit, ctx.cancel, limit=ctx.args.limit, file_ids=file_ids
@@ -281,6 +284,7 @@ def _parser() -> argparse.ArgumentParser:
     an = sub.add_parser("analyze", parents=[common], help="未解析の画像と動画を解析する（顔・場面のベクトル・サムネ）")
     an.add_argument("--file-ids", help="解析するファイルの id（JSON の配列。既定は未解析のすべて）")
     an.add_argument("--limit", type=_positive, help="解析するファイルの数の上限")
+    an.add_argument("--retry-errors", action="store_true", help="解析できなかったファイルも、もう一度解析する")
     sub.add_parser(
         "folder-stats",
         parents=[common],
