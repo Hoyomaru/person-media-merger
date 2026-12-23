@@ -16,7 +16,7 @@ from pmm_worker.dims import FACE_DIM
 from pmm_worker.errors import Cancelled
 from pmm_worker.knn import cpu_top_k, top_k
 from pmm_worker.people.faces import FaceSet
-from pmm_worker.people.match import file_top_people
+from pmm_worker.people.match import PICTURE_OFF, VIDEO_OFF, file_people_by_points, file_top_people
 from pmm_worker.people.outliers import Limits, find_outliers
 from pmm_worker.people.pairs import Unit, pair_score
 
@@ -691,6 +691,57 @@ def test_face_rows_of_the_best_pair():
     best = {p: (s, q, r) for p, s, q, r in got[9]}
     assert best[1][1:] == (1, 1)
     assert best[0][1:] == (0, 2)
+
+
+# ----- the points of a file's persons (file_people_by_points) -----
+
+
+def by_points(q, qf, ref, ref_person, videos=(), **kw):
+    return file_people_by_points(
+        np.stack(q).astype(np.float32),
+        np.array(qf),
+        np.stack(ref).astype(np.float32),
+        np.array(ref_person),
+        set(videos),
+        **kw,
+    )
+
+
+def test_points_are_the_likeness_and_the_lead_over_the_next_person():
+    ref = [unit((0, 1)), unit((1, 1))]
+    q = unit((0, 0.7), (1, 0.5), (2, np.sqrt(1 - 0.49 - 0.25)))
+    [(first, a, _, _), (second, b, _, _)] = by_points([q], [1], ref, [0, 1])[1]
+    assert (first, second) == (0, 1)
+    assert abs(a - (0.7 + 0.2 - PICTURE_OFF)) < 1e-5 and abs(b - 0.5) < 1e-5
+    # as alike to somebody else: no lead, so fewer points though the likeness is the same; the next has no more
+    twins = by_points([q], [1], [ref[0], ref[0]], [0, 1])[1]
+    assert [round(x[1], 5) for x in twins] == [round(0.7 - PICTURE_OFF, 5)] * 2
+    # a video has its own amount taken off; the points stay within 0 and 1
+    assert abs(by_points([q], [1], ref, [0, 1], videos=[1])[1][0][1] - (a + PICTURE_OFF - VIDEO_OFF)) < 1e-5
+    assert by_points([ref[0]], [1], ref, [0, 1])[1][0][1] == 1.0 and by_points([ref[0]], [1], ref, [0, 1])[1][1][1] == 0.0
+
+
+def test_one_frame_of_a_long_video_is_not_enough():
+    ref = [unit((0, 1)), unit((1, 1))]
+    other = unit((5, 1))
+    five = by_points([ref[0], *[other] * 4], [1] * 5, ref, [0, 1], videos=[1])[1][0]
+    ten = by_points([ref[0], *[other] * 9], [1] * 10, ref, [0, 1], videos=[1])[1][0]
+    both = by_points([ref[0], ref[0], *[other] * 8], [1] * 10, ref, [0, 1], videos=[1])[1][0]
+    assert five[0] == ten[0] == both[0] == 0
+    assert five[1] == both[1] == 1.0  # 1 of 5, 2 of 10
+    assert ten[1] < 1.0
+    assert ten[2:] == (0, 0)  # still the most alike pair
+
+
+def test_who_the_file_is_not_does_not_take_the_lead_away():
+    ref = [unit((0, 1)), unit((1, 1))]
+    q = unit((0, 0.7), (1, 0.6), (2, np.sqrt(1 - 0.49 - 0.36)))
+    [(person, refused, _, _)] = by_points([q], [1], ref, [0, 1], exclude={(1, 0)})[1]
+    assert person == 1 and refused > 0.6  # the owner said it is not person 0: person 1 leads
+    [(person, held, _, _)] = by_points([q], [1], ref, [0, 1], leave_out={(1, 0)})[1]
+    # person 0 has the same file: listed already, and still the likelier one, so person 1 has only its likeness
+    assert person == 1 and abs(held - 0.6) < 1e-5 and refused > held + 0.1
+    assert by_points([q], [1], ref[:1], [0], exclude={(1, 0)}) == {} == by_points([q], [1], ref[:1], [0], leave_out={(1, 0)})
 
 
 def test_cpu_search_is_exact():
