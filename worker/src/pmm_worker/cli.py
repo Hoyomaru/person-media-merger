@@ -210,12 +210,6 @@ def _match_people(ctx: Context) -> dict[str, Any]:
 
 def _framegrab(ctx: Context) -> dict[str, Any]:
     settings = config.load(ctx.config)
-    if ctx.args.measure:
-        if ctx.args.limit is not None:
-            raise WorkerError(ExitCode.BAD_ARGS, "config", "--limit は --measure と一緒には使えません", "--limit")
-        from pmm_worker.framegrab import measure  # numpy (and the GPU search): only for this command
-
-        return measure.measure(ctx.conn, settings, ctx.data_dir, ctx.emit, ctx.cancel, use_gpu=not ctx.args.cpu)
     from pmm_worker.framegrab import run  # PyAV, OpenCV (and the GPU search): only for this command
 
     report = run.framegrab(
@@ -302,13 +296,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     mp.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
     fg = sub.add_parser("framegrab", parents=[common], help="動画のコマを切り出した画像を探す")
-    fg.add_argument(
-        "--measure",
-        action="store_true",
-        help="見つかっている切り抜きで、粗い絞り込みのしきい値ごとの見つかり方と調べる量を数える（何も書かない）",
-    )
     fg.add_argument("--cpu", action="store_true", help="GPU を使わずに探す（遅い。答えは同じ）")
-    fg.add_argument("--limit", type=_positive, help="精査する画像の数の上限（似ている順。速さを測るとき）")
+    fg.add_argument("--limit", type=_positive, help="精査する画像の数の上限（似ている順）")
     th = sub.add_parser(
         "thumbs", parents=[common], help="未解析のファイルのサムネだけを作る（CPU。あるサムネは変えない）"
     )

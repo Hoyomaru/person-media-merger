@@ -174,9 +174,7 @@ pub enum JobKind {
     RetryErrors,
     FolderStats,
     MatchPeople,
-    /// how low the frame-grab search's coarse threshold has to be, numbers only (M4 plan 4.2)
-    MeasureFramegrab,
-    /// the frame-grab search itself (M4 plan 4.3); for now only a few images at a time, to time it
+    /// the frame-grab search (M4 plan 4.3)
     Framegrab,
     /// thumbnails of files not analysed yet, asked by the screens (design doc 6.4)
     Thumbs,
@@ -192,7 +190,6 @@ impl JobKind {
             JobKind::RetryErrors => "解析できなかったファイルの解析",
             JobKind::FolderStats => "推定",
             JobKind::MatchPeople => "候補作り",
-            JobKind::MeasureFramegrab => "切り抜き探しのしきい値を測る",
             JobKind::Framegrab => "切り抜き探し",
             JobKind::Thumbs => "サムネ作り",
             JobKind::Crops => "顔の切り抜き作り",
@@ -207,7 +204,6 @@ impl JobKind {
             | JobKind::RetryErrors
             | JobKind::FolderStats
             | JobKind::MatchPeople
-            | JobKind::MeasureFramegrab
             | JobKind::Framegrab => Slot::Gpu,
             JobKind::Thumbs | JobKind::Crops => Slot::Cpu,
         }
@@ -220,7 +216,7 @@ impl JobKind {
             JobKind::Analyze | JobKind::RetryErrors => "analyze",
             JobKind::FolderStats => "folder-stats",
             JobKind::MatchPeople => "match-people",
-            JobKind::MeasureFramegrab | JobKind::Framegrab => "framegrab",
+            JobKind::Framegrab => "framegrab",
             JobKind::Thumbs => "thumbs",
             JobKind::Crops => "crops",
         }
@@ -266,9 +262,6 @@ pub fn job_args(kind: JobKind, data_dir: &Path) -> Vec<OsString> {
     }
     if kind == JobKind::MatchPeople {
         args.push("--scene".into()); // this app tells these candidates from the faces'
-    }
-    if kind == JobKind::MeasureFramegrab {
-        args.push("--measure".into()); // counts only: no frame grab is looked for
     }
     args
 }
@@ -1374,15 +1367,6 @@ impl Session {
     pub fn start(&mut self, kind: JobKind, cx: &mut Context<Self>) {
         let args = self.data_dir_args(kind);
         self.start_job(kind, args, cx);
-    }
-
-    /// Queues `framegrab`, for at most `limit` images (the most alike first).
-    pub fn start_framegrab(&mut self, limit: Option<u32>, cx: &mut Context<Self>) {
-        let mut args = self.data_dir_args(JobKind::Framegrab);
-        if let Some(n) = limit {
-            args.extend(["--limit".into(), n.to_string().into()]);
-        }
-        self.start_job(JobKind::Framegrab, args, cx);
     }
 
     /// Takes the waiting jobs off the queue and asks the running ones to stop; 「全部まとめて」 stops there.

@@ -3,7 +3,6 @@
 //! 「全部まとめて」 (all of them in turn, with the person sync before match-people; a step that does not end
 //! well stops the rest). The waiting jobs can be raised or taken off, and the running ones stopped, one by
 //! one.
-//! `framegrab --measure` (M4 plan 4.2) is run from its own button, its last result shown as a table (`measured`).
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Window,
@@ -13,7 +12,6 @@ use gpui::{
 use pmm_db::reads::Run;
 use pmm_worker_client::{State, Status};
 
-use crate::measured::{self, Measured};
 use crate::session::{Chain, ChainState, Job, JobKind, Session};
 use crate::theme;
 use pmm_worker_client::JobId;
@@ -21,15 +19,10 @@ use pmm_worker_client::JobId;
 /// How many past runs are listed.
 pub const RUNS: usize = 30;
 
-/// How many images 「少しだけ流して速さを測る」 checks.
-pub const FRAMEGRAB_TRIAL: u32 = 200;
-
 pub struct ProcessScreen {
     session: Entity<Session>,
     runs: Vec<Run>,
     generation: u64,
-    /// what the last `framegrab --measure` found
-    pub measured: Option<Measured>,
     /// photos and videos that could not be analysed
     pub failed_files: i64,
     focus: FocusHandle,
@@ -50,7 +43,6 @@ impl ProcessScreen {
             generation: session.read(cx).generation,
             session,
             runs: Vec::new(),
-            measured: None,
             failed_files: 0,
             focus: cx.focus_handle(),
             _sub: sub,
@@ -71,9 +63,6 @@ impl ProcessScreen {
         }
         if let Ok(n) = pmm_db::reads::failed_files(&conn) {
             self.failed_files = n;
-        }
-        if let Ok(m) = measured::last(&conn) {
-            self.measured = m;
         }
     }
 
@@ -179,12 +168,10 @@ pub fn job_lines(job: &Job) -> Vec<String> {
         out.push(exit.outcome.label().to_owned());
     }
     if let Some(r) = &s.result {
-        if job.kind == JobKind::MeasureFramegrab {
-            out.push("結果は下の「切り抜き探しのしきい値」に出しました".into());
-        } else if job.kind == JobKind::Framegrab {
+        if job.kind == JobKind::Framegrab {
             let n = |k: &str| r.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
             out.push(format!(
-                "{} 枚・{} 組を精査しました（見つかった {} 枚、残り {} 枚）。速さは下の「切り抜き探しのしきい値」に出しました",
+                "{} 枚・{} 組を精査しました（見つかった {} 枚、残り {} 枚）",
                 n("processed"),
                 n("processed_pairs"),
                 n("matched"),
@@ -226,47 +213,6 @@ fn result_numbers(r: &serde_json::Map<String, serde_json::Value>) -> Vec<String>
     parts
 }
 
-/// What `framegrab --measure` found: a row per threshold (the one set now marked), and the rest in lines below.
-fn measured_table(m: Measured) -> impl IntoElement {
-    const WIDTHS: [f32; 6] = [70., 190., 190., 130., 130., 130.];
-    let line = |cells: Vec<String>, dim: bool, mark: bool| {
-        div()
-            .flex()
-            .flex_row()
-            .gap_2()
-            .when(dim, |d| d.text_color(theme::dim()))
-            .when(mark, |d| d.text_color(theme::accent()))
-            .children(
-                cells
-                    .into_iter()
-                    .zip(WIDTHS)
-                    .map(|(c, w)| div().w(px(w)).child(c)),
-            )
-            .when(mark, |d| d.child("← 今の設定"))
-    };
-    let current = m.current;
-    div()
-        .p_1()
-        .bg(theme::panel())
-        .text_xs()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_color(theme::dim())
-                .child(format!("{} の結果", m.at)),
-        )
-        .child(line(m.head, true, false))
-        .children(
-            m.rows
-                .into_iter()
-                .enumerate()
-                .map(move |(i, r)| line(r, false, current == Some(i))),
-        )
-        .children(m.notes.into_iter().map(|n| div().child(n)))
-}
-
 fn status_label(status: &str) -> &str {
     match status {
         "running" => "実行中",
@@ -287,9 +233,7 @@ impl Focusable for ProcessScreen {
 impl Render for ProcessScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
-        let can_measure = !s.queued(JobKind::MeasureFramegrab) && s.worker.is_some();
-        // the trial and the whole search share a kind: one at a time
-        let can_time = !s.queued(JobKind::Framegrab) && s.worker.is_some();
+        let can_search = !s.queued(JobKind::Framegrab) && s.worker.is_some();
         // something to stop: a job running or waiting
         let running =
             s.jobs.iter().any(|j| !j.over()) || s.chain.as_ref().is_some_and(Chain::running);
@@ -482,48 +426,21 @@ impl Render for ProcessScreen {
                                 .child(div().h_full().w(gpui::relative(f.clamp(0., 1.))).bg(theme::accent())),
                         )
                     })
-                    .child(section("切り抜き探しのしきい値"))
+                    .child(section("切り抜き探し"))
                     .child(div().text_xs().text_color(theme::dim()).child(
-                        "見つかっている切り抜きを正解にして、粗い絞り込み（DINOv3）のしきい値ごとに、どれだけ見つかるかと、精査で読む量を数えます（何も書きません。ファイルも読みません）",
+                        "まだ調べていない画像を、似ている順に全部精査します（NAS から読みます。途中で止めても、次は続きから。「全部まとめて」と毎晩の取り込みでも、候補作りのあとに流れます）",
                     ))
-                    .child(div().text_xs().text_color(theme::dim()).child(format!(
-                        "「少しだけ流して速さを測る」は、今のしきい値で似ている順に {FRAMEGRAB_TRIAL} 枚だけ本当に精査し（NAS から読みます。見つかったものは記録され、あとで確かめられます）、1 組あたりの秒数から、しきい値ごとの見込み時間を表に足します。「残り全部を探す」は、まだ調べていない画像を全部精査します（途中で止めても、次は続きから。「全部まとめて」と毎晩の取り込みでも、候補作りのあとに流れます）"
-                    )))
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(theme::button(
-                                "measure-framegrab",
-                                "しきい値を測る",
-                                can_measure,
-                                cx.listener(|this, _, _, cx| {
-                                    this.session
-                                        .update(cx, |s, cx| s.start(JobKind::MeasureFramegrab, cx))
-                                }),
-                            ))
-                            .child(theme::button(
-                                "time-framegrab",
-                                "少しだけ流して速さを測る",
-                                can_time,
-                                cx.listener(|this, _, _, cx| {
-                                    this.session.update(cx, |s, cx| {
-                                        s.start_framegrab(Some(FRAMEGRAB_TRIAL), cx)
-                                    })
-                                }),
-                            ))
-                            .child(theme::button(
-                                "framegrab",
-                                "残り全部を探す",
-                                can_time,
-                                cx.listener(|this, _, _, cx| {
-                                    this.session
-                                        .update(cx, |s, cx| s.start_framegrab(None, cx))
-                                }),
-                            )),
+                        div().flex().flex_row().child(theme::button(
+                            "framegrab",
+                            "残り全部を探す",
+                            can_search,
+                            cx.listener(|this, _, _, cx| {
+                                this.session
+                                    .update(cx, |s, cx| s.start(JobKind::Framegrab, cx))
+                            }),
+                        )),
                     )
-                    .when_some(self.measured.clone(), |d, m| d.child(measured_table(m)))
                     .child(section("履歴"))
                     .when(self.runs.is_empty(), |d| {
                         d.child(div().text_xs().text_color(theme::dim()).child("まだありません"))
