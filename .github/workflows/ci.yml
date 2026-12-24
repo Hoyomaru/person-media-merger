@@ -1,0 +1,35 @@
+# 手元の確かめ（scripts/check.ps1）と同じものを、きれいな Windows で回す。GPU とモデルの要るテストは入らない（手元だけ）。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: worker/uv.lock
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: 環境を作る（scripts/setup_env.ps1）
+        shell: pwsh
+        run: ./scripts/setup_env.ps1
+      - name: 確かめる（scripts/check.ps1）
+        shell: pwsh
+        run: ./scripts/check.ps1

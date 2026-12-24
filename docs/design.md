@@ -497,7 +497,7 @@ E:\Apps\pmm\
   - 窓を出さないテスト（GPUI の `TestApp`）で、キー操作のあとの状態と描いた結果を確かめる。`check.ps1` で回る
   - 本物の描画の絵は `#[ignore]` にして（`app/crates/pmm-ui/tests/snapshot.rs`）、画面を大きく変えたときに撮って見る
   - IME・ドロップ・エクスプローラー・常に手前は、作り物のデモを開いて、手で確かめる
-- CI は持たない。`scripts/check.ps1` と pre-push フックで確かめる
+- `scripts/check.ps1` と pre-push フックで確かめる。CI（`.github/workflows/ci.yml`）は同じものを回すだけで、GPU とモデルの要るテストは手元だけ
 
 ---
 

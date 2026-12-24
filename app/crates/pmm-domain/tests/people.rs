@@ -200,6 +200,8 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
+        // Close the database first: Windows does not delete an open file, and the fields are dropped only after this.
+        self.conn = Connection::open_in_memory().unwrap();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

@@ -4,6 +4,7 @@
 //!   nas\Pre\撮影\a.jpg, b.jpg (+ a.jpg.xmp, Thumbs.db)   both: 山田 (0.8)
 //!   nas\人物別\山田\                                     山田's primary folder
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -14,8 +15,27 @@ pub struct Temp(pub PathBuf);
 
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // The test's TestApp is dropped after this and still holds the database open, and Windows does not delete an
+        // open file. What is left is removed when the test's thread ends.
+        if std::fs::remove_dir_all(&self.0).is_err() && self.0.exists() {
+            let _ = LEFT.try_with(|l| l.0.borrow_mut().push(self.0.clone()));
+        }
     }
+}
+
+/// The folders a test could not remove yet; removed at the end of its thread (each test has its own).
+struct Left(RefCell<Vec<PathBuf>>);
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        for dir in self.0.borrow().iter() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+thread_local! {
+    static LEFT: Left = const { Left(RefCell::new(Vec::new())) };
 }
 
 impl Temp {
