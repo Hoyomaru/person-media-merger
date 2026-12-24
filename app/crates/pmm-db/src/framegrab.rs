@@ -84,17 +84,6 @@ pub fn open(conn: &Connection) -> rusqlite::Result<Vec<Match>> {
     stmt.query_map([], one)?.collect()
 }
 
-/// How many [`open`] would return (for the menu's count).
-pub fn open_count(conn: &Connection) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COUNT(*) FROM framegrab_matches m \
-         JOIN files i ON i.id = m.image_id JOIN files v ON v.id = m.video_id \
-         WHERE m.status = 'open' AND i.present = 1 AND v.present = 1",
-        [],
-        |r| r.get(0),
-    )
-}
-
 /// `D`: the match is not a frame grab (`on`), or `Ctrl+Z` takes that back. Only an `open` row is dismissed and
 /// only a `dismissed` one reopened. Returns whether the row changed.
 pub fn set_dismissed(conn: &mut Connection, id: i64, on: bool) -> rusqlite::Result<bool> {
@@ -153,7 +142,6 @@ mod tests {
         let ids: Vec<i64> = got.iter().map(|m| m.id).collect();
         // b\w.mp4 before z\v.mp4, then by the time in the video; gone files and other states left out
         assert_eq!(ids, [12, 11, 10]);
-        assert_eq!(open_count(&c).unwrap(), 3);
         let m = &got[2];
         assert_eq!(
             m.image,
