@@ -27,6 +27,12 @@ jobs:
         with:
           workspaces: app
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: ffmpeg を入れる（ワーカーのテストが作り物の動画を作る）
+        shell: pwsh
+        run: |
+          choco install ffmpeg --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ffmpeg -hide_banner -version
       - name: 環境を作る（scripts/setup_env.ps1）
         shell: pwsh
         run: ./scripts/setup_env.ps1
