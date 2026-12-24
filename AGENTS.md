@@ -16,9 +16,9 @@ pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、
 
 ## 進め方
 
-- **CI はない**（GPU と NAS が要るので、意図して手元だけ）。`check.ps1` と pre-push フックが頼り。`git push --no-verify` は文章だけの直しなど、持ち主に言われたときだけ。
+- **CI は `check.ps1` と同じものだけ**（`.github/workflows/ci.yml`。GPU とモデルの要るテストは手元だけ）。必須のチェックにはしていない。まず `check.ps1` と pre-push フックで確かめる。`git push --no-verify` は文章だけの直しなど、持ち主に言われたときだけ。
 - main へ直接 push しない。ブランチを切って PR を作り、手元で `check.ps1` が通ったことを PR に書く（ルールセットは強制 push と削除を止めるだけで、直接 push は止まらないので、決まりとして守る）。
-- 待つべき CI がないので、auto-merge はオフのまま（付けても待つものがなく、すぐマージされるだけ）。手元で `check.ps1` が通り、PR を作ったら、コーディング AI がそのまま squash マージしてよい（持ち主の了承済み）。
+- 必須のチェックがないので、auto-merge はオフのまま（付けても待つものがなく、すぐマージされるだけ）。CI が落ちたら直す。手元で `check.ps1` が通り、PR を作ったら、コーディング AI がそのまま squash マージしてよい（持ち主の了承済み）。
 - squash でマージされ、PR のタイトルと本文がそのままコミットになる。タイトルは「何をするか（補足）」、本文は「## 内容」と「## 確かめたこと（手元）」。
 - コードのコメントと docstring は英語、README・docs・PR・画面の文言は日本語。
 
