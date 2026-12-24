@@ -79,22 +79,6 @@ pub enum InputEvent {
 /// Checks the text on `Enter`; `Err` holds the message shown under the input.
 pub type Validator = fn(&str) -> Result<(), String>;
 
-/// The input's state after each change, for tools that check what the IME did without looking at the
-/// screen (M1 plan, A7: `t4-ime.ps1`). Offsets are in UTF-16 units, as the IME sees them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InputTrace<'a> {
-    /// `insert`, `mark`, `commit`, `unmark`, `submit`, `cancel`, `rejected`, `enter_ignored` or
-    /// `escape_ignored`.
-    pub event: &'static str,
-    pub text: &'a str,
-    /// The composing text, if any.
-    pub marked: Option<&'a str>,
-    pub cursor16: usize,
-    pub selected16: Range<usize>,
-}
-
-type TraceFn = Box<dyn Fn(&InputTrace<'_>)>;
-
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -106,7 +90,6 @@ pub struct TextInput {
     is_selecting: bool,
     validator: Option<Validator>,
     error: Option<SharedString>,
-    trace: Option<TraceFn>,
     /// drawn with the focus frame last time
     framed: bool,
 }
@@ -127,7 +110,6 @@ impl TextInput {
             is_selecting: false,
             validator: None,
             error: None,
-            trace: None,
             framed: false,
         }
     }
@@ -147,11 +129,6 @@ impl TextInput {
     pub fn with_validator(mut self, validator: Validator) -> Self {
         self.validator = Some(validator);
         self
-    }
-
-    /// Calls `f` after every change (see [`InputTrace`]).
-    pub fn set_trace(&mut self, f: impl Fn(&InputTrace<'_>) + 'static) {
-        self.trace = Some(Box::new(f));
     }
 
     pub fn text(&self) -> &str {
@@ -179,40 +156,23 @@ impl TextInput {
         self.marked_range.is_some()
     }
 
-    fn emit_trace(&self, event: &'static str) {
-        if let Some(trace) = &self.trace {
-            trace(&InputTrace {
-                event,
-                text: &self.content,
-                marked: self.marked_range.as_ref().map(|r| &self.content[r.clone()]),
-                cursor16: offset_to_utf16(&self.content, self.cursor_offset()),
-                selected16: self.range_to_utf16(&self.selected_range),
-            });
-        }
-    }
-
     fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_composing() {
             // The IME should swallow Enter while composing; ignore it if it ever reaches us.
-            self.emit_trace("enter_ignored");
             return;
         }
         if let Some(Err(message)) = self.validator.map(|v| v(&self.content)) {
             self.error = Some(message.into());
-            self.emit_trace("rejected");
             cx.notify();
             return;
         }
-        self.emit_trace("submit");
         cx.emit(InputEvent::Submit(self.content.to_string()));
     }
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_composing() {
-            self.emit_trace("escape_ignored");
             return;
         }
-        self.emit_trace("cancel");
         cx.emit(InputEvent::Cancel);
     }
 
@@ -370,9 +330,8 @@ impl TextInput {
     }
 
     /// After any change to the text or the composing text.
-    fn text_changed(&mut self, event: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn text_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
-        self.emit_trace(event);
         window.notify_text_input_changed(&self.focus_handle);
         // Tell the IME where the caret is after the next frame, so its candidate window opens under
         // the text (not in a screen corner).
@@ -528,7 +487,7 @@ impl EntityInputHandler for TextInput {
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        self.text_changed("unmark", window, cx);
+        self.text_changed(window, cx);
     }
 
     fn replace_text_in_range(
@@ -550,8 +509,8 @@ impl EntityInputHandler for TextInput {
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
-        let was_marked = self.marked_range.take().is_some();
-        self.text_changed(if was_marked { "commit" } else { "insert" }, window, cx);
+        self.marked_range = None;
+        self.text_changed(window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -584,7 +543,7 @@ impl EntityInputHandler for TextInput {
             })
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
-        self.text_changed("mark", window, cx);
+        self.text_changed(window, cx);
     }
 
     fn bounds_for_range(
@@ -887,8 +846,6 @@ mod tests {
 /// Headless tests on GPUI's TestApp (fake platform, no window on screen; M1 plan, A6).
 #[cfg(test)]
 mod ui_tests {
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     use gpui::{
         Bounds, Context, Entity, EntityInputHandler, IntoElement, Render, Subscription, TestApp,
@@ -1044,37 +1001,5 @@ mod ui_tests {
             i.bounds_for_range(0..5, field, window, cx)
         });
         assert!(drawn.unwrap().right() > painted_end);
-    }
-
-    #[test]
-    fn trace_reports_each_change_in_utf16_units() {
-        let (_app, mut win) = open("");
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let sink = log.clone();
-        with_input(&mut win, move |i, _, _| {
-            i.set_trace(move |t| {
-                sink.borrow_mut().push((
-                    t.event,
-                    t.text.to_string(),
-                    t.marked.map(str::to_string),
-                    t.cursor16,
-                ))
-            })
-        });
-        with_input(&mut win, |i, window, cx| {
-            i.replace_and_mark_text_in_range(None, "えも", None, window, cx)
-        });
-        with_input(&mut win, |i, window, cx| {
-            i.replace_text_in_range(None, "😀", window, cx)
-        });
-        win.simulate_keystrokes("enter");
-        assert_eq!(
-            *log.borrow(),
-            [
-                ("mark", "えも".to_string(), Some("えも".to_string()), 2),
-                ("commit", "😀".to_string(), None, 2),
-                ("submit", "😀".to_string(), None, 2),
-            ]
-        );
     }
 }

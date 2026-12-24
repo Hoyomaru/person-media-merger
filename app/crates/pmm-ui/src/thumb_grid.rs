@@ -218,14 +218,6 @@ impl ThumbGrid {
         cx.notify();
     }
 
-    pub fn scroll_handle(&self) -> &UniformListScrollHandle {
-        &self.scroll
-    }
-
-    pub fn cols(&self) -> usize {
-        self.cols
-    }
-
     /// How many rows there are, the titles among them.
     pub fn total_rows(&self) -> usize {
         if self.sections.is_empty() {
@@ -290,11 +282,6 @@ impl ThumbGrid {
     /// Of the cells drawn in the last frame: how many had their image, and how many there were.
     pub fn visible_loaded(&self) -> (usize, usize) {
         self.visible_loaded
-    }
-
-    /// The total size of the cached images.
-    pub fn cache_bytes(&self) -> usize {
-        self.cache.bytes()
     }
 
     /// How many images wait to be released from the GPU.

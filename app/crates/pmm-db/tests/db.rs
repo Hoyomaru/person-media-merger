@@ -286,9 +286,6 @@ fn the_record_by_operation() {
     let steps = reads::steps(&ro, 2).unwrap();
     assert_eq!(steps.iter().map(|s| s.seq).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(steps[1].dst, "X:\\人物\\2-2.jpg");
-    let planned = reads::planned_steps(&ro).unwrap();
-    assert_eq!(planned.len(), 1);
-    assert_eq!((planned[0].batch, planned[0].seq), (2, 2));
 }
 
 #[test]

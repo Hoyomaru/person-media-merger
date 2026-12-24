@@ -186,11 +186,3 @@ pub fn steps(conn: &Connection, batch: i64) -> rusqlite::Result<Vec<Step>> {
     ))?;
     stmt.query_map([batch], step)?.collect()
 }
-
-/// The steps still `planned` (an operation that stopped half way; design doc 6.5, step 6), in order.
-pub fn planned_steps(conn: &Connection) -> rusqlite::Result<Vec<Step>> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {STEP_COLUMNS} FROM move_log WHERE state = 'planned' ORDER BY batch, seq"
-    ))?;
-    stmt.query_map([], step)?.collect()
-}
