@@ -183,7 +183,7 @@ impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
         let dry = s.dry_moves;
-        let nightly = s.nightly_notice();
+        let notice = s.notice();
         let can_run = s.worker.is_some();
         let mut band: Vec<String> = s.running_jobs().map(|j| job_lines(j).join("　")).collect();
         if let Some(c) = s.chain.as_ref().filter(|c| c.running()) {
@@ -229,7 +229,7 @@ impl Render for MainWindow {
                     "--dry-moves: ファイルは動かしません。移動は計画を出すだけで、記録にも書きません",
                 ))
             })
-            .when_some(nightly, |d, line| {
+            .when_some(notice, |d, line| {
                 d.child(
                     div()
                         .px_2()
@@ -255,7 +255,7 @@ impl Render for MainWindow {
                             "閉じる",
                             true,
                             cx.listener(|this, _, _, cx| {
-                                this.session.update(cx, |s, cx| s.close_nightly_notice(cx))
+                                this.session.update(cx, |s, cx| s.close_notice(cx))
                             }),
                         )),
                 )

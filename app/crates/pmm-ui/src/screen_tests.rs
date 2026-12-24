@@ -661,7 +661,7 @@ fn a_night_passed_over_is_told_until_a_scan_or_the_owner_closes_it() {
     let line = notice(&app).unwrap();
     assert!(line.starts_with("12-21 03:00") && line.contains("飛ばしました"));
     win.draw();
-    app.update(|cx| s.update(cx, |s, cx| s.close_nightly_notice(cx)));
+    app.update(|cx| s.update(cx, |s, cx| s.close_notice(cx)));
     assert_eq!(notice(&app), None);
 
     // closed for that night only; a scan since then ends it, one before does not
@@ -682,6 +682,40 @@ fn a_night_passed_over_is_told_until_a_scan_or_the_owner_closes_it() {
     assert_eq!(notice(&app), None);
 
     night(&mut app, 23, "ok");
+    assert_eq!(notice(&app), None);
+}
+
+#[test]
+fn a_last_scan_long_ago_is_told_until_a_new_one_or_the_owner_closes_it() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "late");
+    let s2 = s.clone();
+    let mut win = app.open_window(move |window, cx| MainWindow::new(s2, window, cx));
+    let notice = |app: &TestApp| app.read(|cx| s.read(cx).notice());
+    assert_eq!(notice(&app), None, "never scanned: a new data_dir");
+    let scan = |app: &mut TestApp, ago: &str| {
+        let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+        c.execute(
+            "INSERT INTO worker_runs (command, args_json, started_at, status)
+                 VALUES ('scan', '{}', strftime('%Y-%m-%dT%H:%M:%f', 'now', 'localtime', ?1), 'done')",
+            [ago],
+        )
+        .unwrap();
+        app.update(|cx| s.update(cx, |s, cx| s.reload(cx)));
+        app.run_until_parked();
+    };
+    scan(&mut app, "-50 hours");
+    assert!(notice(&app).unwrap().ends_with("2 日以上たっています"));
+    win.draw();
+    scan(&mut app, "-20 hours");
+    assert_eq!(notice(&app), None);
+
+    // closed: not said again of the same scan
+    scan(&mut app, "-30 hours");
+    assert!(notice(&app).is_some());
+    app.update(|cx| s.update(cx, |s, cx| s.close_notice(cx)));
+    app.advance_clock(crate::session::DATA_POLL);
+    app.run_until_parked();
     assert_eq!(notice(&app), None);
 }
 

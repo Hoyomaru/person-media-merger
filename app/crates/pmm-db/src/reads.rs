@@ -54,6 +54,15 @@ pub fn last_done_run(conn: &Connection, command: &str) -> rusqlite::Result<Optio
     .optional()
 }
 
+/// How many whole hours ago `at` was (a `worker_runs` time: local). `None`: not a time.
+pub fn hours_since(conn: &Connection, at: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT CAST((julianday('now', 'localtime') - julianday(?1)) * 24 AS INTEGER)",
+        [at],
+        |r| r.get(0),
+    )
+}
+
 /// How many changes the candidates are behind (design doc 5.3: 「候補が古い（N 回変わったあと）」):
 /// `meta.data_version` minus the one the last finished `match-people` used. `None` when there are no
 /// candidates yet.

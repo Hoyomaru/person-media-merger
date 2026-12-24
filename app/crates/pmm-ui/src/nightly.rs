@@ -17,6 +17,26 @@ pub struct Nightly {
     pub exit_code: i64,
 }
 
+/// From how many hours after the last scan on the app says so: the nightly run did not come (the PC was off, which
+/// leaves no trace).
+const LATE_HOURS: i64 = 24;
+
+/// 「12-22 03:00」 of a local time.
+fn short(at: &str) -> String {
+    at.get(5..16).unwrap_or(at).replace('T', " ")
+}
+
+/// What to say when the last scan, begun at `at`, was `hours` ago. `None`: it is recent.
+pub fn late_line(at: &str, hours: i64) -> Option<String> {
+    (hours >= LATE_HOURS).then(|| {
+        let days = hours / 24;
+        format!(
+            "最後の取り込み（{}）から {days} 日以上たっています",
+            short(at)
+        )
+    })
+}
+
 pub fn path(data_dir: &Path) -> PathBuf {
     data_dir.join("logs").join("nightly.json")
 }
@@ -34,7 +54,7 @@ impl Nightly {
 
     /// 「12-23 03:00 の毎晩の取り込みは…」
     pub fn line(&self) -> String {
-        let at = self.at.get(5..16).unwrap_or(&self.at).replace('T', " ");
+        let at = short(&self.at);
         let how = match (self.status.as_str(), self.exit_code) {
             ("ok", _) => "終わりました".to_owned(),
             ("skipped", BUSY) => "別の処理が動いていたので、途中でやめました".to_owned(),
@@ -69,5 +89,15 @@ mod tests {
         assert!(line("skipped", 0).ends_with("アプリが開いていたので、飛ばしました"));
         assert!(line("skipped", 6).contains("別の処理が動いていた"));
         assert!(line("failed", 1).contains("終了コード 1"));
+    }
+
+    #[test]
+    fn a_scan_a_day_ago_is_late() {
+        let at = "2026-12-22T03:00:03.120";
+        assert_eq!(late_line(at, 23), None);
+        assert_eq!(
+            late_line(at, 53).unwrap(),
+            "最後の取り込み（12-22 03:00）から 2 日以上たっています"
+        );
     }
 }

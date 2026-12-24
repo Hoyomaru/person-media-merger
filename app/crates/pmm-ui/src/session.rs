@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use gpui::{Context, Task};
 use rusqlite::Connection;
 
-use crate::nightly::Nightly;
+use crate::nightly::{self, Nightly};
 use pmm_core::config::Settings;
 use pmm_domain::people::{self, TakeOut};
 use pmm_domain::sorting::{SortIndex, View};
@@ -158,6 +158,10 @@ impl SwapGuard {
 
 fn last_scan(conn: &Connection) -> rusqlite::Result<Option<String>> {
     Ok(pmm_db::reads::last_done_run(conn, "scan")?.map(|r| r.started_at))
+}
+
+fn hours_since(conn: &Connection, at: Option<&str>) -> Option<i64> {
+    pmm_db::reads::hours_since(conn, at?).ok().flatten()
 }
 
 /// The persons on `1` `2` `3`.
@@ -472,8 +476,12 @@ pub struct Session {
     pub nightly: Option<Nightly>,
     /// when the last scan that ended well began: a night passed over before it no longer matters
     last_scan: Option<String>,
+    /// how many hours ago that was
+    scan_hours: Option<i64>,
     /// the `at` of the night the owner closed the notice of, until the app is closed
     nightly_closed: Option<String>,
+    /// the last scan when the owner closed the notice: that it is long ago is not said again
+    late_closed: Option<String>,
     /// raised whenever the database may have changed: the screens read again when it moves
     pub generation: u64,
     pub note: Option<Note>,
@@ -540,6 +548,7 @@ impl Session {
         let data_version = pmm_db::data_version(&parts.ro).unwrap_or(0);
         let candidates_behind = pmm_db::reads::candidates_behind(&parts.ro).ok().flatten();
         let last_scan = last_scan(&parts.ro).ok().flatten();
+        let scan_hours = hours_since(&parts.ro, last_scan.as_deref());
         let nightly = Nightly::read(&parts.data_dir);
         let (index, error) = match index {
             Ok(i) => (i, None),
@@ -584,7 +593,9 @@ impl Session {
             candidates_behind,
             nightly,
             last_scan,
+            scan_hours,
             nightly_closed: None,
+            late_closed: None,
             generation: 0,
             note: parts.backup_error.map(|text| Note {
                 text,
@@ -986,6 +997,29 @@ impl Session {
             self.nightly = now;
             cx.notify();
         }
+        let hours = hours_since(&self.ro.lock().unwrap(), self.last_scan.as_deref());
+        if hours != self.scan_hours {
+            self.scan_hours = hours;
+            cx.notify();
+        }
+    }
+
+    /// The line over the screens: how the last night went, or else that the last scan is long ago (the PC was off at
+    /// night, say). Not while one is on its way.
+    pub fn notice(&self) -> Option<String> {
+        if self.queued(JobKind::Scan) {
+            return None;
+        }
+        self.nightly_notice().or_else(|| self.late_notice())
+    }
+
+    fn late_notice(&self) -> Option<String> {
+        let at = self.last_scan.as_ref()?;
+        let running = self.chain.as_ref().is_some_and(Chain::running);
+        if running || self.late_closed.as_ref() == Some(at) {
+            return None;
+        }
+        nightly::late_line(at, self.scan_hours?)
     }
 
     /// The last night was passed over or stopped, and nothing was scanned since (nor is being).
@@ -997,8 +1031,10 @@ impl Session {
         (!since && !closed && !running).then(|| n.line())
     }
 
-    pub fn close_nightly_notice(&mut self, cx: &mut Context<Self>) {
+    /// 「閉じる」: neither of the two is said again, until another night goes wrong.
+    pub fn close_notice(&mut self, cx: &mut Context<Self>) {
         self.nightly_closed = self.nightly.as_ref().map(|n| n.at.clone());
+        self.late_closed = self.last_scan.clone();
         cx.notify();
     }
 
@@ -1027,18 +1063,20 @@ impl Session {
             let v = pmm_db::data_version(&conn)?;
             let behind = pmm_db::reads::candidates_behind(&conn)?;
             let scan = last_scan(&conn)?;
+            let hours = hours_since(&conn, scan.as_deref());
             let index = SortIndex::load(&conn, &settings)?;
-            Ok::<_, rusqlite::Error>((index, v, behind, unsure, scan))
+            Ok::<_, rusqlite::Error>((index, v, behind, unsure, (scan, hours)))
         });
         cx.spawn(async move |this, cx| {
             let got = read.await;
             let _ = this.update(cx, |s, cx| {
                 match got {
-                    Ok((index, v, behind, unsure, scan)) => {
+                    Ok((index, v, behind, unsure, (scan, hours))) => {
                         s.index = Arc::new(index);
                         s.data_version = v;
                         s.candidates_behind = behind;
                         s.last_scan = scan;
+                        s.scan_hours = hours;
                         s.unsure = unsure.unwrap_or(s.unsure);
                     }
                     Err(e) => s.error = Some(format!("DB を読めません: {e}")),
