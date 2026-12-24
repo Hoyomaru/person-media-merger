@@ -32,4 +32,8 @@ jobs:
         run: ./scripts/setup_env.ps1
       - name: 確かめる（scripts/check.ps1）
         shell: pwsh
+        env:
+          # 既定の一時フォルダは短い名前（RUNNER~1）で渡され、長い名前を確かめるテストが落ちる
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: ./scripts/check.ps1
