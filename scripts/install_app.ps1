@@ -18,7 +18,7 @@
   (-AllowDirty installs anyway).
 
 .EXAMPLE
-  pwsh -File scripts\install_app.ps1 -To D:\Apps\pmm
+  pwsh -File scripts\install_app.ps1 -To E:\Apps\pmm
 #>
 param(
   [Parameter(Mandatory = $true)][string]$To,
