@@ -462,10 +462,10 @@ DB のバックアップは、アプリを開いたときに 1 日 1 回、`data
 
 ### 6.6 使う用の置き場
 
-毎日使う pmm は、リポジトリとは別の 1 つのフォルダ（持ち主の PC では `D:\Apps\pmm`）にまとめて入れて動かす。開発中のブランチや作りかけのコードが、毎晩の取り込みや本番の DB に響かないようにするため。入れるのは `scripts\install_app.ps1` で、使う側が変わるのはこれを流したときだけ。
+毎日使う pmm は、リポジトリとは別の 1 つのフォルダ（持ち主の PC では `E:\Apps\pmm`）にまとめて入れて動かす。開発中のブランチや作りかけのコードが、毎晩の取り込みや本番の DB に響かないようにするため。入れるのは `scripts\install_app.ps1` で、使う側が変わるのはこれを流したときだけ。
 
 ```
-D:\Apps\pmm\
+E:\Apps\pmm\
 ├─ pmm.exe            app\target\release\pmm.exe の写し
 ├─ worker\            worker\ の pyproject.toml・uv.lock・src\ の写しと、そこで作った .venv\（テストと lint の部品は入れない）
 ├─ schema\            ワーカーが動くときに読む schema\ の写し（アプリは include_str! で持つ）

@@ -11,7 +11,7 @@
   - The window is hidden. What it did is in DIR\logs\run-all.log; the last result is in DIR\logs\nightly.json.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File D:\Apps\pmm\scripts\register_nightly_app.ps1 -DataDir D:\Apps\pmm\data -Time 03:00
+  powershell -ExecutionPolicy Bypass -File E:\Apps\pmm\scripts\register_nightly_app.ps1 -DataDir E:\Apps\pmm\data -Time 03:00
   (Registered from an install's scripts folder, it runs that install's pmm.exe; from the repository's, the
   repository's app\target\release\pmm.exe.)
 .EXAMPLE

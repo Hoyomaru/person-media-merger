@@ -1,6 +1,6 @@
 ﻿# Puts a "pmm" shortcut on the desktop that opens the app on a data_dir: the pmm.exe of the install whose scripts
 # folder this is (scripts\install_app.ps1), or else the repository's app\target\release\pmm.exe. Run once:
-#   powershell -ExecutionPolicy Bypass -File D:\Apps\pmm\scripts\make_app_shortcut.ps1 -DataDir D:\Apps\pmm\data
+#   powershell -ExecutionPolicy Bypass -File E:\Apps\pmm\scripts\make_app_shortcut.ps1 -DataDir E:\Apps\pmm\data
 param([Parameter(Mandatory = $true)][string]$DataDir)
 $ErrorActionPreference = 'Stop'
 $DataDir = (Resolve-Path -LiteralPath $DataDir).Path
