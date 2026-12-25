@@ -35,6 +35,7 @@ use pmm_domain::sorting::{SortIndex, View, ViewKind};
 
 use crate::faces::FaceCache;
 use crate::keys::repeats;
+use crate::large::{Ask, LargePictures, around};
 use crate::picker::{Choice, NO_PLACES, Picker, PickerEvent, places};
 use crate::session::{JobKind, Session, SwapGuard, Written, persons_of};
 use crate::theme;
@@ -44,6 +45,8 @@ use crate::tree::{Tree, TreeNode};
 type Key = (String, String);
 
 const FACE_SHOWN: f32 = 64.;
+/// How many faces stay read, besides those shown.
+const FACES_KEPT: usize = 200;
 const TICK: Duration = Duration::from_millis(100);
 
 /// What the picker over the screen is asked for.
@@ -178,6 +181,7 @@ pub struct SortScreen {
     picker: Option<Asking>,
     /// `Space`: the clicked file is shown large
     large: bool,
+    pictures: Entity<LargePictures>,
     /// `D`: the next `1` `2` `3` (or click) says the files are not that candidate's, and moves nothing
     denying: bool,
     swap: SwapGuard,
@@ -198,7 +202,8 @@ impl SortScreen {
             g
         });
         let faces = cx.new(|cx| FaceCache::new(session.clone(), cx));
-        let mut pictures = session.read(cx).pictures;
+        let pictures = cx.new(|_| LargePictures::default());
+        let mut made = session.read(cx).pictures;
         let subs = vec![
             cx.observe(&session, move |this: &mut Self, s, cx| {
                 let g = s.read(cx).generation;
@@ -207,15 +212,16 @@ impl SortScreen {
                     this.rebuild(cx);
                 }
                 let p = s.read(cx).pictures;
-                if p != pictures {
+                if p != made {
                     // thumbnails were made: look again for those not found
-                    pictures = p;
+                    made = p;
                     this.grid.update(cx, |g, cx| g.retry_missing(cx));
                 }
                 cx.notify();
             }),
             cx.observe(&tree, |this: &mut Self, _, cx| this.follow_tree(cx)),
             cx.observe(&faces, |_, _, cx| cx.notify()),
+            cx.observe(&pictures, |_, _, cx| cx.notify()),
             cx.subscribe(&grid, |this: &mut Self, _, ev: &GridEvent, cx| match ev {
                 GridEvent::Missing(files) => this.thumbs_missing(files, cx),
             }),
@@ -254,6 +260,7 @@ impl SortScreen {
             offer_shown: false,
             picker: None,
             large: false,
+            pictures,
             denying: false,
             swap,
             _subs: subs,
@@ -847,9 +854,22 @@ impl SortScreen {
         out
     }
 
+    /// The place of the file shown large.
+    fn large_at(&self, cx: &App) -> usize {
+        let last = self.shown.len().saturating_sub(1);
+        self.grid.read(cx).cursor().min(last)
+    }
+
+    /// What to read of the file at `at`.
+    fn picture_at(&self, at: usize, cx: &App) -> Option<Ask> {
+        let s = self.session.read(cx);
+        let f = *self.shown.get(at)?;
+        let thumb = pmm_media::face::thumb_path(&s.data_dir, f);
+        Some(Ask::new(s.index.path_of(f).map(Into::into), Some(thumb)))
+    }
+
     fn large_box(&self, cx: &App) -> gpui::AnyElement {
-        let grid = self.grid.read(cx);
-        let at = grid.cursor().min(self.shown.len().saturating_sub(1));
+        let at = self.large_at(cx);
         let file = self.shown.get(at).copied();
         let s = self.session.read(cx);
         let mut caption = format!(
@@ -861,11 +881,10 @@ impl SortScreen {
         if let Some(why) = file.and_then(|f| s.index.failure(f)) {
             caption.push_str(&format!("　解析できない: {}", why_failed(why)));
         }
-        crate::large::large_box(
-            file.and_then(|f| s.index.path_of(f)),
-            file.map(|f| pmm_media::face::thumb_path(&s.data_dir, f)),
-            caption,
-        )
+        let got = self
+            .picture_at(at, cx)
+            .and_then(|a| self.pictures.read(cx).get(&a));
+        crate::large::large_box(got, caption)
     }
 }
 
@@ -883,7 +902,25 @@ impl Focusable for SortScreen {
 }
 
 impl Render for SortScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let places = if self.large {
+            around(self.large_at(cx), self.shown.len())
+        } else {
+            Vec::new()
+        };
+        let asks = places
+            .iter()
+            .filter_map(|&at| self.picture_at(at, cx))
+            .collect();
+        self.pictures.update(cx, |p, cx| p.want(asks, window, cx));
+        let faces = self
+            .view
+            .cands
+            .iter()
+            .flat_map(|c| [c.pre_face, c.ref_face]);
+        let faces: Vec<i64> = faces.flatten().collect();
+        self.faces
+            .update(cx, |f, _| f.trim(&faces, FACES_KEPT, window));
         let s = self.session.read(cx);
         let blocked = s.moves_blocked();
         let busy = blocked.is_some();

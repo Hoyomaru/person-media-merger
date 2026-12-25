@@ -3,8 +3,8 @@
 //! Take it again after a large change to the screens and compare by eye.
 //!
 //! Run with: cargo test -p pmm-ui --test snapshot -- --ignored --nocapture
-//! Writes %TEMP%\pmm-m1\snapshot-tree.png (a fake tree only), and snapshot-sort.png and snapshot-search.png:
-//! 振り分け and 検索 on a demo made in a temporary folder (it needs worker\.venv). The README's picture
+//! Writes %TEMP%\pmm-m1\snapshot-tree.png (a fake tree only), and snapshot-sort.png, snapshot-large.png (a file of it
+//! shown large), snapshot-grabs.png and snapshot-search.png: 振り分け, 切り抜き and 検索 on a demo made in a temporary folder (it needs worker\.venv). The README's picture
 //! (docs/images/sort.png) is snapshot-sort.png.
 
 use std::time::Duration;
@@ -137,6 +137,23 @@ fn snapshot_screens_on_a_demo() {
                 .unwrap();
             img.save(&out_sort).expect("save png");
             eprintln!("saved {}", out_sort.display());
+            for (name, large) in [("large", true), ("grabs", false)] {
+                handle
+                    .update(cx, |m, window, cx| {
+                        m.sort.update(cx, |s, cx| s.toggle_large(cx));
+                        let screen = if large { Screen::Sort } else { Screen::Grabs };
+                        m.show(screen, window, cx);
+                    })
+                    .unwrap();
+                wait(2).await;
+                let img = handle
+                    .update(cx, |_, window, _| window.render_to_image())
+                    .unwrap()
+                    .unwrap();
+                let path = out_sort.with_file_name(format!("snapshot-{name}.png"));
+                img.save(&path).expect("save png");
+                eprintln!("saved {}", path.display());
+            }
             let given = demo.join("nas\\人物別\\集合写真\\集合_0001.jpg");
             handle
                 .update(cx, |m, window, cx| {

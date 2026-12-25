@@ -4,5 +4,6 @@
 pub mod cache;
 pub mod face;
 pub mod loader;
+pub mod picture;
 pub mod release;
 pub mod thumb;

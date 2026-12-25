@@ -51,6 +51,8 @@ pub struct Parts {
     pub db: Connection,
     /// the screens' reads
     pub ro: Connection,
+    /// the reads that take long (the whole index, everyone): a screen never waits for one of them
+    pub ro_long: Connection,
     pub dry_moves: bool,
     /// steps of `move_log` the disk could not settle
     pub unsure: usize,
@@ -102,11 +104,13 @@ pub fn open(
         pmm_fs::unsettled(&db).map_err(|e| e.to_string())?
     };
     let ro = pmm_db::open_read_only(&db_path).map_err(|e| e.to_string())?;
+    let ro_long = pmm_db::open_read_only(&db_path).map_err(|e| e.to_string())?;
     Ok(Parts {
         data_dir: data_dir.to_owned(),
         settings,
         db,
         ro,
+        ro_long,
         dry_moves,
         unsure,
         worker,
@@ -517,6 +521,7 @@ pub struct Session {
     pub settings: Arc<Settings>,
     db: Arc<Mutex<Connection>>,
     ro: Arc<Mutex<Connection>>,
+    ro_long: Arc<Mutex<Connection>>,
     pub dry_moves: bool,
     pub index: Arc<SortIndex>,
     pub data_version: i64,
@@ -641,6 +646,7 @@ impl Session {
             settings: Arc::new(parts.settings),
             db: Arc::new(Mutex::new(parts.db)),
             ro: Arc::new(Mutex::new(parts.ro)),
+            ro_long: Arc::new(Mutex::new(parts.ro_long)),
             dry_moves: parts.dry_moves,
             index: Arc::new(index),
             data_version,
@@ -978,6 +984,11 @@ impl Session {
         self.ro.clone()
     }
 
+    /// The one for the reads that take long, on the background executor only.
+    pub fn ro_long(&self) -> Arc<Mutex<Connection>> {
+        self.ro_long.clone()
+    }
+
     /// Whether a move really moves files: not with `--dry-moves`.
     pub fn moves_for_real(&self) -> bool {
         !self.dry_moves
@@ -1113,7 +1124,7 @@ impl Session {
 
     /// Reads the files to sort again, on the background executor.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let ro = self.ro.clone();
+        let ro = self.ro_long.clone();
         let settings = self.settings.clone();
         self.reads_asked += 1;
         let nth = self.reads_asked;
