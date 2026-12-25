@@ -2901,6 +2901,51 @@ fn r_retreats_a_frame_grab_d_says_it_is_none_and_ctrl_z_takes_them_back_in_turn(
 }
 
 #[test]
+fn a_shows_the_grabs_of_one_video_together_and_r_retreats_the_chosen_ones() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = grabs(&mut app, "grabs-together", false);
+    let shoot = t.nas().join("Pre").join("撮影");
+    let seen = |win: &TestAppWindow<MainWindow>| {
+        win.read(|m, cx| {
+            let g = m.grabs.read(cx);
+            let all: Vec<i64> = g.together().iter().map(|m| m.id).collect();
+            (all, g.chosen(cx))
+        })
+    };
+    // 2 (b.jpg) is probably no frame grab: shown, not chosen
+    press(&mut app, &mut win, "a");
+    assert_eq!(seen(&win), (vec![2, 1], vec![1]));
+    // the cursor is at the pair that was shown; Esc goes back to the one it is on then
+    press(&mut app, &mut win, "right escape");
+    assert_eq!((seen(&win).0, grabs_listed(&win).1), (vec![], Some(1)));
+    press(&mut app, &mut win, "a left space");
+    assert_eq!(seen(&win).1, [2, 1]);
+    hold(&mut win, "r");
+    app.run_until_parked();
+    assert!(shoot.join("a.jpg").is_file());
+
+    // none: nothing moves
+    press(&mut app, &mut win, "a r");
+    assert_eq!(seen(&win).1, [0; 0]);
+    assert!(shoot.join("a.jpg").is_file());
+    // one stays: it is still shown, and not chosen
+    press(&mut app, &mut win, "right space r");
+    assert_eq!(note(&app, &s), "切り抜きの退避先 へ 1 件移しました");
+    assert!(!shoot.join("a.jpg").exists() && shoot.join("b.jpg").is_file());
+    assert_eq!(seen(&win), (vec![2], vec![]));
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(shoot.join("a.jpg").is_file());
+
+    // both at once: back to the pairs (none is left), and both back with one Ctrl+Z
+    press(&mut app, &mut win, "a r");
+    assert_eq!(note(&app, &s), "切り抜きの退避先 へ 2 件移しました");
+    assert_eq!((seen(&win).0, grabs_listed(&win)), (vec![], (vec![], None)));
+    press(&mut app, &mut win, "ctrl-z");
+    assert!(shoot.join("a.jpg").is_file() && shoot.join("b.jpg").is_file());
+    assert_eq!(grabs_listed(&win).0, [2, 1]);
+}
+
+#[test]
 fn dry_moves_only_plan_the_retreat_of_a_frame_grab() {
     let mut app = TestApp::new();
     let (t, s, mut win) = grabs(&mut app, "grabs-dry", true);

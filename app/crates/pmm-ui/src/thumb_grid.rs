@@ -437,6 +437,12 @@ impl ThumbGrid {
         cx.notify();
     }
 
+    /// Chooses the cells `which` says, and no others.
+    pub fn choose(&mut self, which: impl Fn(usize) -> bool, cx: &mut Context<Self>) {
+        self.selected = (0..self.count).filter(|&i| which(i)).collect();
+        cx.notify();
+    }
+
     /// A click on cell `i`: it alone is chosen, or with `toggle` (`Ctrl`) it is added or taken out.
     pub fn click(&mut self, i: usize, toggle: bool, cx: &mut Context<Self>) {
         if i >= self.count {
