@@ -1,0 +1,10 @@
+# ワークフローの部品は、後から中身を差し替えられないようにコミットで固定してある。新しい版が出たら、月に 1 回まとめて PR にする。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

@@ -149,3 +149,11 @@ def test_the_real_kprpe_model(models_dir):
     crops_rgb, pts = zip(*(align_face(rgb, k) for k in kps), strict=True)
     swapped = model.embed_aligned(list(crops_rgb), [p[[1, 0, 2, 4, 3]] for p in pts])
     assert ((v * swapped).sum(1) < 0.99).all()
+
+
+def test_a_missing_face_model_is_an_error_and_is_not_downloaded(tmp_path):
+    from pmm_worker.analysis.models import load_face_model
+
+    with pytest.raises(FileNotFoundError, match="det_10g"):
+        load_face_model(tmp_path, gpu=False)
+    assert list(tmp_path.iterdir()) == []

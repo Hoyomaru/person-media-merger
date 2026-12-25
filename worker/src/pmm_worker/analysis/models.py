@@ -20,6 +20,7 @@ import numpy as np
 import onnxruntime as ort
 
 from pmm_worker.dims import DINOV3_DIM, FACE_DIM, SIGLIP2_DIM
+from pmm_worker.probe import model_files
 
 CUDA = "CUDAExecutionProvider"
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -28,6 +29,8 @@ _HALF = np.array([0.5, 0.5, 0.5], dtype=np.float32)
 FACE_SIDE = 112  # an aligned face
 SCENE_SIDE = 224
 FACE_BATCH = 32
+
+ort.disable_telemetry_events()  # the Windows builds have them on
 
 _preloaded = False
 
@@ -93,7 +96,11 @@ CPU = "CPUExecutionProvider"
 
 
 def load_face_model(models_dir: Path, gpu: bool = True) -> FaceModel:
-    """Finds the faces and their pose. gpu=False (the search, when the GPU is busy or missing): on the CPU only."""
+    """Finds the faces and their pose. gpu=False (the search, when the GPU is busy or missing): on the CPU only.
+    FileNotFoundError when its files are not there: InsightFace would download them."""
+    for path in model_files(models_dir)["face"]:
+        if not path.is_file():
+            raise FileNotFoundError(f"no model file at {path}")
     if gpu:
         _require_cuda_available()
     from insightface.app import FaceAnalysis

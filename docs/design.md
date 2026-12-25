@@ -473,12 +473,14 @@ E:\Apps\pmm\
 ├─ schema\            ワーカーが動くときに読む schema\ の写し（アプリは include_str! で持つ）
 ├─ scripts\           毎晩の取り込み・その登録・ショートカットを作るもの
 ├─ installed.json     入れたときのコミットと日時
+├─ previous\          1 つ前の版の写し（.venv\ は入れない）
 └─ data\              data_dir（DB・モデル・サムネ・記録）。install_app.ps1 は触らない
 ```
 
 - アプリは自分より上のフォルダから `worker\.venv\Scripts\pmm-worker.exe` を探すので、入れた先のアプリは入れた先のワーカーを、リポジトリの `app\target\release\pmm.exe` はリポジトリのワーカーを使う
 - アプリ・ワーカー・schema を同じコミットから一度に入れるので、DB の版がずれない
-- 入れた先のアプリかワーカーが動いているあいだと、作業ツリーにコミットしていない変更があるときは入れない（`-AllowDirty` で入れられる）
+- 入れた先のアプリかワーカーが動いているあいだと、作業ツリーにコミットしていない変更があるときは入れない（`-AllowDirty` で入れられる）。動いていないことは、始めと、作り終えて写す直前の 2 回確かめる
+- 写しているあいだは `installing.json` を置き、そのあいだ毎晩の取り込みは始めない。途中で失敗したら、`previous\` の前の版に戻す
 - `scripts\` の 3 つは、1 つ上のフォルダに `pmm.exe` があればそれを、無ければリポジトリの `app\target\release\pmm.exe` を使う。毎晩の取り込みとショートカットは、入れた先の `scripts\` から登録する
 - 開発の GPU テストに使うモデルの写しは、使う側の `data\models` とは別に、リポジトリのフォルダの `models\`（git の管理外）に置く。テストは本番の data_dir を使わない。`scripts\copy_models.py` も既定でここから写す
 

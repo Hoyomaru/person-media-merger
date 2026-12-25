@@ -54,6 +54,14 @@ def test_a_folder_with_anything_in_it_is_refused(protocol, places):
     assert [p.name for p in data.iterdir()] == ["memo.txt"]
 
 
+def test_not_in_a_git_repository(protocol, places):
+    data, person, _ = places
+    (data.parent / ".git").write_text("gitdir: elsewhere", encoding="utf-8")  # as in a worktree
+    code, lines, _err = run_worker(protocol, "init", "--data-dir", data, "--person-root", person)
+    assert code == 4 and "git" in lines[-2]["message"]
+    assert list(data.iterdir()) == []
+
+
 def test_roots_that_cannot_be_are_refused_and_nothing_is_made(protocol, places):
     data, person, _ = places
     inside = person / "data"

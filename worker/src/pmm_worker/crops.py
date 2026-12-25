@@ -24,7 +24,7 @@ import numpy as np
 import pillow_heif
 from PIL import Image, ImageOps
 
-from pmm_worker.analysis.pipeline import is_transient
+from pmm_worker.analysis.pipeline import IMAGE_FORMATS, is_transient
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.config import Settings
 from pmm_worker.media.frames import SEEK_TOLERANCE_S, decode_window, iter_keyframes
@@ -79,7 +79,7 @@ def cut(rgb: np.ndarray, box: tuple[float, float, float, float], size: int) -> b
 
 
 def _image(path: str) -> np.ndarray:
-    with Image.open(path) as im:  # decoded as the analysis decoded it (analysis.pipeline.decode_image)
+    with Image.open(path, formats=IMAGE_FORMATS) as im:  # decoded as the analysis decoded it (analysis.pipeline.decode_image)
         return np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
 
 

@@ -622,6 +622,15 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_order_mark_before_the_settings_is_no_error() {
+        let text = format!(
+            "\u{feff}[[roots]]\nname = 'Pre'\npath = '{}'\nkind = 'unsorted'\n",
+            r"C:\pre"
+        );
+        assert_eq!(Settings::from_toml(&text).unwrap().roots[0].name, "Pre");
+    }
+
+    #[test]
     fn every_default_is_a_field_and_every_field_has_a_default() {
         // deny_unknown_fields: a key of the defaults the type lacks fails; no serde defaults: a field the
         // defaults lack fails

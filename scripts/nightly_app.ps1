@@ -7,8 +7,16 @@
 # - It does not start while the app is open (the owner may be moving files; a scan meanwhile could cross a move).
 # - If a step stops, a message is shown to the logged-on user (msg.exe) with the log's place.
 # - The result of the last run is kept in DIR\logs\nightly.json.
+# - It does not start while scripts\install_app.ps1 is putting in another version, or has stopped halfway.
 param([Parameter(Mandatory = $true)][string]$DataDir)
 $ErrorActionPreference = 'Stop'
+# "...\data\" would escape the quote after it on a command line; "X:" alone means another folder than "X:\"
+function Get-ArgumentPath([string]$path) {
+  $p = $path.TrimEnd('\')
+  if ($p.EndsWith(':')) { return "$p\." }
+  return $p
+}
+$DataDir = Get-ArgumentPath $DataDir
 $project = Split-Path -Parent $PSScriptRoot
 $pmm = Join-Path $project 'pmm.exe'  # an install made by scripts\install_app.ps1
 if (-not (Test-Path -LiteralPath $pmm)) { $pmm = Join-Path $project 'app\target\release\pmm.exe' }  # the repository
@@ -30,6 +38,12 @@ $open = @(Get-CimInstance Win32_Process -Filter "Name = 'pmm.exe'" |
 if ($open.Count) {
   Save-State 'skipped' 0 "pmm が開いていたため、始めませんでした（pid $($open.ProcessId -join ', ')）"
   exit 0
+}
+
+if (Test-Path -LiteralPath (Join-Path $project 'installing.json')) {
+  Save-State 'failed' 2 "pmm の入れ直しの途中か、途中で止まっています: $project"
+  Show-Message "pmm の夜間の取り込みを始められませんでした。pmm の入れ直しが途中で止まっています。scripts\install_app.ps1 をもう一度流してください: $project"
+  exit 2
 }
 
 if (-not (Test-Path -LiteralPath $pmm)) {
