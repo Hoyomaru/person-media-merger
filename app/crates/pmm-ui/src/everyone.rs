@@ -63,7 +63,7 @@ impl Everyone {
         }
         self.read_at = Some(now);
         self.loading = true;
-        let (ro, settings) = (s.ro(), s.settings.clone());
+        let (ro, settings) = (s.ro_long(), s.settings.clone());
         let work = cx.background_executor().spawn(async move {
             let rows = pmm_domain::roster::read(&ro.lock().unwrap(), &settings);
             // the connection is free again: the rest needs no database

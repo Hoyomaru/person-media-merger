@@ -227,7 +227,7 @@ impl RolesScreen {
     /// Reads the folders again on the background executor, and builds the tree there.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
-        let ro = self.session.read(cx).ro();
+        let ro = self.session.read(cx).ro_long();
         let only = self.check_only.clone();
         let work = cx.background_executor().spawn(async move {
             let folders = pmm_db::folders::folders(&ro.lock().unwrap())?;

@@ -36,6 +36,8 @@ pub const STORE_NAME: &str = "watch";
 /// The size it opens at the first time.
 pub const SIZE: (f32, f32) = (240., 400.);
 const FACE_SHOWN: f32 = 44.;
+/// How many faces stay read, besides those shown.
+const FACES_KEPT: usize = 200;
 const TICK: Duration = Duration::from_millis(100);
 
 pub struct WatchWindow {
@@ -339,7 +341,15 @@ impl Focusable for WatchWindow {
 }
 
 impl Render for WatchWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let faces = self
+            .view
+            .cands
+            .iter()
+            .flat_map(|c| [c.pre_face, c.ref_face]);
+        let faces: Vec<i64> = faces.flatten().collect();
+        self.faces
+            .update(cx, |f, _| f.trim(&faces, FACES_KEPT, window));
         let s = self.session.read(cx);
         let blocked = s.moves_blocked();
         let busy = blocked.is_some();

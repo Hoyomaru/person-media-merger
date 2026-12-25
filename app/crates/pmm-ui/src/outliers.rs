@@ -29,6 +29,7 @@ use pmm_domain::roster::{Entry, Held, Roster};
 use crate::everyone::{Everyone, FACES_KEPT, called, find, open_in_explorer, person_row};
 use crate::faces::{FaceCache, face_box};
 use crate::keys::repeats;
+use crate::large::{Ask, LargePictures, around};
 use crate::picker::{Picker, PickerEvent};
 use crate::session::{PersonOp, Session};
 use crate::take_out::{self, Next, OutStep};
@@ -63,6 +64,7 @@ pub struct OutliersScreen {
     with_passed: bool,
     /// `Space`: the file is shown large
     large: bool,
+    pictures: Entity<LargePictures>,
     pub grid: Entity<ThumbGrid>,
     faces: Entity<FaceCache>,
     scroll: UniformListScrollHandle,
@@ -90,7 +92,9 @@ impl OutliersScreen {
             g
         });
         let faces = everyone.read(cx).faces.clone();
+        let pictures = cx.new(|_| LargePictures::default());
         let subs = vec![
+            cx.observe(&pictures, |_, _, cx| cx.notify()),
             cx.observe(&session, |this: &mut Self, s, cx| {
                 let passed = s.read(cx).passed.clone();
                 if passed != this.passed {
@@ -123,6 +127,7 @@ impl OutliersScreen {
             selected: None,
             with_passed: false,
             large: false,
+            pictures,
             grid,
             faces,
             scroll: UniformListScrollHandle::new(),
@@ -617,17 +622,24 @@ impl OutliersScreen {
             .into_any_element()
     }
 
-    fn large_box(&self, cx: &App) -> Option<gpui::AnyElement> {
-        let f = self.file(cx).filter(|_| self.large)?;
-        let g = self.grid.read(cx);
+    /// What to read of the file in cell `at`.
+    fn picture_at(&self, at: usize, cx: &App) -> Option<Ask> {
+        let id = i64::from(self.grid.read(cx).item(at)?);
+        let f = self.person()?.files.iter().find(|f| f.id == id)?;
         let s = self.session.read(cx);
         let path = s.settings.root(&f.root).map(|r| join(&r.path, &f.rel_path));
+        let thumb = pmm_media::face::thumb_path(&s.data_dir, f.id);
+        Some(Ask::new(path.map(Into::into), Some(thumb)))
+    }
+
+    fn large_box(&self, cx: &App) -> Option<gpui::AnyElement> {
+        self.file(cx).filter(|_| self.large)?;
+        let g = self.grid.read(cx);
+        let got = self
+            .picture_at(g.cursor(), cx)
+            .and_then(|a| self.pictures.read(cx).get(&a));
         let caption = format!("{} / {}", g.cursor() + 1, g.items().len());
-        Some(crate::large::large_box(
-            path,
-            Some(pmm_media::face::thumb_path(&s.data_dir, f.id)),
-            caption,
-        ))
+        Some(crate::large::large_box(got, caption))
     }
 }
 
@@ -641,7 +653,18 @@ impl Focusable for OutliersScreen {
 }
 
 impl Render for OutliersScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let places = if self.large {
+            let g = self.grid.read(cx);
+            around(g.cursor(), g.items().len())
+        } else {
+            Vec::new()
+        };
+        let asks = places
+            .iter()
+            .filter_map(|&at| self.picture_at(at, cx))
+            .collect();
+        self.pictures.update(cx, |p, cx| p.want(asks, window, cx));
         let (loading, error) = {
             let e = self.everyone.read(cx);
             (e.loading, e.error.clone())

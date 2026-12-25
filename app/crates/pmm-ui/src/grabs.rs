@@ -12,14 +12,15 @@
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ObjectFit, StyledImage,
-    Subscription, Window, div, img, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use pmm_core::paths::join;
 use pmm_db::framegrab::{Match, Side};
 
 use crate::keys::repeats;
+use crate::large::{Ask, LargePictures, around, picture};
 use crate::session::{Session, Written};
 use crate::theme;
 
@@ -34,9 +35,10 @@ pub struct GrabsScreen {
     error: Option<String>,
     generation: u64,
     focus: FocusHandle,
+    pictures: Entity<LargePictures>,
     /// what `O` opened last
     pub opened: Option<PathBuf>,
-    _sub: Subscription,
+    _subs: [Subscription; 2],
 }
 
 /// `75.4` seconds as `1:15`, an hour and more as `1:02:03`.
@@ -75,6 +77,8 @@ impl GrabsScreen {
             }
             cx.notify();
         });
+        let pictures = cx.new(|_| LargePictures::default());
+        let drawn = cx.observe(&pictures, |_, _, cx| cx.notify());
         let mut g = GrabsScreen {
             generation: session.read(cx).generation,
             session,
@@ -82,8 +86,9 @@ impl GrabsScreen {
             selected: None,
             error: None,
             focus: cx.focus_handle(),
+            pictures,
             opened: None,
-            _sub: sub,
+            _subs: [sub, drawn],
         };
         g.reload(cx);
         g
@@ -210,40 +215,27 @@ impl GrabsScreen {
         cx.stop_propagation();
     }
 
+    /// The two pictures of `m` to read: the image, and the video's frame.
+    fn asks(&self, m: &Match, cx: &App) -> [Ask; 2] {
+        let data_dir = &self.session.read(cx).data_dir;
+        let thumb = pmm_media::face::thumb_path(data_dir, m.image.id);
+        let frame = m.frame_thumb.as_ref().map(|t| data_dir.join(t));
+        [
+            Ask::new(self.path(&m.image, cx), Some(thumb)),
+            Ask::new(frame, None),
+        ]
+    }
+
     /// One of the two pictures, with what it is under it.
-    fn picture(
+    fn side(
         &self,
         title: &str,
-        source: Option<PathBuf>,
-        fallback: Option<PathBuf>,
+        ask: &Ask,
         missing: &str,
         lines: [String; 2],
+        cx: &App,
     ) -> gpui::Div {
-        let fit = |p: PathBuf| {
-            img(p)
-                .size_full()
-                // else a portrait one is laid out by its own shape, higher than the box
-                .max_h_full()
-                .object_fit(ObjectFit::Contain)
-        };
-        let missing = missing.to_owned();
-        let picture = match source {
-            Some(src) => fit(src)
-                .with_fallback(move || match &fallback {
-                    Some(t) => fit(t.clone()).into_any_element(),
-                    None => div()
-                        .text_sm()
-                        .text_color(theme::dim())
-                        .child(missing.clone())
-                        .into_any_element(),
-                })
-                .into_any_element(),
-            None => div()
-                .text_sm()
-                .text_color(theme::dim())
-                .child(missing)
-                .into_any_element(),
-        };
+        let picture = picture(self.pictures.read(cx).get(ask), missing);
         div()
             .flex_1()
             .min_w_0()
@@ -312,10 +304,13 @@ impl Focusable for GrabsScreen {
 }
 
 impl Render for GrabsScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let places = around(self.at().unwrap_or(0), self.matches.len());
+        let near = places.iter().map(|&at| &self.matches[at]);
+        let asks = near.flat_map(|m| self.asks(m, cx)).collect();
+        self.pictures.update(cx, |p, cx| p.want(asks, window, cx));
         let s = self.session.read(cx);
         let free = s.moves_blocked().is_none();
-        let data_dir = s.data_dir.clone();
         let on = self.shown().is_some();
         let place = self.at().map_or("0 組".to_owned(), |at| {
             format!("{} / {} 組", at + 1, self.matches.len())
@@ -327,19 +322,20 @@ impl Render for GrabsScreen {
             let length = m
                 .duration
                 .map_or(String::new(), |d| format!(" / {}", clock(d)));
-            let image = self.picture(
+            let [image, frame] = self.asks(m, cx);
+            let image = self.side(
                 "画像",
-                self.path(&m.image, cx),
-                Some(pmm_media::face::thumb_path(&data_dir, m.image.id)),
+                &image,
                 "画像を読めません",
                 [m.image.rel_path.clone(), size_line(&m.image)],
+                cx,
             );
-            let frame = self.picture(
+            let frame = self.side(
                 &format!("動画の {at}{length} のコマ"),
-                m.frame_thumb.as_ref().map(|t| data_dir.join(t)),
-                None,
+                &frame,
                 "コマの画像はありません",
                 [m.video.rel_path.clone(), size_line(&m.video)],
+                cx,
             );
             div()
                 .flex_1()
