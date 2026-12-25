@@ -133,6 +133,27 @@ fn opening_backs_up_the_database_and_says_so_when_it_cannot() {
     let backups = t.data().join("backups");
     assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
     drop(parts);
+    // open past midnight: the new day's is made too
+    let parts = crate::session::open(&t.data(), false, None).unwrap();
+    let mut app = TestApp::new();
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    app.advance_clock(crate::session::DATA_POLL);
+    app.run_until_parked();
+    for f in std::fs::read_dir(&backups).unwrap() {
+        std::fs::rename(f.unwrap().path(), backups.join("pmm-20260101.sqlite")).unwrap();
+    }
+    app.advance_clock(crate::session::DATA_POLL);
+    app.run_until_parked();
+    assert_eq!(
+        std::fs::read_dir(&backups).unwrap().count(),
+        1,
+        "made today"
+    );
+    app.update(|cx| s.update(cx, |s, _| s.new_day()));
+    app.advance_clock(crate::session::DATA_POLL);
+    app.run_until_parked();
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 2);
+    drop((s, app));
     // a file where the folder goes: the app opens all the same, and says why on the line at the bottom
     std::fs::remove_dir_all(&backups).unwrap();
     std::fs::write(&backups, b"x").unwrap();
@@ -724,6 +745,77 @@ fn a_night_passed_over_is_told_until_a_scan_or_the_owner_closes_it() {
 
     night(&mut app, 23, "ok");
     assert_eq!(notice(&app), None);
+}
+
+#[test]
+fn a_night_the_app_was_open_is_made_up_for_once_nobody_is_there() {
+    use std::time::Duration;
+    let night = |app: &mut TestApp, t: &Temp, s: &Entity<Session>, ago: &str| {
+        let at: String = app.read(|cx| {
+            let ro = s.read(cx).ro();
+            let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime', ?1)";
+            ro.lock()
+                .unwrap()
+                .query_row(sql, [ago], |r| r.get(0))
+                .unwrap()
+        });
+        let path = crate::nightly::path(&t.data());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = format!(r#"{{"at": "{at}", "status": "skipped", "exit_code": 0, "note": "x"}}"#);
+        std::fs::write(path, text).unwrap();
+        app.advance_clock(crate::session::DATA_POLL);
+        app.run_until_parked();
+    };
+    let chain = |app: &TestApp, s: &Entity<Session>| app.read(|cx| s.read(cx).chain.clone());
+    let wait = |app: &mut TestApp| {
+        for _ in 0..3 {
+            app.advance_clock(crate::session::DATA_POLL);
+            app.run_until_parked();
+        }
+    };
+
+    let mut app = TestApp::new();
+    let (t, s, _win) = process_on_fake(&mut app, "night-open");
+    app.update(|cx| s.update(cx, |s, _| s.idle = || Duration::from_secs(60)));
+    night(&mut app, &t, &s, "-1 minutes");
+    let line = app.read(|cx| s.read(cx).notice()).unwrap();
+    assert!(line.contains("10 分間だれもさわらなければ"), "{line}");
+    wait(&mut app);
+    assert!(chain(&app, &s).is_none(), "someone is there");
+
+    app.update(|cx| s.update(cx, |s, _| s.idle = || Duration::from_secs(700)));
+    std::fs::write(t.0.join("fail-analyze"), "").unwrap();
+    until(&mut app, "the night's steps stop", |app| {
+        chain(app, &s).is_some_and(|c| !c.running())
+    });
+    assert_eq!(test_support::fake_ran(&t), ["scan", "analyze"]);
+    let line = app.read(|cx| s.read(cx).notice()).unwrap();
+    assert!(
+        line.starts_with(crate::session::NIGHT) && line.contains("解析で止まりました"),
+        "{line}"
+    );
+    // once a night only, and closed is closed
+    wait(&mut app);
+    app.update(|cx| s.update(cx, |s, cx| s.close_notice(cx)));
+    assert_eq!(app.read(|cx| s.read(cx).notice()), None);
+    assert_eq!(test_support::fake_ran(&t).len(), 2);
+
+    // not hours later (the owner needs the PC), nor when the owner closed the notice
+    let (t, s, _win) = process_on_fake(&mut app, "night-late");
+    app.update(|cx| s.update(cx, |s, _| s.idle = || Duration::from_secs(700)));
+    night(&mut app, &t, &s, "-4 hours");
+    wait(&mut app);
+    assert!(chain(&app, &s).is_none());
+    app.update(|cx| s.update(cx, |s, _| s.idle = || Duration::ZERO));
+    night(&mut app, &t, &s, "-1 minutes");
+    app.update(|cx| {
+        s.update(cx, |s, cx| {
+            s.close_notice(cx);
+            s.idle = || Duration::from_secs(700);
+        })
+    });
+    wait(&mut app);
+    assert!(chain(&app, &s).is_none() && test_support::fake_ran(&t).is_empty());
 }
 
 #[test]
