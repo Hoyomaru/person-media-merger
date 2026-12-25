@@ -4,6 +4,25 @@ import numpy as np
 
 from pmm_worker.people.faces import FaceSet
 
+_BLOCK = 512  # rows whose distances are made at once
+
+
+def cosine_distances(vecs: np.ndarray) -> np.ndarray:
+    """scipy's pdist(vecs, "cosine"): the distance of every two rows, in its order. By matrix products, several times
+    faster."""
+    v = np.asarray(vecs, np.float64)
+    v = v / np.linalg.norm(v, axis=1, keepdims=True)
+    n = len(v)
+    out = np.empty(n * (n - 1) // 2)
+    at = 0
+    for a in range(0, n, _BLOCK):
+        far = 1.0 - v[a : a + _BLOCK] @ v[a:].T
+        for i, row in enumerate(far):
+            rest = row[i + 1 :]
+            out[at : at + len(rest)] = rest
+            at += len(rest)
+    return np.maximum(out, 0.0, out=out)
+
 
 def group_faces(vecs: np.ndarray, sim: float) -> np.ndarray:
     """Average-linkage groups of unit vectors, cut where the cosine similarity falls below `sim`. Labels from 0."""
@@ -12,7 +31,7 @@ def group_faces(vecs: np.ndarray, sim: float) -> np.ndarray:
         return np.zeros(n, np.int64)
     from scipy.cluster.hierarchy import fcluster, linkage  # ~0.3 s to import: only when grouping
 
-    z = linkage(np.asarray(vecs, np.float64), method="average", metric="cosine")
+    z = linkage(cosine_distances(vecs), method="average")
     labels = fcluster(z, t=1.0 - sim, criterion="distance")
     _, out = np.unique(labels, return_inverse=True)
     return out.astype(np.int64)

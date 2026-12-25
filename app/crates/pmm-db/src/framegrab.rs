@@ -1,7 +1,8 @@
 //! The frame grabs found (`framegrab_matches`, M4 plan 4.4): an image that is only a frame cut out of a video. The
 //! 「切り抜き」 screen goes through the `open` ones; `R` retreats the image (pmm-fs marks the row `retreated` in the
 //! same transaction as the move, and back to `open` on undo), `D` says it is not one (`dismissed`, taken back with
-//! `Ctrl+Z`). Rows are never deleted.
+//! `Ctrl+Z`). The rows the owner decided about are never deleted; the worker replaces an `open` one when its image was
+//! overwritten with another picture.
 
 use rusqlite::{Connection, Row, TransactionBehavior};
 
@@ -73,12 +74,15 @@ fn one(r: &Row<'_>) -> rusqlite::Result<Match> {
 }
 
 /// The `open` matches whose image and video are both still there (a match whose video is gone is not shown: the
-/// image may be all that is left of it), grouped by video and in the video's order.
+/// image may be all that is left of it; nor one whose image was overwritten since it was checked), grouped by video
+/// and in the video's order.
 pub fn open(conn: &Connection) -> rusqlite::Result<Vec<Match>> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM framegrab_matches m \
          JOIN files i ON i.id = m.image_id JOIN files v ON v.id = m.video_id \
          WHERE m.status = 'open' AND i.present = 1 AND v.present = 1 \
+         AND NOT EXISTS (SELECT 1 FROM framegrab_checked c \
+          WHERE c.image_id = i.id AND c.fp IS NOT NULL AND c.fp IS NOT i.fp) \
          ORDER BY v.root, v.rel_path, m.pts, i.root, i.rel_path, m.id"
     ))?;
     stmt.query_map([], one)?.collect()
@@ -164,6 +168,22 @@ mod tests {
         assert!(got[1].not_grab);
         assert!(!got[0].not_grab, "NULL is not marked");
         assert_eq!(got[0].coarse_sim, None, "the old pmm's rows have none");
+    }
+
+    #[test]
+    fn a_match_of_a_picture_overwritten_since_is_not_shown() {
+        let c = db();
+        c.execute_batch(
+            "UPDATE files SET fp = 'now' WHERE id IN (1, 2);
+             INSERT INTO framegrab_checked (image_id, fp, matched, kind) VALUES
+                 (1, 'before', 1, 'dinov3'), (2, 'now', 1, 'dinov3');",
+        )
+        .unwrap();
+        let ids: Vec<i64> = open(&c).unwrap().iter().map(|m| m.id).collect();
+        assert_eq!(ids, [11]);
+        c.execute_batch("UPDATE files SET fp = NULL WHERE id = 2")
+            .unwrap();
+        assert!(open(&c).unwrap().is_empty(), "not analysed again yet");
     }
 
     #[test]

@@ -5,11 +5,13 @@ The GPU only chooses candidates: the top k + EXTRA by half precision, which cann
 (frames of one video). Their scores are computed again in float32 and the best k kept, so both the top k and the
 thresholds are judged as precisely as on the CPU. With unit-length vectors the score is the cosine similarity. Any
 onnxruntime / CUDA failure (or a missing `onnx` package) is raised as GpuSearchUnavailable, and `top_k` then runs
-the numpy search instead, which gives the same answer.
+the numpy search instead, which gives the same answer (and says why on stderr, the log). A few queries go to numpy at
+once: the targets need not be sent to the GPU for them.
 """
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any
@@ -19,7 +21,9 @@ import numpy as np
 QUERY_BATCH = 256  # query vectors per GPU call
 TARGET_CHUNK = 2_000_000  # target vectors held on the GPU at once (about 2 GB at 512 dims)
 EXTRA = 64  # candidates picked beyond k, so half-precision rounding cannot push a true top-k one out
-CPU_BLOCK = 1024  # query rows per block in the numpy search
+CPU_BLOCK = 1024  # query rows per block in the numpy search, at most
+CPU_SCORES = 1 << 26  # and at most this many scores (256 MB) at a time
+CPU_QUERIES = 32  # up to this many queries, numpy is the faster one
 _CUDA = "CUDAExecutionProvider"
 
 
@@ -211,8 +215,9 @@ def cpu_top_k(
     kk = min(k, len(t))
     if kk == 0:
         return sims, idx
-    for s in range(0, len(q), CPU_BLOCK):
-        block = q[s : s + CPU_BLOCK] @ t.T
+    step = max(1, min(CPU_BLOCK, CPU_SCORES // len(t)))
+    for s in range(0, len(q), step):
+        block = q[s : s + step] @ t.T
         part = np.argpartition(-block, kk - 1, axis=1)[:, :kk]
         vals = np.take_along_axis(block, part, 1)
         o = np.argsort(-vals, axis=1, kind="stable")
@@ -234,9 +239,9 @@ def top_k(
     """The k most alike target rows per query row (inner product), best first: on the GPU when it can be used,
     otherwise with numpy. `progress(done, total)` is called after each batch of queries (from 0 again when the GPU
     fails on the way)."""
-    if use_gpu:
+    if use_gpu and len(queries) > CPU_QUERIES:
         try:
             return gpu_top_k(queries, targets, k, progress, rescore_on_gpu=rescore_on_gpu)
-        except GpuSearchUnavailable:
-            pass
+        except GpuSearchUnavailable as e:
+            print(f"knn: the GPU search failed, going on with numpy: {e}", file=sys.stderr)
     return cpu_top_k(queries, targets, k, progress)

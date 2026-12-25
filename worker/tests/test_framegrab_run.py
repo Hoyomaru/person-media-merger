@@ -138,6 +138,22 @@ def test_an_alike_image_from_elsewhere_is_checked_once_unless_it_changes(env, ou
     assert env.checked() == {i: ("fp-new", 0, "dinov3")}
 
 
+def test_a_match_is_looked_for_again_when_the_image_is_overwritten(env, out):
+    i = env.picture("grab.jpg", make_grab(_frame(env.a, 7.3)), 0.9)
+    j = env.picture("said.jpg", make_grab(_frame(env.a, 12.3)), 0.9, frame=2)
+    env.run(out)
+    env.conn.execute("UPDATE framegrab_matches SET status = 'dismissed' WHERE image_id = ?", (j,))
+    assert env.run(out)["images"] == 0
+    # both are other pictures now
+    for n, name in ((i, "grab.jpg"), (j, "said.jpg")):
+        Image.fromarray(make_grab(_frame(env.b, 7.3))).save(env.root / name, quality=90)
+        env.conn.execute("UPDATE files SET fp = ? WHERE id = ?", (f"new-{name}", n))
+    s = env.run(out)
+    assert (s["images"], s["matched"], s["nomatch"]) == (2, 0, 2)
+    assert [(m["image_id"], m["status"]) for m in env.matches()] == [(j, "dismissed")]
+    assert env.run(out)["images"] == 0
+
+
 def test_the_old_pmms_checks_are_checked_again(env, out):
     i = env.picture("grab.jpg", make_grab(_frame(env.a, 7.3)), 0.9)
     env.conn.execute(
