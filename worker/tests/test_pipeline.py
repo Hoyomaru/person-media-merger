@@ -3,6 +3,7 @@ cancelling. Fake models and made-up pictures and clips under tmp_path; the one t
 them from PMM_MODELS_DIR (a copy the owner made)."""
 
 import dataclasses
+import errno
 import os
 import shutil
 import sqlite3
@@ -27,7 +28,7 @@ from pmm_worker.analysis.thumbs import thumb_path
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
 from pmm_worker.crops import crop_path
-from pmm_worker.errors import Cancelled
+from pmm_worker.errors import Cancelled, CannotWrite, disk_full
 from pmm_worker.media import frames
 
 
@@ -1007,6 +1008,55 @@ def test_failed_error_mark_keeps_the_file_pending_and_the_run_going(env, monkeyp
     assert item["retry"] and "locked" in item["message"]
     states = {r[0]: r[1] for r in conn.execute("SELECT rel_path, analysis_state FROM files")}
     assert states == {"a.jpg": "pending", "b.jpg": "done"}
+
+
+def test_a_full_disk_stops_the_run_at_once(env):
+    root, _, conn = env
+    for i in range(6):
+        make_image(root / f"i{i}.jpg", (320, 240), seed=i)
+    env.scan()
+    (pages,) = conn.execute("PRAGMA page_count").fetchone()
+    conn.execute(f"PRAGMA max_page_count = {pages}")  # SQLite's own "database or disk is full"
+    with pytest.raises(sqlite3.OperationalError, match="full") as ei:
+        for _ in range(200):  # until the free room of the last pages is used up
+            env.analyze()
+            conn.execute("UPDATE files SET analysis_state = 'pending'")
+            conn.execute("INSERT INTO meta VALUES (hex(randomblob(8)), hex(randomblob(1500)))")
+            conn.commit()
+    assert disk_full(ei.value)
+    conn.rollback()
+
+
+def test_the_run_stops_when_nothing_can_be_written(env, monkeypatch):
+    root, _, conn = env
+    for i in range(8):
+        make_image(root / f"i{i}.jpg", (320, 240), seed=i)
+    real, calls = pipeline._Writer._write_ok, []
+
+    def write_ok(self, r):
+        calls.append(r)
+        if len(calls) == 3:  # one that works between them: counted from the start again
+            return real(self, r)
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(pipeline._Writer, "_write_ok", write_ok)
+    monkeypatch.setattr(pipeline, "MAX_WRITE_FAILURES", 3)
+    env.scan()
+    with pytest.raises(CannotWrite, match="3 files in a row"):
+        env.analyze()
+    assert len(calls) == 6
+    states = [r[0] for r in conn.execute("SELECT analysis_state FROM files")]
+    assert sorted(states) == ["done"] + ["pending"] * 7
+    assert not conn.in_transaction
+
+
+def test_an_error_says_that_the_disk_is_full():
+    full = OSError(errno.ENOSPC, "No space left on device")
+    assert disk_full(full) and disk_full(OSError(22, "x", None, 112))
+    assert not disk_full(PermissionError(13, "denied")) and not disk_full(None)
+    wrapped = RuntimeError("x")
+    wrapped.__cause__ = full
+    assert disk_full(wrapped)
 
 
 # ---------------------------------------------------------------- the command

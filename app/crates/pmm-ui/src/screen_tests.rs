@@ -278,6 +278,64 @@ fn a_scan_that_did_not_reach_a_root_stops_the_rest() {
 }
 
 #[test]
+fn a_night_that_can_write_or_analyse_nothing_stops_and_says_so() {
+    let (t, parts) = test_support::make("run-all-full");
+    drop(parts);
+    let worker = test_support::fake_worker(&t);
+    let log = || std::fs::read_to_string(crate::headless::log_path(&t.data())).unwrap();
+    std::fs::write(t.0.join("full-analyze"), "").unwrap();
+    let got = crate::headless::run_all(&t.data(), &worker).unwrap();
+    let why = "解析で止まりました（ディスクに書けません。空きを確かめてください）";
+    assert_eq!(got, crate::headless::RunAll::CannotWrite(why.into()));
+    assert_eq!((got.exit_code(), log().contains(why)), (7, true));
+    std::fs::remove_file(t.0.join("full-analyze")).unwrap();
+
+    // the night of 2026-12-25: every file put off, and the reasons were nowhere
+    let say = |retried: u32| {
+        let ts = "2026-12-16T10:00:00.000";
+        let item = |id: u32, m: &str| {
+            format!(
+                r#"{{"v":1,"t":"item","ts":"{ts}","level":"warn","file_id":{id},"path":"x","message":"{m}","retry":true}}"#
+            )
+        };
+        let lines = [
+            item(1, "write failed: full"),
+            item(2, "read failed"),
+            item(3, "write failed: full"),
+            format!(
+                r#"{{"v":1,"t":"result","ts":"{ts}","done":0,"errors":1,"retried":{retried}}}"#
+            ),
+        ];
+        std::fs::write(t.0.join("result-analyze"), lines.join("\r\n") + "\r\n").unwrap();
+    };
+    say(9469);
+    let got = crate::headless::run_all(&t.data(), &worker).unwrap();
+    let why = "解析で止まりました（9469 件とも解析できず、次に持ち越しました）";
+    assert_eq!(got, crate::headless::RunAll::Stopped(why.into()));
+    let text = log();
+    let at = |line: &str| text.find(line).unwrap_or_else(|| panic!("{line}: {text}"));
+    assert!(at("write failed: full × 2") < at("read failed × 1"));
+    // a few files that could not be read do not hold the rest up
+    say(3);
+    let got = crate::headless::run_all(&t.data(), &worker).unwrap();
+    assert_eq!(got, crate::headless::RunAll::Done);
+
+    // from the window as well
+    let mut app = TestApp::new();
+    let (t, s, mut win) = process_on_fake(&mut app, "all-full");
+    std::fs::write(t.0.join("full-analyze"), "").unwrap();
+    win.simulate_keystrokes("a");
+    until(&mut app, "the chain stops", |app| {
+        app.read(|cx| !s.read(cx).chain.as_ref().unwrap().running())
+    });
+    let state = app.read(|cx| s.read(cx).chain.clone().unwrap().state);
+    let ChainState::Stopped(why) = state else {
+        panic!("{state:?}")
+    };
+    assert!(why.contains("空きを確かめてください"), "{why}");
+}
+
+#[test]
 fn nothing_moves_while_another_process_scans() {
     let mut app = TestApp::new();
     let (t, s) = session(&mut app, "other-scan");

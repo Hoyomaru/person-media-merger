@@ -26,9 +26,12 @@ $statePath = Join-Path $logs 'nightly.json'
 $logPath = Join-Path $logs 'run-all.log'
 
 function Save-State([string]$status, [int]$code, [string]$note) {
-  New-Item -ItemType Directory -Force -Path $logs | Out-Null
-  $o = [ordered]@{ at = (Get-Date).ToString('s'); status = $status; exit_code = $code; note = $note }
-  [IO.File]::WriteAllText($statePath, ($o | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+  # on a full disk this fails too: the message still has to come
+  try {
+    New-Item -ItemType Directory -Force -Path $logs | Out-Null
+    $o = [ordered]@{ at = (Get-Date).ToString('s'); status = $status; exit_code = $code; note = $note }
+    [IO.File]::WriteAllText($statePath, ($o | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+  } catch { Write-Output "nightly.json を書けません: $_" }
 }
 function Show-Message([string]$text) {
   try { & msg.exe $env:USERNAME /TIME:86400 $text } catch { }
@@ -63,6 +66,9 @@ if ($code -eq 0) {
 } elseif ($code -eq 3) {
   Save-State 'failed' 3 "NAS に届かなかったため、走査で止めました。記録: $logPath"
   Show-Message "pmm の夜間の取り込みは、NAS に届かなかったので止まりました。`n記録: $logPath`nつながることを確かめてから、「処理」画面の「全部まとめて」で、もう一度流せます。"
+} elseif ($code -eq 7) {
+  Save-State 'failed' 7 "ディスクに書けないため、止めました。空きを確かめてください。記録: $logPath"
+  Show-Message "pmm の夜間の取り込みは、ディスクに書けないので止まりました。空きを確かめてください: $DataDir`n記録: $logPath`n空きを作ってから、「処理」画面の「全部まとめて」で、もう一度流せます。"
 } else {
   Save-State 'failed' $code "記録: $logPath"
   Show-Message "pmm の夜間の取り込みが止まりました（終了コード $code）。`n記録: $logPath`n「処理」画面の「全部まとめて」で、もう一度流せます。"

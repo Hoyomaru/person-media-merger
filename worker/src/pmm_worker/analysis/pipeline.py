@@ -30,7 +30,9 @@ Error classification (one rule, used by every stage):
     file stays pending, counted as retried, and the run aborts with AnalysisAborted (a systemic GPU failure would
     otherwise sweep every remaining file into 'error'). Any other exception there is about the picture (one so thin
     that nothing is left of it when it is made smaller, say): 'error'.
-  * Failures while writing results: OSError / sqlite3.Error -> stays pending (retry); anything else -> 'error'.
+  * Failures while writing results: OSError / sqlite3.Error -> stays pending (retry); anything else -> 'error'. When the
+    disk is full, or MAX_WRITE_FAILURES files in a row could not be written, the run stops: analysing the rest would
+    take hours and leave nothing.
 
 Carried over from the old pmm (design doc 4.1). What changed: progress goes out as JSON Lines (`phase` "analyze",
 `progress`, an `item` per error or retry) instead of callbacks; a cancel request stops the run between two files and
@@ -69,6 +71,7 @@ from pmm_worker import db
 from pmm_worker.analysis.features import face_quality
 from pmm_worker.analysis.store import FeatureStore
 from pmm_worker.analysis.thumbs import drop_crops, image_thumb_jpeg, thumb_path, video_grid_jpeg, write_thumb
+from pmm_worker.errors import CannotWrite, disk_full
 from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
 from pmm_worker.fs.fingerprint import image_fp_from_bytes, video_fp
 from pmm_worker.media.frames import iter_keyframes, probe_video, remove_letterbox, sample_times
@@ -132,6 +135,7 @@ def load_models(models_dir: Path) -> Models:
 
 
 MAX_MODEL_FAILURES = 3
+MAX_WRITE_FAILURES = 20
 PROBE_SIZE = 224  # gray test image used to tell a broken GPU from a bad file
 PROBE_KPS = np.array([[80, 90], [144, 90], [112, 125], [86, 160], [138, 160]], np.float32)  # where a face could be
 
@@ -710,6 +714,7 @@ class _Writer:
         self, conn: sqlite3.Connection, data_dir: Path, emit: Emitter, stores: Mapping[str, FeatureStore]
     ) -> None:
         self.conn, self.data_dir, self.emit, self.stores = conn, data_dir, emit, stores  # stores: by kind
+        self.failures = 0  # files in a row whose result could not be written
 
     def _error(self, job: _Job, message: str) -> None:
         self.emit.item("error", message, file_id=job.id, path=job.path)
@@ -752,6 +757,14 @@ class _Writer:
             return False
         return (st.st_size, st.st_mtime_ns) == job.stat
 
+    def _failed(self, e: Exception) -> None:
+        """Stops the run when it makes no sense to go on."""
+        self.failures += 1
+        if disk_full(e):
+            raise e
+        if self.failures >= MAX_WRITE_FAILURES:
+            raise CannotWrite(f"{self.failures} files in a row: {_reason('write failed', e)}") from e
+
     def write(self, r: _Result, report: AnalyzeReport) -> None:
         try:
             if r.status in ("ok", "error"):
@@ -764,11 +777,13 @@ class _Writer:
                     return
             if r.status == "ok":
                 self._write_ok(r)
+                self.failures = 0
                 report.done += 1
                 if r.thumb_error:
                     self.emit.item("warn", r.thumb_error, file_id=r.job.id, path=r.job.path)
             elif r.status == "error":
                 self._mark_error(r.job.id, r.reason)
+                self.failures = 0
                 report.errors += 1
                 self._error(r.job, r.reason)
             else:
@@ -783,6 +798,7 @@ class _Writer:
             if isinstance(e, (OSError, sqlite3.Error)):  # tool-side I/O trouble: keep pending, retry next run
                 report.retried += 1
                 self._retry(r.job, _reason("write failed", e))
+                self._failed(e)
             else:
                 reason = _reason("write failed", e)
                 try:
@@ -791,6 +807,7 @@ class _Writer:
                     self.conn.rollback()
                     report.retried += 1
                     self._retry(r.job, f"{reason}; {_reason('mark failed', e2)}")
+                    self._failed(e2)
                     return
                 report.errors += 1
                 self._error(r.job, reason)

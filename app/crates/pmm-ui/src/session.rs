@@ -72,6 +72,17 @@ pub fn read_settings(data_dir: &Path) -> Result<Settings, String> {
     Settings::from_toml(&text).map_err(|e| e.to_string())
 }
 
+/// From how many files put off, with none analysed, an analysis that ended well did not.
+const NONE_ANALYSED: u64 = 20;
+
+/// Why an analysis that ended well is not good enough to go on from: it put every file off (the NAS went away, say).
+pub fn none_analysed(kind: JobKind, state: &State) -> Option<String> {
+    let result = state.result.as_ref().filter(|_| kind == JobKind::Analyze)?;
+    let n = |key: &str| result.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+    let nothing = n("done") == 0 && n("retried") >= NONE_ANALYSED;
+    nothing.then(|| format!("{} 件とも解析できず、次に持ち越しました", n("retried")))
+}
+
 /// Why a scan that ended well is not good enough to go on from: roots it could not reach (it says so in its result,
 /// and leaves their files as they were).
 pub fn unreached(kind: JobKind, state: &State) -> Option<String> {
@@ -883,7 +894,9 @@ impl Session {
         };
         let why = match &job.status {
             Status::Waiting | Status::Running => return,
-            Status::Ended(e) if e.outcome == Outcome::Done => unreached(job.kind, &job.state),
+            Status::Ended(e) if e.outcome == Outcome::Done => {
+                unreached(job.kind, &job.state).or_else(|| none_analysed(job.kind, &job.state))
+            }
             Status::Ended(e) => Some(e.outcome.label().to_owned()),
             Status::Withdrawn => Some("取り消しました".to_owned()),
             Status::NotStarted(e) => Some(format!("起動できません: {e}")),

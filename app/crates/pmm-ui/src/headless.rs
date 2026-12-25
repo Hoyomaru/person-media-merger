@@ -3,14 +3,17 @@
 //! the rest, and each worker gets the arguments the window gives it ([`job_args`]). Nothing is moved. What happened goes to `data_dir\logs\run-all.log` (the workers' stderr to
 //! `worker.log`, as from the app).
 
+use std::cmp::Reverse;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pmm_worker_client::{Options, Outcome, Worker};
+use pmm_worker_client::{Item, Options, Outcome, Worker};
 use rusqlite::Connection;
 
-use crate::session::{ALL_STEPS, Step, WorkerCommand, job_args, read_settings, unreached};
+use crate::session::{
+    ALL_STEPS, Step, WorkerCommand, job_args, none_analysed, read_settings, unreached,
+};
 
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,19 +23,22 @@ pub enum RunAll {
     Stopped(String),
     /// the scan could not reach every root; the text says which
     Unreached(String),
+    /// the disk is full, or nothing can be written; the text says where it stopped
+    CannotWrite(String),
     /// another worker held the data_dir (the app's, or a run still going): nothing was wrong, it can run later
     Busy(String),
 }
 
 impl RunAll {
-    /// The exit code of `pmm --run-all`: 0 done, 1 stopped, 3 the NAS did not answer, 6 busy (as pmm-worker's), 2
-    /// could not start.
+    /// The exit code of `pmm --run-all`: 0 done, 1 stopped, 3 the NAS did not answer, 6 busy and 7 nothing can
+    /// be written (as pmm-worker's), 2 could not start.
     pub fn exit_code(&self) -> i32 {
         match self {
             RunAll::Done => 0,
             RunAll::Stopped(_) => 1,
             RunAll::Unreached(_) => crate::nightly::UNREACHED,
             RunAll::Busy(_) => 6,
+            RunAll::CannotWrite(_) => crate::nightly::CANNOT_WRITE,
         }
     }
 }
@@ -82,6 +88,23 @@ impl Log {
     }
 }
 
+/// How many different warnings of a step go to the log.
+const REASONS: usize = 3;
+
+/// The most frequent warnings of a step, without the files they are about: 「write failed: … × 12」.
+fn reasons(items: &[Item]) -> Vec<String> {
+    let mut count: Vec<(&str, usize)> = Vec::new();
+    for item in items {
+        match count.iter_mut().find(|(m, _)| *m == item.message) {
+            Some((_, n)) => *n += 1,
+            None => count.push((&item.message, 1)),
+        }
+    }
+    count.sort_by_key(|(_, n)| Reverse(*n));
+    let most = count.into_iter().take(REASONS);
+    most.map(|(m, n)| format!("{m} × {n}")).collect()
+}
+
 /// Runs every step of 「全部まとめて」 on `data_dir`. Err: it could not start (settings the app would refuse, no
 /// database, or no such worker).
 pub fn run_all(data_dir: &Path, worker: &WorkerCommand) -> Result<RunAll, String> {
@@ -101,6 +124,12 @@ pub fn run_all(data_dir: &Path, worker: &WorkerCommand) -> Result<RunAll, String
     log.say(Some(&conn), "全部まとめて: 始めます");
     if let Err(e) = pmm_db::backup::daily(&conn, &db_path) {
         log.say(Some(&conn), &e.to_string());
+        if e.is_disk_full() {
+            // the steps would work for hours and could not keep it
+            let text = format!("始めませんでした（{}）", Outcome::CannotWrite.label());
+            log.say(Some(&conn), &format!("全部まとめて: {text}"));
+            return Ok(RunAll::CannotWrite(text));
+        }
     }
     for step in ALL_STEPS {
         let label = step.label();
@@ -134,6 +163,9 @@ pub fn run_all(data_dir: &Path, worker: &WorkerCommand) -> Result<RunAll, String
                     line.push_str(&format!(" {}", e.message));
                 }
                 log.say(Some(&conn), &line);
+                for why in reasons(&state.items) {
+                    log.say(Some(&conn), &format!("  {why}"));
+                }
                 match outcome {
                     Outcome::Done => {
                         if let Some(why) = unreached(kind, &state) {
@@ -141,7 +173,12 @@ pub fn run_all(data_dir: &Path, worker: &WorkerCommand) -> Result<RunAll, String
                             log.say(Some(&conn), &format!("全部まとめて: {text}"));
                             return Ok(RunAll::Unreached(text));
                         }
-                        None
+                        none_analysed(kind, &state)
+                    }
+                    Outcome::CannotWrite => {
+                        let text = format!("{label}で止まりました（{}）", outcome.label());
+                        log.say(Some(&conn), &format!("全部まとめて: {text}"));
+                        return Ok(RunAll::CannotWrite(text));
                     }
                     Outcome::Busy => {
                         return Ok(RunAll::Busy(format!("{label}: {}", outcome.label())));

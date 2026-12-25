@@ -11,6 +11,8 @@ use serde::Deserialize;
 const BUSY: i64 = 6;
 /// Its exit code when the scan could not reach every root.
 pub const UNREACHED: i32 = 3;
+/// Its exit code when the disk is full, or nothing can be written.
+pub const CANNOT_WRITE: i32 = 7;
 /// Its exit code when it could not start (the settings, the database or the worker).
 const NOT_STARTED: i64 = 2;
 
@@ -78,6 +80,9 @@ impl Nightly {
             (_, code) if code == i64::from(UNREACHED) => {
                 "NAS に届かなかったので、止まりました（記録は logs\\run-all.log）".to_owned()
             }
+            (_, code) if code == i64::from(CANNOT_WRITE) => {
+                "ディスクに書けないので、止まりました。空きを確かめてください（記録は logs\\run-all.log）".to_owned()
+            }
             (_, NOT_STARTED) => {
                 "始められませんでした（理由は logs\\nightly.json か logs\\run-all.log）".to_owned()
             }
@@ -113,6 +118,7 @@ mod tests {
         assert!(line("failed", 1).contains("終了コード 1"));
         assert!(line("failed", 2).contains("始められませんでした"));
         assert!(line("failed", 3).contains("NAS に届かなかった"));
+        assert!(line("failed", 7).contains("空きを確かめてください"));
     }
 
     #[test]
