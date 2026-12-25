@@ -158,6 +158,20 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// What is left to decide about on `screen`, beside its name.
+    pub fn left(&self, screen: Screen, cx: &App) -> Option<String> {
+        let s = self.session.read(cx);
+        let (n, unit) = match screen {
+            Screen::Sort => (s.index.n_candidate_folders(), "か所"),
+            Screen::Roles => (s.left.roles, "か所"),
+            Screen::Pairs => (s.pairs_left(), "組"),
+            Screen::Outliers => (s.outliers_left(), "件"),
+            Screen::Grabs => (s.left.grabs, "組"),
+            _ => return None,
+        };
+        (n > 0).then(|| format!("{n} {unit}"))
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         if !k.modifiers.control {
@@ -198,11 +212,16 @@ impl Render for MainWindow {
         let n_files = s.index.len();
         let strip = STRIP.iter().enumerate().map(|(i, (name, screen))| {
             let screen = *screen;
+            let left = self.left(screen, cx);
             let current = screen == self.screen;
             div()
                 .id(("screen", i))
                 .px_2()
                 .py_1()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
                 .text_sm()
                 .cursor_pointer()
                 .map(|d| {
@@ -214,6 +233,9 @@ impl Render for MainWindow {
                 })
                 .on_click(cx.listener(move |this, _, window, cx| this.show(screen, window, cx)))
                 .child(name.to_string())
+                .when_some(left, |d, t| {
+                    d.child(div().text_xs().text_color(theme::dim()).child(t))
+                })
         });
         div()
             .id("main")

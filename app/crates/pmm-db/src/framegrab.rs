@@ -73,16 +73,26 @@ fn one(r: &Row<'_>) -> rusqlite::Result<Match> {
     })
 }
 
+/// Which matches the owner still has to decide about: see [`open`].
+const TO_DECIDE: &str = "framegrab_matches m \
+     JOIN files i ON i.id = m.image_id JOIN files v ON v.id = m.video_id \
+     WHERE m.status = 'open' AND i.present = 1 AND v.present = 1 \
+     AND NOT EXISTS (SELECT 1 FROM framegrab_checked c \
+      WHERE c.image_id = i.id AND c.fp IS NOT NULL AND c.fp IS NOT i.fp)";
+
+/// How many [`open`] gives.
+pub fn count_open(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.prepare_cached(&format!("SELECT COUNT(*) FROM {TO_DECIDE}"))?
+        .query_row([], |r| r.get::<_, i64>(0))
+        .map(|n| n.unsigned_abs() as usize)
+}
+
 /// The `open` matches whose image and video are both still there (a match whose video is gone is not shown: the
 /// image may be all that is left of it; nor one whose image was overwritten since it was checked), grouped by video
 /// and in the video's order.
 pub fn open(conn: &Connection) -> rusqlite::Result<Vec<Match>> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM framegrab_matches m \
-         JOIN files i ON i.id = m.image_id JOIN files v ON v.id = m.video_id \
-         WHERE m.status = 'open' AND i.present = 1 AND v.present = 1 \
-         AND NOT EXISTS (SELECT 1 FROM framegrab_checked c \
-          WHERE c.image_id = i.id AND c.fp IS NOT NULL AND c.fp IS NOT i.fp) \
+        "SELECT {COLUMNS} FROM {TO_DECIDE} \
          ORDER BY v.root, v.rel_path, m.pts, i.root, i.rel_path, m.id"
     ))?;
     stmt.query_map([], one)?.collect()
@@ -180,7 +190,10 @@ mod tests {
         )
         .unwrap();
         let ids: Vec<i64> = open(&c).unwrap().iter().map(|m| m.id).collect();
-        assert_eq!(ids, [11]);
+        assert_eq!(
+            (ids.as_slice(), count_open(&c).unwrap()),
+            ([11].as_slice(), 1)
+        );
         c.execute_batch("UPDATE files SET fp = NULL WHERE id = 2")
             .unwrap();
         assert!(open(&c).unwrap().is_empty(), "not analysed again yet");
