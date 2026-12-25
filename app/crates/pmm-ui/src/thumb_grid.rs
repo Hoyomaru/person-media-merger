@@ -393,6 +393,14 @@ impl ThumbGrid {
         self.area.set_offset(place);
     }
 
+    /// Changes the titles of the sections, which stay where they are.
+    pub fn retitle(&mut self, titles: Vec<SharedString>, cx: &mut Context<Self>) {
+        for (s, title) in self.sections.iter_mut().zip(titles) {
+            s.title = title;
+        }
+        cx.notify();
+    }
+
     /// The rows drawn in the last frame of a grid with sections, as (title, ids).
     pub fn shown_rows(&self) -> Vec<(Option<SharedString>, Vec<u32>)> {
         self.visible_rows

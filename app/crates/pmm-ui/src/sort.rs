@@ -17,7 +17,7 @@
 //! move takes the chosen files, or all shown when none is), `E` lets the keys choose files (arrows, `Enter` chooses
 //! or lets go, `E` or `Esc` ends it), `T` whether `1` `2` `3` take only the files of that person (a mixed folder),
 //! `Space` shows the clicked file large (`←` `→` the others, `Enter` chooses it, `Space` or `Esc` back), `R` makes the candidates again (after a new person was made, say) while
-//! the sorting goes on.
+//! the sorting goes on, `B` the folders of one person side by side, to move many at once ([`ByPerson`]).
 //!
 //! After a move the next folder with a candidate comes up by itself: a key held down does nothing there, nor does one
 //! pressed in the first moment ([`SwapGuard`]).
@@ -34,6 +34,7 @@ use gpui::{
 use pmm_domain::lookup::{Cand, Level};
 use pmm_domain::sorting::{SortIndex, View, ViewKind};
 
+use crate::by_person::{ByPerson, Closed, why_mixed};
 use crate::faces::FaceCache;
 use crate::keys::repeats;
 use crate::large::{Ask, LargePictures, around};
@@ -184,6 +185,8 @@ pub struct SortScreen {
     faces: Entity<FaceCache>,
     offer_shown: bool,
     picker: Option<Asking>,
+    /// `B`: the folders person by person, over the screen
+    by_person: Option<(Entity<ByPerson>, Subscription)>,
     /// `Space`: the clicked file is shown large
     large: bool,
     pictures: Entity<LargePictures>,
@@ -266,6 +269,7 @@ impl SortScreen {
             faces,
             offer_shown: false,
             picker: None,
+            by_person: None,
             large: false,
             pictures,
             denying: false,
@@ -445,12 +449,12 @@ impl SortScreen {
     /// The files `1` `2` `3` move to `person`: as [`SortScreen::files_to_move`], and with `T` on only those that count
     /// for them (unless files are chosen: then those).
     pub fn files_for(&self, person: i64, cx: &App) -> Vec<i64> {
-        let mut files = self.files_to_move(cx);
-        if self.only_theirs && self.grid.read(cx).selected_items().is_empty() {
+        if self.grid.read(cx).selected_items().is_empty() {
             let index = &self.session.read(cx).index;
-            files.retain(|f| index.is_of(*f, person));
+            index.takes(&self.shown, person, self.with_faceless, self.only_theirs)
+        } else {
+            self.files_to_move(cx)
         }
-        files
     }
 
     /// What a move to `person` takes, when not all of it looks like them: the words, and whether some of it looks
@@ -458,22 +462,9 @@ impl SortScreen {
     pub fn mixed(&self, person: i64, cx: &App) -> Option<(String, bool)> {
         let files = self.files_for(person, cx);
         let index = &self.session.read(cx).index;
-        let theirs = files.iter().filter(|f| index.is_of(**f, person)).count();
-        let others = files
-            .iter()
-            .filter(|f| !index.is_of(**f, person) && index.looks_like(**f).is_some())
-            .count();
-        let rest = files.len() - theirs - others;
-        if files.is_empty() || theirs == files.len() {
-            return None;
-        }
-        let mut why = Vec::new();
-        for (n, word) in [(others, "別の人"), (rest, "不明")] {
-            if n > 0 {
-                why.push(format!("{word} {n}"));
-            }
-        }
-        let t = format!("移すのは {} 件（{}）", files.len(), why.join("・"));
+        let (others, rest) = index.not_theirs(&files, person);
+        let why = why_mixed(others, rest)?;
+        let t = format!("移すのは {} 件（{why}）", files.len());
         Some((t, others > 0))
     }
 
@@ -637,6 +628,26 @@ impl SortScreen {
         cx.notify();
     }
 
+    pub fn by_person(&self) -> Option<&Entity<ByPerson>> {
+        self.by_person.as_ref().map(|(b, _)| b)
+    }
+
+    /// `B`: the folders of one person side by side.
+    pub fn open_by_person(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (session, faces) = (self.session.clone(), self.faces.clone());
+        let (faceless, only) = (self.with_faceless, self.only_theirs);
+        let b = cx.new(|cx| ByPerson::new(session, faces, faceless, only, cx));
+        window.focus(&b.focus_handle(cx), cx);
+        let sub = cx.subscribe_in(&b, window, |this, _, _: &Closed, window, cx| {
+            this.by_person = None;
+            window.focus(&this.tree.focus_handle(cx), cx);
+            cx.notify();
+        });
+        self.by_person = Some((b, sub));
+        self.large = false;
+        cx.notify();
+    }
+
     pub fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = None;
         window.focus(&self.tree.focus_handle(cx), cx);
@@ -712,7 +723,8 @@ impl SortScreen {
     /// The keys that come before the tree's: `Space`, `←` `→` and `Esc` of the large view.
     fn on_key_first(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if k.modifiers.control || k.modifiers.alt || self.picker.is_some() {
+        let covered = self.picker.is_some() || self.by_person.is_some();
+        if k.modifiers.control || k.modifiers.alt || covered {
             return;
         }
         let step = |this: &mut Self, rows, cells, cx: &mut Context<Self>| {
@@ -821,7 +833,7 @@ impl SortScreen {
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         // the picker's input takes the typing
-        if k.modifiers.alt || self.picker.is_some() {
+        if k.modifiers.alt || self.picker.is_some() || self.by_person.is_some() {
             return;
         }
         if repeats(ev) && !matches!(k.key.as_str(), "j" | "k") {
@@ -844,6 +856,7 @@ impl SortScreen {
             (false, "f") => self.toggle_faceless(cx),
             (false, "t") => self.toggle_only_theirs(cx),
             (false, "e") => self.toggle_choosing(cx),
+            (false, "b") => self.open_by_person(window, cx),
             (false, "l") => self.toggle_rest(cx),
             (false, "r") => self.remake_candidates(cx),
             (true, "z") => self.undo_last(cx),
@@ -998,9 +1011,10 @@ fn empty_view() -> View {
 
 impl Focusable for SortScreen {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match &self.picker {
-            Some(a) => a.picker.focus_handle(cx),
-            None => self.tree.focus_handle(cx),
+        match (&self.picker, &self.by_person) {
+            (Some(a), _) => a.picker.focus_handle(cx),
+            (None, Some((b, _))) => b.focus_handle(cx),
+            (None, None) => self.tree.focus_handle(cx),
         }
     }
 }
@@ -1085,6 +1099,8 @@ impl Render for SortScreen {
         let (only, choosing) = (self.only_theirs, self.choosing);
         let chosen = self.grid.read(cx).selected_items().len();
         let picker = self.picker.as_ref().map(|a| a.picker.clone());
+        let by_person = self.by_person.as_ref().map(|(b, _)| b.clone());
+        let can_batch = self.session.read(cx).index.n_candidate_folders() > 0;
         let large = self.large.then(|| self.large_box(cx));
         div()
             .id("sort")
@@ -1110,6 +1126,12 @@ impl Render for SortScreen {
                         },
                         true,
                         cx.listener(|this, _, _, cx| this.toggle_rest(cx)),
+                    ))
+                    .child(theme::button(
+                        "by-person",
+                        "人物ごとにまとめて (B)",
+                        can_batch,
+                        cx.listener(|this, _, window, cx| this.open_by_person(window, cx)),
                     ))
                     .child(div().text_sm().child(summary))
                     .when_some(stale, |d, t| {
@@ -1198,7 +1220,7 @@ impl Render for SortScreen {
                     )
                     .child(
                         div()
-                            .w(px(300.))
+                            .w(px(330.))
                             .h_full()
                             .border_l_1()
                             .border_color(theme::line())
@@ -1265,6 +1287,7 @@ impl Render for SortScreen {
                 ("F", "顔のないファイルも"),
                 ("T", "その人の分だけ"),
                 ("E", "ファイルを選ぶ"),
+                ("B", "人物ごとにまとめて"),
                 ("L", "残り"),
                 ("/", "名前で探す"),
                 ("N", "新しい人物"),
@@ -1274,6 +1297,7 @@ impl Render for SortScreen {
                 ("Ctrl+Z", "元に戻す"),
             ]))
             .children(large)
+            .children(by_person)
             .children(picker)
     }
 }

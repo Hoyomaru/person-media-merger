@@ -57,8 +57,11 @@ pub fn fake_worker(t: &Temp) -> session::WorkerCommand {
         format!(
             r#"echo {{"v":1,"t":"hello","ts":"{TS}","cmd":"%1","run_id":1,"worker_version":"0.0.0-fake","schema_version":"1","pid":1}}"#
         ),
-        r#">>"%~dp0ran.txt" echo %1"#.to_owned(),
-        r#">>"%~dp0args.txt" echo %*"#.to_owned(),
+        // tried until it is written: another one running (thumbs beside a scan) may be writing there
+        ":ran".to_owned(),
+        r#"2>nul (>>"%~dp0ran.txt" echo %1) || goto ran"#.to_owned(),
+        ":args".to_owned(),
+        r#"2>nul (>>"%~dp0args.txt" echo %*) || goto args"#.to_owned(),
         r#"if exist "%~dp0fail-%1" goto fail"#.to_owned(),
         r#"if exist "%~dp0result-%1" type "%~dp0result-%1""#.to_owned(),
         format!(
