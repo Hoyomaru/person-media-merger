@@ -19,6 +19,7 @@ use gpui::{
 use pmm_db::folders::Folder;
 
 use crate::faces::FaceCache;
+use crate::keys::repeats;
 use crate::session::{Session, role_label};
 use crate::theme;
 use crate::tree::{Tree, TreeNode};
@@ -327,6 +328,10 @@ impl RolesScreen {
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         if k.modifiers.control || k.modifiers.alt {
+            return;
+        }
+        if repeats(ev) {
+            cx.stop_propagation();
             return;
         }
         if k.key == "t" {

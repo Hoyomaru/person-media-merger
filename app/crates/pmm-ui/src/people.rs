@@ -27,6 +27,7 @@ use pmm_domain::roster::{Entry, Held, Roster, keep_first};
 
 use crate::everyone::{Everyone, FACES_KEPT, called, find, open_in_explorer, person_row, why};
 use crate::faces::FaceCache;
+use crate::keys::repeats;
 use crate::merge_box::{MergeBox, MergeEvent};
 use crate::picker::{Choice, Picker, PickerEvent, places};
 use crate::session::{PersonOp, Session};
@@ -586,6 +587,10 @@ impl PeopleScreen {
         }
         let typing = self.filter.focus_handle(cx).is_focused(window);
         if typing && self.filter.read(cx).is_composing() {
+            return;
+        }
+        if !typing && repeats(ev) {
+            cx.stop_propagation();
             return;
         }
         if k.modifiers.control {

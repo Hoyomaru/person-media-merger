@@ -4,5 +4,5 @@
 pub mod explorer;
 pub mod long_path;
 
-pub use explorer::{Reading, ShellExplorer};
+pub use explorer::{MAX_SELECTED, Reading, ShellExplorer, Unsure};
 pub use long_path::long_path;

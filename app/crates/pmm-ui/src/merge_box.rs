@@ -11,6 +11,7 @@ use gpui::{
 use pmm_domain::roster::Side;
 
 use crate::faces::{FaceCache, face_box};
+use crate::keys::repeats;
 use crate::session::Named;
 use crate::theme;
 
@@ -77,6 +78,10 @@ impl MergeBox {
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         if k.modifiers.control || k.modifiers.alt {
+            return;
+        }
+        if repeats(ev) {
+            cx.stop_propagation();
             return;
         }
         match k.key.as_str() {

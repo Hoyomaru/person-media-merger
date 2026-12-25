@@ -10,13 +10,16 @@
 //!
 //! Keys (the tree has the focus): the tree's (`↑` `↓` `←` `→` …), `1` `2` `3` move to that candidate,
 //! `D` then `1` `2` `3`: that candidate is not who the files are (they are not offered for them again; `D` or
-//! `Esc` lets it be), `J`/`K` the next / previous folder with a candidate, `S` passes the folder over (again: takes it back),
+//! `Esc` lets it be), `J`/`K` the next / previous folder with a candidate, `S` passes the folder over (again, or `Ctrl+Z`: takes it back),
 //! `F` whether the files without a face go too, `L` 「残り」 (only what has no candidate), `Ctrl+Z` takes back
 //! the move just made (later, the newest operation still in effect, as on 「記録」), `/` finds a person by name to move to, `N` makes a new person (a name, then the
 //! category folder to make its folder in), `A` chooses every file (a click chooses one, `Ctrl`+click more; a
 //! move takes the chosen files, or all shown when none is), `Space` shows the clicked file large (`←` `→`
 //! the others, `Space` or `Esc` back), `R` makes the candidates again (after a new person was made, say) while
 //! the sorting goes on.
+//!
+//! After a move the next folder with a candidate comes up by itself: a key held down does nothing there, nor does one
+//! pressed in the first moment ([`SwapGuard`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,6 +34,7 @@ use pmm_domain::lookup::{Cand, Level};
 use pmm_domain::sorting::{SortIndex, View, ViewKind};
 
 use crate::faces::FaceCache;
+use crate::keys::repeats;
 use crate::picker::{Choice, NO_PLACES, Picker, PickerEvent, places};
 use crate::session::{JobKind, Session, SwapGuard, Written, persons_of};
 use crate::theme;
@@ -318,6 +322,9 @@ impl SortScreen {
         self.follow_tree(cx);
         let changed = self.key == keep && persons_of(&self.view) != before;
         self.swap.read_again(&index, changed);
+        if keep.is_some() && self.key.is_some() && self.key != keep {
+            self.swap.went_on();
+        }
         // the same folder read again: what was asked with `D` still stands (else the next `1` would move files)
         self.denying = denying && self.key == keep;
     }
@@ -335,6 +342,7 @@ impl SortScreen {
             None => empty_view(),
         };
         self.key = key;
+        self.swap.chosen(); // unless it is `rebuild` that goes on: it says so after this
         self.denying = false;
         self.show_files(&index, cx);
         if self.shown.is_empty() {
@@ -459,8 +467,8 @@ impl SortScreen {
 
     /// `1` `2` `3` and a click on a candidate: moves the files there, or, after `D`, says they are not theirs.
     pub fn choose(&mut self, n: usize, cx: &mut Context<Self>) {
-        if self.swap.holds() {
-            self.session.update(cx, |s, cx| s.say_swapped(cx));
+        if let Some(why) = self.swap.holds() {
+            self.session.update(cx, |s, cx| s.say(why.into(), true, cx));
         } else if self.denying {
             self.deny(n, cx);
         } else {
@@ -645,9 +653,12 @@ impl SortScreen {
         }
         let index = self.session.read(cx).index.clone();
         let on = !self.view.files.iter().all(|f| index.is_skipped(*f));
-        let (files, title) = (self.view.files.clone(), self.view.title.clone());
+        // taking it back leaves those that were passed over before as they are
+        let changed = |f: &i64| index.is_skipped(*f) != on;
+        let files = self.view.files.iter().copied().filter(changed).collect();
+        let title = self.view.title.clone();
         self.session
-            .update(cx, |s, cx| s.set_skip(files, on, title, cx));
+            .update(cx, |s, cx| s.decide(Written::Skip { files, title, on }, cx));
     }
 
     /// 「メインで開く」: shows folder `key` (a sorting place key): itself when it holds files to sort, otherwise
@@ -709,6 +720,10 @@ impl SortScreen {
         let k = &ev.keystroke;
         // the picker's input takes the typing
         if k.modifiers.alt || self.picker.is_some() {
+            return;
+        }
+        if repeats(ev) && !matches!(k.key.as_str(), "j" | "k") {
+            cx.stop_propagation();
             return;
         }
         match (k.modifiers.control, k.key.as_str()) {
@@ -871,7 +886,7 @@ impl Render for SortScreen {
         let s = self.session.read(cx);
         let blocked = s.moves_blocked();
         let busy = blocked.is_some();
-        let blocked = blocked.filter(|_| !s.busy);
+        let blocked = blocked.filter(|_| !s.settling());
         let real = s.moves_for_real();
         let offer = s.undo_offer();
         let stale = s.stale_candidates();

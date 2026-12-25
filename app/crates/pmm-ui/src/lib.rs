@@ -5,6 +5,7 @@ pub mod explorer_feed;
 pub mod faces;
 pub mod grabs;
 pub mod headless;
+pub mod keys;
 pub mod large;
 pub mod main_window;
 pub mod merge_box;
