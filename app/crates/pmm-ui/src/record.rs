@@ -15,6 +15,7 @@ use gpui::{
 
 use pmm_db::reads::{Batch, Step};
 
+use crate::keys::repeats;
 use crate::session::Session;
 use crate::theme;
 
@@ -307,6 +308,10 @@ impl RecordScreen {
 
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
+        if repeats(ev) {
+            cx.stop_propagation();
+            return;
+        }
         match (k.modifiers.control, k.key.as_str()) {
             (false, "up") => self.select(self.selected.saturating_sub(1), cx),
             (false, "down") => self.select(self.selected + 1, cx),

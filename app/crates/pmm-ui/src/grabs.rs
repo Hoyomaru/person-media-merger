@@ -19,6 +19,7 @@ use gpui::{
 use pmm_core::paths::join;
 use pmm_db::framegrab::{Match, Side};
 
+use crate::keys::repeats;
 use crate::session::{Session, Written};
 use crate::theme;
 
@@ -188,6 +189,10 @@ impl GrabsScreen {
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         if k.modifiers.alt {
+            return;
+        }
+        if repeats(ev) {
+            cx.stop_propagation();
             return;
         }
         match (k.modifiers.control, k.key.as_str()) {

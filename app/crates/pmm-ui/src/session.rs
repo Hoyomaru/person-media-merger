@@ -124,19 +124,22 @@ pub struct Note {
 
 /// How long `1` `2` `3` do nothing after new candidates changed who they stand for.
 pub const SWAP_HELD: Duration = Duration::from_secs(1);
+/// How long they do nothing after the screen went on to another folder by itself.
+pub const WENT_ON_HELD: Duration = Duration::from_millis(400);
 
-/// Keeps a key pressed for the candidates just replaced from moving files to someone else: a run of `match-people`
-/// can end while the owner is about to press `1`.
+/// Keeps a key pressed for what was just replaced from moving other files, or to someone else: a run of
+/// `match-people` can end, or the next folder come up after a move, while the owner is about to press `1`.
 pub struct SwapGuard {
     run: Option<i64>,
-    swapped: Option<Instant>,
+    /// since when, for how long, and what to say when a key is pressed meanwhile
+    held: Option<(Instant, Duration, &'static str)>,
 }
 
 impl SwapGuard {
     pub fn new(index: &SortIndex) -> Self {
         SwapGuard {
             run: index.candidates_run(),
-            swapped: None,
+            held: None,
         }
     }
 
@@ -146,13 +149,27 @@ impl SwapGuard {
         if run != self.run {
             self.run = run;
             if changed {
-                self.swapped = Some(Instant::now());
+                let why = "候補が新しくなりました。確かめてから、もう一度押してください";
+                self.held = Some((Instant::now(), SWAP_HELD, why));
             }
         }
     }
 
-    pub fn holds(&self) -> bool {
-        self.swapped.is_some_and(|at| at.elapsed() < SWAP_HELD)
+    /// Another folder came up, not chosen by the owner on this screen.
+    pub fn went_on(&mut self) {
+        let why = "フォルダが替わったところです。確かめてから、もう一度押してください";
+        self.held = Some((Instant::now(), WENT_ON_HELD, why));
+    }
+
+    /// The owner chose the folder shown: they know what the keys stand for.
+    pub fn chosen(&mut self) {
+        self.held = None;
+    }
+
+    /// Why a key does nothing now, if it does not.
+    pub fn holds(&self) -> Option<&'static str> {
+        let (at, long, why) = self.held?;
+        (at.elapsed() < long).then_some(why)
     }
 }
 
@@ -330,7 +347,7 @@ impl Job {
     }
 }
 
-/// A decision on the 統合候補 or 混入候補 screen that moved no file, for `Ctrl+Z`.
+/// A decision of the owner that moved no file, for `Ctrl+Z`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Decided {
     Written(Written),
@@ -361,6 +378,12 @@ pub enum Written {
     Merged { away: Named, into: Named, on: bool },
     /// `D` on 切り抜き: the match is not a frame grab
     NotGrab { id: i64 },
+    /// `S` on 振り分け: the files (of the folder `title`) are passed over (`on`), or no longer are
+    Skip {
+        files: Vec<i64>,
+        title: String,
+        on: bool,
+    },
 }
 
 /// A person, and what the notes call them.
@@ -431,6 +454,19 @@ impl Written {
                     "「切り抜きではない」を取り消しました".into()
                 }
             }
+            Written::Skip {
+                files,
+                title,
+                on: to,
+            } => {
+                let skip = on == *to;
+                let n = pmm_db::verdicts::set_skip(conn, files, skip).map_err(db)?;
+                if skip {
+                    format!("{title} の {n} 件を見送りました（もう一度 S か Ctrl+Z で戻せます）")
+                } else {
+                    format!("{title} の {n} 件の見送りを戻しました")
+                }
+            }
         })
     }
 }
@@ -484,6 +520,10 @@ pub struct Session {
     late_closed: Option<String>,
     /// raised whenever the database may have changed: the screens read again when it moves
     pub generation: u64,
+    /// the reads of the index asked for, the newest taken in, and the first that knows where the last move put files
+    reads_asked: u64,
+    reads_taken: u64,
+    read_needed: u64,
     pub note: Option<Note>,
     /// a move or an undo is running
     pub busy: bool,
@@ -597,6 +637,9 @@ impl Session {
             nightly_closed: None,
             late_closed: None,
             generation: 0,
+            reads_asked: 0,
+            reads_taken: 0,
+            read_needed: 0,
             note: parts.backup_error.map(|text| Note {
                 text,
                 batch: None,
@@ -639,11 +682,20 @@ impl Session {
         self.jobs.iter().any(|j| j.kind == kind && !j.over())
     }
 
-    /// Why a move (or an undo) cannot start now: one is running, or a job of the file slot runs or waits
-    /// (design doc 5.3).
+    /// Whether a move (or an undo) is running, or is done and where the files are now is still being read: what the
+    /// screens show is the state before it.
+    pub fn settling(&self) -> bool {
+        self.busy || self.reads_taken < self.read_needed
+    }
+
+    /// Why a move (or an undo) cannot start now: one is running or was not read again yet, or a job of the file slot
+    /// runs or waits (design doc 5.3).
     pub fn moves_blocked(&self) -> Option<String> {
         if self.busy {
             return Some("ほかの操作の途中です".into());
+        }
+        if self.settling() {
+            return Some("動かしたあとの場所を読み直しています".into());
         }
         let j = self
             .jobs
@@ -925,7 +977,7 @@ impl Session {
 
     /// `Ctrl+Z` on 振り分け and the small window: the move just made while 「元に戻す」 shows under it, else the
     /// newest operation still in effect, as on 「記録」 (the owner checks the move in Explorer first, which takes
-    /// longer than the offer stays). A decision made on 統合候補 or 混入候補 after that operation is taken back first.
+    /// longer than the offer stays). A decision made after that operation is taken back first.
     pub fn undo_last(&mut self, cx: &mut Context<Self>) {
         if let Some(batch) = self.undo_offer() {
             self.undo(batch, cx);
@@ -1038,12 +1090,6 @@ impl Session {
         cx.notify();
     }
 
-    /// Says why `1` `2` `3` did nothing ([`SwapGuard`]).
-    pub fn say_swapped(&mut self, cx: &mut Context<Self>) {
-        let text = "候補が新しくなりました。確かめてから、もう一度押してください";
-        self.say(text.into(), true, cx);
-    }
-
     fn check_data_version(&mut self, cx: &mut Context<Self>) {
         let v = pmm_db::data_version(&self.ro.lock().unwrap()).unwrap_or(self.data_version);
         if v != self.data_version {
@@ -1055,6 +1101,8 @@ impl Session {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let ro = self.ro.clone();
         let settings = self.settings.clone();
+        self.reads_asked += 1;
+        let nth = self.reads_asked;
         // while an operation runs its steps are `planned` too; it reads again when it ends
         let count = !self.busy && !self.dry_moves;
         let read = cx.background_executor().spawn(async move {
@@ -1070,6 +1118,10 @@ impl Session {
         cx.spawn(async move |this, cx| {
             let got = read.await;
             let _ = this.update(cx, |s, cx| {
+                if nth < s.reads_taken {
+                    return; // a newer one was taken in already
+                }
+                s.reads_taken = nth;
                 match got {
                     Ok((index, v, behind, unsure, (scan, hours))) => {
                         s.index = Arc::new(index);
@@ -1086,6 +1138,12 @@ impl Session {
             });
         })
         .detach();
+    }
+
+    /// Reads again after a move or an undo: no other move starts until where the files are now is known.
+    fn reload_moved(&mut self, cx: &mut Context<Self>) {
+        self.reload(cx);
+        self.read_needed = self.reads_asked;
     }
 
     /// Moves `files` into `person`'s folder (design doc 6.5), or, when moves are not for real, only plans it
@@ -1113,7 +1171,7 @@ impl Session {
     }
 
     fn move_files(&mut self, files: Vec<i64>, target: Target, cx: &mut Context<Self>) {
-        if self.busy || files.is_empty() {
+        if self.settling() || files.is_empty() {
             return;
         }
         let Some(hold) = self.hold_files(cx) else {
@@ -1178,7 +1236,7 @@ impl Session {
                     }
                     Err(e) => s.set_note(e, None, true),
                 }
-                s.reload(cx);
+                s.reload_moved(cx);
             });
         })
         .detach();
@@ -1187,7 +1245,7 @@ impl Session {
     /// `R` on 切り抜き (M4 plan 4.6): the images of the frame grabs `matches` go to the retreat folder (design doc
     /// 6.5), or, when moves are not for real, only says what would move.
     pub fn retreat_grabs(&mut self, matches: Vec<i64>, cx: &mut Context<Self>) {
-        if self.busy || matches.is_empty() {
+        if self.settling() || matches.is_empty() {
             return;
         }
         let Some(hold) = self.hold_files(cx) else {
@@ -1216,7 +1274,7 @@ impl Session {
                     }
                     Err(e) => s.set_note(e, None, true),
                 }
-                s.reload(cx);
+                s.reload_moved(cx);
             });
         })
         .detach();
@@ -1225,7 +1283,7 @@ impl Session {
     /// One of the owner's operations on a person (design doc 2.4), as [`Session::sort_move`] does a move. `who` is
     /// what the note calls the person (or, for files taken out, where they go).
     pub fn person_op(&mut self, op: PersonOp, who: String, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.settling() {
             return;
         }
         let Some(hold) = self.hold_files(cx) else {
@@ -1293,7 +1351,7 @@ impl Session {
                 if let Some(d) = decided {
                     s.remember(Decided::Written(d), cx);
                 }
-                s.reload(cx);
+                s.reload_moved(cx);
             });
         })
         .detach();
@@ -1357,7 +1415,7 @@ impl Session {
                     ),
                     Err(e) => s.set_note(e.to_string(), None, true),
                 }
-                s.reload(cx);
+                s.reload_moved(cx);
             });
         })
         .detach();
@@ -1468,35 +1526,6 @@ impl Session {
     pub fn say(&mut self, text: String, error: bool, cx: &mut Context<Self>) {
         self.set_note(text, None, error);
         cx.notify();
-    }
-
-    /// Passes `files` over (`on`, `S` on the sorting screen) or takes that back, on the background executor.
-    pub fn set_skip(&mut self, files: Vec<i64>, on: bool, title: String, cx: &mut Context<Self>) {
-        let db = self.db.clone();
-        let work = cx.background_executor().spawn(async move {
-            let mut conn = db.lock().unwrap();
-            pmm_db::verdicts::set_skip(&mut conn, &files, on)
-        });
-        cx.spawn(async move |this, cx| {
-            let got = work.await;
-            let _ = this.update(cx, |s, cx| {
-                match got {
-                    Ok(n) if on => s.set_note(
-                        format!("{title} の {n} 件を見送りました（もう一度 S で戻せます）"),
-                        None,
-                        false,
-                    ),
-                    Ok(n) => s.set_note(
-                        format!("{title} の {n} 件の見送りを戻しました"),
-                        None,
-                        false,
-                    ),
-                    Err(e) => s.set_note(format!("見送りを書けません: {e}"), None, true),
-                }
-                s.reload(cx);
-            });
-        })
-        .detach();
     }
 }
 
@@ -1808,7 +1837,11 @@ fn move_note(name: &str, m: &Moved) -> (String, Option<i64>, bool) {
                     report.removed_dirs
                 ));
             }
-            (t, report.batch, n_failed > 0 && *moved == 0)
+            // nothing done, nothing to take back: `Ctrl+Z` goes to the operation before it
+            let batch = report
+                .batch
+                .filter(|_| *moved > 0 || report.removed_dirs > 0);
+            (t, batch, n_failed > 0 && *moved == 0)
         }
     }
 }

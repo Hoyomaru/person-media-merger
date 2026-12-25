@@ -3,9 +3,9 @@
 
 use gpui::{
     AppContext, ClipboardItem, Entity, ExternalPaths, FileDropEvent, Focusable, Image, ImageFormat,
-    TestApp, TestAppWindow, point, px,
+    KeyDownEvent, Keystroke, TestApp, TestAppWindow, point, px,
 };
-use pmm_shell::Reading;
+use pmm_shell::{Reading, Unsure};
 
 use crate::faces::FaceCache;
 use crate::main_window::{MainWindow, Screen};
@@ -38,7 +38,7 @@ fn watch(app: &mut TestApp, s: &Entity<Session>, t: &Temp) -> TestAppWindow<Watc
         w.set_reading(
             Some(Reading {
                 folder: Some(folder),
-                selected: Vec::new(),
+                ..Reading::default()
             }),
             cx,
         )
@@ -312,7 +312,7 @@ fn the_watch_window_takes_the_keys_when_it_comes_to_the_front() {
         w.set_reading(
             Some(Reading {
                 folder: Some(folder),
-                selected: Vec::new(),
+                ..Reading::default()
             }),
             cx,
         );
@@ -342,7 +342,7 @@ fn outside_the_sorting_places_nothing_moves() {
         w.set_reading(
             Some(Reading {
                 folder: Some(person),
-                selected: Vec::new(),
+                ..Reading::default()
             }),
             cx,
         )
@@ -1084,6 +1084,176 @@ fn the_sort_screen_moves_steps_passes_over_and_shows_the_rest() {
     app.run_until_parked();
     win.read(|w, cx| assert_eq!(w.tree.read(cx).visible().len(), 3, "the top, Pre, 残り"));
     assert!(app.read(|cx| s.read(cx).index.step_folder(None, true).is_some()));
+}
+
+/// The key as Windows repeats it while it is held down.
+fn hold<V: gpui::Render>(win: &mut TestAppWindow<V>, key: &'static str) {
+    win.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse(key).unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+}
+
+#[test]
+fn a_held_or_hasty_key_does_not_move_the_next_folder_too() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = sort_screen(&mut app, "sort-held");
+    let shoot = t.nas().join("Pre").join("撮影");
+    let next = t.nas().join("Pre").join("別").join("d.jpg");
+    win.simulate_keystrokes("k");
+    hold(&mut win, "k");
+    hold(&mut win, "k");
+    assert_eq!(sort_folder(&win).as_deref(), Some("撮影"), "J and K repeat");
+    hold(&mut win, "1");
+    app.run_until_parked();
+    assert!(shoot.join("a.jpg").is_file());
+
+    // the next folder comes up while the key is still down, or is pressed again at once
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(!shoot.exists());
+    assert_eq!(sort_folder(&win).as_deref(), Some("別"));
+    hold(&mut win, "1");
+    app.run_until_parked();
+    assert!(next.is_file());
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(next.is_file());
+    let said = note(&app, &s);
+    assert!(said.starts_with("フォルダが替わった"), "{said}");
+
+    // looked at: it moves
+    std::thread::sleep(crate::session::WENT_ON_HELD);
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(!next.exists());
+    // a held Ctrl+Z takes one operation back, not all of them
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    hold(&mut win, "ctrl-z");
+    app.run_until_parked();
+    assert!(next.is_file() && !shoot.exists());
+}
+
+#[test]
+fn a_folder_the_owner_goes_to_takes_the_key_at_once() {
+    let mut app = TestApp::new();
+    let (t, _s, mut win) = sort_screen(&mut app, "sort-chosen");
+    win.simulate_keystrokes("k 1");
+    app.run_until_parked();
+    assert_eq!(sort_folder(&win).as_deref(), Some("別"));
+    win.update(|w, _, cx| w.tree.update(cx, |t, cx| t.reveal(1, cx)));
+    app.run_until_parked();
+    win.simulate_keystrokes("j 1");
+    app.run_until_parked();
+    assert!(!t.nas().join("Pre").join("別").exists());
+}
+
+#[test]
+fn ctrl_z_after_s_takes_the_passing_over_back_not_the_move_before_it() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = sort_screen(&mut app, "sort-skip-undo");
+    let moved = t.nas().join("人物別").join("山田").join("a.jpg");
+    win.simulate_keystrokes("k 1");
+    app.run_until_parked();
+    assert!(moved.is_file());
+    let skipped = |app: &TestApp| app.read(|cx| s.read(cx).index.is_skipped(4));
+    win.simulate_keystrokes("s");
+    app.run_until_parked();
+    assert!(skipped(&app));
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert!(!skipped(&app) && moved.is_file());
+    assert_eq!(note(&app, &s), "別 の 1 件の見送りを戻しました");
+
+    // S twice, then Ctrl+Z: passed over again; and at the end the move
+    win.simulate_keystrokes("s");
+    app.run_until_parked();
+    win.simulate_keystrokes("s");
+    app.run_until_parked();
+    assert!(!skipped(&app));
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert!(skipped(&app));
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert!(!skipped(&app) && moved.is_file());
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert!(!moved.exists());
+}
+
+#[test]
+fn a_move_that_moved_nothing_is_not_what_ctrl_z_takes_back() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = sort_screen(&mut app, "sort-nothing");
+    let shoot = t.nas().join("Pre").join("撮影");
+    win.simulate_keystrokes("k 1");
+    app.run_until_parked();
+    std::fs::remove_file(t.nas().join("Pre").join("別").join("d.jpg")).unwrap();
+    std::thread::sleep(crate::session::WENT_ON_HELD);
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    app.read(|cx| {
+        let n = s.read(cx).note.clone().unwrap();
+        assert!(n.error && n.batch.is_none(), "{n:?}");
+    });
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert!(shoot.join("a.jpg").is_file() && shoot.join("b.jpg").is_file());
+}
+
+#[test]
+fn the_watch_window_asks_before_it_moves_the_folders_below_and_does_nothing_when_unsure() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "watch-below");
+    let mut win = watch(&mut app, &s, &t);
+    let kept = t.nas().join("Pre").join("撮影").join("a.jpg");
+    let read = |win: &mut TestAppWindow<WatchWindow>, unsure| {
+        let folder = Some(t.nas().join("Pre").display().to_string());
+        win.update(|w, _, cx| {
+            let r = Reading {
+                folder,
+                unsure,
+                ..Reading::default()
+            };
+            w.set_reading(Some(r), cx)
+        });
+        win.draw();
+    };
+    for u in [Unsure::Tab, Unsure::TooMany(501)] {
+        read(&mut win, Some(u));
+        std::thread::sleep(crate::session::WENT_ON_HELD);
+        win.simulate_keystrokes("1 1");
+        app.run_until_parked();
+        assert!(kept.is_file());
+    }
+    win.read(|w, _| {
+        let title = &w.view().title;
+        assert!(title.starts_with("501 件を選んでいます"), "{title}");
+    });
+
+    // Explorer went to the folder above: not at once, and then asked once more
+    read(&mut win, None);
+    win.read(|w, _| assert_eq!((w.view().files.len(), w.view().n_below), (2, 2)));
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(note(&app, &s).starts_with("フォルダが替わった"));
+    std::thread::sleep(crate::session::WENT_ON_HELD);
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    let said = note(&app, &s);
+    assert!(
+        said.starts_with("下のフォルダの 2 件も含めて、2 件"),
+        "{said}"
+    );
+    hold(&mut win, "1");
+    app.run_until_parked();
+    assert!(kept.is_file());
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(!kept.exists());
 }
 
 #[test]
@@ -2419,6 +2589,11 @@ fn r_retreats_a_frame_grab_d_says_it_is_none_and_ctrl_z_takes_them_back_in_turn(
     assert_eq!(grabs_listed(&win).1, Some(1));
     press(&mut app, &mut win, "home");
     assert_eq!(grabs_listed(&win).1, Some(2));
+    // a held key goes from match to match, but decides nothing
+    hold(&mut win, "d");
+    hold(&mut win, "r");
+    app.run_until_parked();
+    assert_eq!(grab_status(&app, &s), ["open", "open"]);
 
     // O: the video, and where the frame is
     press(&mut app, &mut win, "o");
@@ -2560,7 +2735,7 @@ fn m_in_the_watch_window_shows_the_same_folder_on_the_main_sort_screen() {
     // the root holds no file itself: the first folder under it
     let at = |path: std::path::PathBuf| Reading {
         folder: Some(path.display().to_string()),
-        selected: Vec::new(),
+        ..Reading::default()
     };
     main.update(|m, window, cx| m.show(Screen::Record, window, cx));
     win.update(|w, _, cx| w.set_reading(Some(at(t.nas().join("Pre"))), cx));

@@ -3,16 +3,16 @@
 //! A port of the old pmm's `lookup/explorer.py` (`ShellExplorer.current` / `navigate`), by way of M0's
 //! `explorer.rs`. The rules kept from it:
 //! - the foreground window must be an Explorer window (class `CabinetWClass`), else `None`
-//! - among the Shell.Application windows with that HWND (one per tab), take the tab whose `LocationName`
-//!   starts the window title, else the first
-//! - more than [`MAX_SELECTED`] selected items count as no selection
+//! - among the Shell.Application windows with that HWND (one per tab), take the tab in front
 //! - a folder path starting with `::` (This PC, the Recycle Bin, ...) is a special place: no folder and no
 //!   selection
 //! - a path on a mapped drive letter is turned into its UNC path (`WNetGetConnectionW`, cached for
 //!   [`UNC_TTL`])
 //!
 //! New here: every path first goes through [`long_path`](crate::long_path), because past 260 characters
-//! Explorer reports 8.3 short names (M1 plan A4).
+//! Explorer reports 8.3 short names (M1 plan A4). The tab in front is found by its window, not by its name (two tabs
+//! may have the same one). What cannot be told for sure ([`Unsure`]: which tab it is, more than [`MAX_SELECTED`]
+//! selected) is said instead of guessed, since `1` `2` `3` move what was read.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -21,26 +21,42 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::NetworkManagement::WNet::WNetGetConnectionW;
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IServiceProvider,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{
-    Folder2, FolderItem, IShellFolderViewDual, IShellWindows, IWebBrowser2, ShellWindows,
+    Folder2, FolderItem, IShellBrowser, IShellFolderViewDual, IShellWindows, IWebBrowser2,
+    SID_STopLevelBrowser, ShellWindows,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowTextW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindowTextW,
+};
 use windows::core::{BSTR, HSTRING, Interface, PWSTR};
 
 pub const EXPLORER_CLASS: &str = "CabinetWClass";
+/// The window of one tab, a child of the Explorer window; the first of them is the tab in front.
+const TAB_CLASS: &str = "ShellTabWindowClass";
 pub const MAX_SELECTED: i32 = 500;
 pub const UNC_TTL: Duration = Duration::from_secs(30);
 
 /// What the foreground Explorer window shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reading {
     /// `None`: a special place (This PC, the Recycle Bin, ...).
     pub folder: Option<String>,
-    /// In the window's order; empty when nothing (or more than [`MAX_SELECTED`]) is selected.
+    /// In the window's order; empty when nothing is selected.
     pub selected: Vec<String>,
+    /// What could not be told: nothing may be moved by this reading.
+    pub unsure: Option<Unsure>,
+}
+
+/// Why a reading does not say what the owner is looking at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsure {
+    /// which of the window's tabs is in front
+    Tab,
+    /// more than [`MAX_SELECTED`] items are selected (their number)
+    TooMany(i32),
 }
 
 /// Reads Explorer through COM. It lives on one thread: [`ShellExplorer::new`] makes that thread a
@@ -70,10 +86,25 @@ impl ShellExplorer {
     /// The foreground Explorer window's folder and selection; `None` when the foreground window is not
     /// Explorer, or it closed or changed while it was read.
     pub fn current(&mut self) -> Option<Reading> {
-        let w = self.front()?;
+        let w = match self.front()? {
+            Ok(w) => w,
+            Err(unsure) => {
+                self.last = None;
+                return Some(Reading {
+                    unsure: Some(unsure),
+                    ..Reading::default()
+                });
+            }
+        };
         self.last = Some(w.clone());
         let (folder, selected) = read_view(&w).ok()?;
-        Some(tidy(&folder, selected, |p| self.unc.unc_of(p)))
+        Some(match selected {
+            Ok(selected) => tidy(&folder, selected, |p| self.unc.unc_of(p)),
+            Err(n) => Reading {
+                unsure: Some(Unsure::TooMany(n)),
+                ..tidy(&folder, Vec::new(), |p| self.unc.unc_of(p))
+            },
+        })
     }
 
     /// Opens `path` in the Explorer window read last.
@@ -89,7 +120,8 @@ impl ShellExplorer {
             .map_err(|e| e.to_string())
     }
 
-    fn front(&self) -> Option<IWebBrowser2> {
+    /// The tab in front of the foreground Explorer window. `None`: that window is not Explorer's.
+    fn front(&self) -> Option<Result<IWebBrowser2, Unsure>> {
         // SAFETY: COM and Win32 calls on the thread COM was set up on.
         unsafe {
             let fg = GetForegroundWindow();
@@ -110,37 +142,69 @@ impl ShellExplorer {
                     tabs.push(wb);
                 }
             }
-            let names: Vec<Option<String>> = tabs
+            if tabs.is_empty() {
+                return None;
+            }
+            let front = FindWindowExW(Some(fg), None, &HSTRING::from(TAB_CLASS), None).ok();
+            let known: Vec<Tab> = tabs
                 .iter()
-                .map(|w| w.LocationName().ok().map(|n| n.to_string()))
+                .map(|w| Tab {
+                    window: tab_window(w).ok().map(|h| h.0 as isize),
+                    name: w.LocationName().ok().map(|n| n.to_string()),
+                })
                 .collect();
-            let i = pick_tab(&window_text(fg), &names)?;
-            Some(tabs.swap_remove(i))
+            let i = pick_tab(front.map(|h| h.0 as isize), &window_text(fg), &known);
+            Some(i.map(|i| tabs.swap_remove(i)).ok_or(Unsure::Tab))
         }
     }
 }
 
-/// Of the tabs of the foreground window, the one whose name starts the window title, else the first.
-fn pick_tab(title: &str, names: &[Option<String>]) -> Option<usize> {
-    if names.is_empty() {
-        return None;
+/// What tells a tab from the others of its window.
+#[derive(Default)]
+struct Tab {
+    window: Option<isize>,
+    name: Option<String>,
+}
+
+/// The window of the tab `w` is.
+fn tab_window(w: &IWebBrowser2) -> windows::core::Result<HWND> {
+    // SAFETY: COM calls on the thread the window was read on.
+    unsafe {
+        let services: IServiceProvider = w.cast()?;
+        let browser: IShellBrowser = services.QueryService(&SID_STopLevelBrowser)?;
+        browser.GetWindow()
     }
-    Some(
-        names
-            .iter()
-            .position(|n| n.as_deref().is_some_and(|n| title.starts_with(n)))
-            .unwrap_or(0),
-    )
+}
+
+/// Of the tabs of the foreground window, the one whose window is `front`. When no tab's window is known (or there is
+/// no `front`): the only one, or the one with the longest name that starts the window title. `None`: it cannot be told.
+fn pick_tab(front: Option<isize>, title: &str, tabs: &[Tab]) -> Option<usize> {
+    if let Some(front) = front {
+        if let Some(i) = tabs.iter().position(|t| t.window == Some(front)) {
+            return Some(i);
+        }
+        if tabs.iter().any(|t| t.window.is_some()) {
+            return None; // the tab in front is not among them (it is only just opened, say)
+        }
+    }
+    if tabs.len() == 1 {
+        return Some(0);
+    }
+    let fits = |t: &Tab| {
+        let n = t.name.as_deref().filter(|n| title.starts_with(n))?;
+        Some(n.len())
+    };
+    let longest = tabs.iter().filter_map(fits).max()?;
+    let mut found = (0..tabs.len()).filter(|&i| fits(&tabs[i]) == Some(longest));
+    let i = found.next()?;
+    found.next().is_none().then_some(i)
 }
 
 /// The raw reading as the screen uses it: a special place has no folder; every other path is made long
 /// and then UNC.
 fn tidy(folder: &str, selected: Vec<String>, mut unc: impl FnMut(&str) -> String) -> Reading {
     if folder.is_empty() || folder.starts_with("::") {
-        return Reading {
-            folder: None,
-            selected: Vec::new(),
-        };
+        return Reading::default();
     }
     let mut fix = |p: &str| unc(&crate::long_path(Path::new(p)).to_string_lossy());
     Reading {
@@ -150,10 +214,14 @@ fn tidy(folder: &str, selected: Vec<String>, mut unc: impl FnMut(&str) -> String
             .filter(|s| !s.is_empty() && !s.starts_with("::"))
             .map(|s| fix(s))
             .collect(),
+        unsure: None,
     }
 }
 
-fn read_view(w: &IWebBrowser2) -> windows::core::Result<(String, Vec<String>)> {
+/// The folder and what is selected (Err: how many, when more than [`MAX_SELECTED`]).
+type RawView = (String, Result<Vec<String>, i32>);
+
+fn read_view(w: &IWebBrowser2) -> windows::core::Result<RawView> {
     // SAFETY: COM calls on the thread the window was read on.
     unsafe {
         let view: IShellFolderViewDual = w.Document()?.cast()?;
@@ -161,13 +229,14 @@ fn read_view(w: &IWebBrowser2) -> windows::core::Result<(String, Vec<String>)> {
         let folder = item_path(&view.Folder()?.cast::<Folder2>()?.Self_()?)?;
         let items = view.SelectedItems()?;
         let n = items.Count()?;
-        let mut selected = Vec::new();
-        if n <= MAX_SELECTED {
-            for i in 0..n {
-                selected.push(item_path(&items.Item(&VARIANT::from(i))?)?);
-            }
+        if n > MAX_SELECTED {
+            return Ok((folder, Err(n)));
         }
-        Ok((folder, selected))
+        let mut selected = Vec::new();
+        for i in 0..n {
+            selected.push(item_path(&items.Item(&VARIANT::from(i))?)?);
+        }
+        Ok((folder, Ok(selected)))
     }
 }
 
@@ -251,13 +320,39 @@ fn window_text(h: HWND) -> String {
 mod tests {
     use super::*;
 
+    fn tab(window: Option<isize>, name: &str) -> Tab {
+        Tab {
+            window,
+            name: Some(name.to_string()),
+        }
+    }
+
     #[test]
-    fn the_tab_named_in_the_title_wins() {
-        let names = [Some("写真".to_string()), Some("動画".to_string()), None];
-        assert_eq!(pick_tab("動画 - エクスプローラー", &names), Some(1));
-        assert_eq!(pick_tab("ほか - エクスプローラー", &names), Some(0));
-        assert_eq!(pick_tab("写真", &[None]), Some(0));
-        assert_eq!(pick_tab("写真", &[]), None);
+    fn the_tab_in_front_is_told_by_its_window() {
+        // 「写真」 starts the title too, and two tabs have the same name
+        let tabs = [
+            tab(Some(1), "写真"),
+            tab(Some(2), "写真2"),
+            tab(Some(3), "写真2"),
+        ];
+        let title = "写真2 および他 2 個のタブ - エクスプローラー";
+        assert_eq!(pick_tab(Some(3), title, &tabs), Some(2));
+        assert_eq!(pick_tab(Some(2), title, &tabs), Some(1));
+        assert_eq!(pick_tab(Some(9), title, &tabs), None, "none of them");
+        assert_eq!(pick_tab(Some(9), "写真", &tabs[..1]), None);
+    }
+
+    #[test]
+    fn without_the_windows_the_name_must_leave_one_tab() {
+        let tabs = [tab(None, "写真"), tab(None, "写真2"), Tab::default()];
+        let title = "写真2 - エクスプローラー";
+        assert_eq!(pick_tab(None, title, &tabs), Some(1), "the longest name");
+        assert_eq!(pick_tab(Some(9), title, &tabs), Some(1));
+        assert_eq!(pick_tab(None, "ほか", &tabs), None);
+        let twins = [tab(None, "写真"), tab(None, "写真")];
+        assert_eq!(pick_tab(None, "写真", &twins), None);
+        assert_eq!(pick_tab(None, "ほか", &[Tab::default()]), Some(0));
+        assert_eq!(pick_tab(None, "写真", &[]), None);
     }
 
     #[test]
@@ -267,13 +362,7 @@ mod tests {
             vec!["C:\\a".into()],
             str::to_string,
         );
-        assert_eq!(
-            r,
-            Reading {
-                folder: None,
-                selected: vec![]
-            }
-        );
+        assert_eq!(r, Reading::default());
         assert_eq!(tidy("", vec![], str::to_string).folder, None);
     }
 

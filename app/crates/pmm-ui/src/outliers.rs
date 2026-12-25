@@ -28,6 +28,7 @@ use pmm_domain::roster::{Entry, Held, Roster};
 
 use crate::everyone::{Everyone, FACES_KEPT, called, find, open_in_explorer, person_row};
 use crate::faces::{FaceCache, face_box};
+use crate::keys::repeats;
 use crate::picker::{Picker, PickerEvent};
 use crate::session::{PersonOp, Session};
 use crate::take_out::{self, Next, OutStep};
@@ -477,6 +478,10 @@ impl OutliersScreen {
         let k = &ev.keystroke;
         // the picker's input takes the typing
         if k.modifiers.alt || self.picker.is_some() {
+            return;
+        }
+        if repeats(ev) {
+            cx.stop_propagation();
             return;
         }
         match (k.modifiers.control, k.key.as_str()) {

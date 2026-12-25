@@ -23,6 +23,7 @@ use pmm_domain::roster::{Pair, Roster, Side};
 
 use crate::everyone::{Everyone, FACES_KEPT, open_in_explorer};
 use crate::faces::{FaceCache, face_box};
+use crate::keys::repeats;
 use crate::merge_box::{MergeBox, MergeEvent, folder};
 use crate::session::{Named, PersonOp, Session, Written};
 use crate::theme;
@@ -261,6 +262,10 @@ impl PairsScreen {
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         if k.modifiers.alt || self.asking.is_some() {
+            return;
+        }
+        if repeats(ev) {
+            cx.stop_propagation();
             return;
         }
         match (k.modifiers.control, k.key.as_str()) {

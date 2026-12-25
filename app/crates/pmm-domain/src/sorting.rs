@@ -51,6 +51,8 @@ pub struct View {
     pub title: String,
     /// the files a move takes
     pub files: Vec<i64>,
+    /// how many of them are not right in the folder open in Explorer but in those below it (nothing is selected)
+    pub n_below: usize,
     pub cands: Vec<Cand<i64>>,
     pub has_candidate: bool,
     pub n_face: usize,
@@ -67,6 +69,7 @@ impl View {
             kind: ViewKind::Outside,
             title: "振り分ける場所の外".to_owned(),
             files: Vec::new(),
+            n_below: 0,
             cands: Vec::new(),
             has_candidate: false,
             n_face: 0,
@@ -581,6 +584,7 @@ impl SortIndex {
         let Some(lookup) = self.lookup else {
             return View::outside();
         };
+        let mut n_direct = None;
         let (files, title) = if selected.is_empty() {
             let Some(key) = folder.and_then(|f| self.place_key(f)) else {
                 return self.outside_view(folder);
@@ -598,6 +602,7 @@ impl SortIndex {
                 .unwrap_or("")
                 .trim_matches('\\')
                 .to_owned();
+            n_direct = Some(self.direct.get(&key).map_or(0, Vec::len));
             (
                 self.at(&key),
                 if under.is_empty() {
@@ -619,6 +624,7 @@ impl SortIndex {
         let mut view = View {
             kind: ViewKind::Ready,
             title,
+            n_below: n_direct.map_or(0, |n| files.len().saturating_sub(n)),
             files,
             ..View::outside()
         };
