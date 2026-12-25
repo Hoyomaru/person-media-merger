@@ -7,6 +7,10 @@ use serde::Deserialize;
 
 /// The exit code of `pmm --run-all` when another worker held the data_dir (`headless::RunAll`).
 const BUSY: i64 = 6;
+/// Its exit code when the scan could not reach every root.
+pub const UNREACHED: i32 = 3;
+/// Its exit code when it could not start (the settings, the database or the worker).
+const NOT_STARTED: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Nightly {
@@ -59,6 +63,12 @@ impl Nightly {
             ("ok", _) => "終わりました".to_owned(),
             ("skipped", BUSY) => "別の処理が動いていたので、途中でやめました".to_owned(),
             ("skipped", _) => "アプリが開いていたので、飛ばしました".to_owned(),
+            (_, code) if code == i64::from(UNREACHED) => {
+                "NAS に届かなかったので、止まりました（記録は logs\\run-all.log）".to_owned()
+            }
+            (_, NOT_STARTED) => {
+                "始められませんでした（理由は logs\\nightly.json か logs\\run-all.log）".to_owned()
+            }
             (_, code) => format!("止まりました（終了コード {code}。記録は logs\\run-all.log）"),
         };
         format!("{at} の毎晩の取り込みは、{how}")
@@ -89,6 +99,8 @@ mod tests {
         assert!(line("skipped", 0).ends_with("アプリが開いていたので、飛ばしました"));
         assert!(line("skipped", 6).contains("別の処理が動いていた"));
         assert!(line("failed", 1).contains("終了コード 1"));
+        assert!(line("failed", 2).contains("始められませんでした"));
+        assert!(line("failed", 3).contains("NAS に届かなかった"));
     }
 
     #[test]

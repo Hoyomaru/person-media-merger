@@ -232,7 +232,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 |---|---|---|---|
 | `probe` | CUDA・モデルファイル・PyAV の確認。GPU 名・VRAM・各モデルの読み込み時間 | モデル | なし |
 | `scan [--roots 名前,...]` | ルートを歩いて `files` を NAS に合わせる。人物別ルートのフォルダの `folders` 行を作り、消えたフォルダは `present=0`。ほかの場所へ動かされたファイル（エクスプローラーなどで）は、1 対 1 で中身が合えば元の行をそのまま使う。途中で止まった走査が残した行も、解析も判断もまだのものは次の走査でつなぐ（アプリが退避した行はつながない）。サイドカーは同じフォルダの写真・動画につなぐ（`x.jpg.xmp` は `x.jpg`、`x.xmp` は同じ名前の動画か写真、`x.ja.srt` のように言語の付いた字幕は `x`） | NAS | files（場所と指紋の列）, folders（行と present） |
-| `analyze [--file-ids <JSON>\|-] [--limit N] [--retry-errors]` | `analysis_state='pending'` を解析。中身が壊れているなどで解析できないファイルは `error` にして理由（`analysis_error`）を残し、中身が変わるまで読み直さない。`--retry-errors` を付けると、それも `pending` に戻して解析する | files, NAS | files（解析の列）, frames, faces, frame_vecs, face_vecs, feature_shards, thumbs/ |
+| `analyze [--file-ids <JSON>\|-] [--limit N] [--retry-errors]` | `analysis_state='pending'` を解析。中身が壊れているなどで解析できないファイルは `error` にして理由（`analysis_error`）を残し、中身が変わるまで読み直さない（読めない動画は、共有が一瞬切れただけのことがあるので、少し待って 1 回だけ読み直してから決める）。1 ファイルの復号は 10 分で打ち切り、3 回続けば `error` にする（そのあいだにほかのファイルも読めなかったときは、NAS が答えないのかもしれないので数えない）。`--retry-errors` を付けると、それも `pending` に戻して解析する | files, NAS | files（解析の列）, frames, faces, frame_vecs, face_vecs, feature_shards, thumbs/ |
 | `folder-stats` | 人物別ルートのフォルダの統計と、役割の推定（下記）。顔の特徴は `meta.face_model` のもの（`match-people` も同じ） | files, faces, face_vecs, 顔のシャード, folders | folders（統計と推定の列）, worker_runs |
 | `match-people [--what pre,pairs,outliers] [--scene]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`。`--scene` を付けると、比べられる顔のないファイルに場面の似ている人物も出す）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face_vecs, frame_vecs, シャード, folders, persons, verdicts | 上の 3 表, person_reps, worker_runs |
 | `framegrab [--limit N]` | 切り抜きの粗探索（DINOv3）＋精査 | files, frames, frame_vecs, DINOv3 のシャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
@@ -298,7 +298,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 {"v":1,"t":"bye","ts":"...","status":"done","elapsed_s":131.5}
 ```
 
-`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, reps:{persons, faces}, pairs:{pairs, propose}, outliers:{files, other_person, minority}, persons, ref_faces, query_faces}`（`reps` は `person_reps` に書いた人物と顔の数、`pairs` は `person_pairs` に書いた組の数と、そのうち `propose_threshold` 以上の数、`outliers` は `member_outliers` に書いたファイルの数と理由ごとの内訳）（作らなかったものは `null`）、`framegrab` は `{min_sim, k, images, candidates, pairs, processed, processed_pairs, matched, not_grab, nomatch, errors, skipped, left, left_pairs, fine_s, s_per_image, s_per_pair, timings}`（`images` は調べる画像、`candidates` はそのうち候補の動画がある画像、`pairs` はその組の数。`left`・`left_pairs` は `--limit` や取り消しで残った数。`s_per_image`・`s_per_pair` は精査の速さ）、`thumbs`/`crops` は `{made, skipped, failed}`（`skipped` は、`thumbs` では解析済み・サムネがある・画像と動画の行がないもの、`crops` では DB にない顔。`failed` は 1 件ずつ `item` の `warn` も出す）。
+`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す。「全部まとめて」と毎晩の取り込みは、1 つでもあれば走査で止まる）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, reps:{persons, faces}, pairs:{pairs, propose}, outliers:{files, other_person, minority}, persons, ref_faces, query_faces}`（`reps` は `person_reps` に書いた人物と顔の数、`pairs` は `person_pairs` に書いた組の数と、そのうち `propose_threshold` 以上の数、`outliers` は `member_outliers` に書いたファイルの数と理由ごとの内訳）（作らなかったものは `null`）、`framegrab` は `{min_sim, k, images, candidates, pairs, processed, processed_pairs, matched, not_grab, nomatch, errors, skipped, left, left_pairs, fine_s, s_per_image, s_per_pair, timings}`（`images` は調べる画像、`candidates` はそのうち候補の動画がある画像、`pairs` はその組の数。`left`・`left_pairs` は `--limit` や取り消しで残った数。`s_per_image`・`s_per_pair` は精査の速さ）、`thumbs`/`crops` は `{made, skipped, failed}`（`skipped` は、`thumbs` では解析済み・サムネがある・画像と動画の行がないもの、`crops` では DB にない顔。`failed` は 1 件ずつ `item` の `warn` も出す）。
 
 形式は `schema/worker_protocol.json`（JSON Schema）に書き、Python は出す行を、Rust は受け取る行をテストで突き合わせる。
 
@@ -362,7 +362,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 - ファイル枠（scan と、持ち主の移動操作）: 同時に 1 つ
 - CPU 枠（thumbs, crops）: 同時に 1 つ
 - 持ち主の移動と取り消しは待たない: ファイル枠でワーカーが動いているか待っているあいだはボタンと小窓の `1` `2` `3` を止め、動かしているあいだはファイル枠を押さえて走査を待たせる（`pmm-worker-client` の `Queue::hold`）
-- 「処理」画面に順番待ちを出し、並べ替え・取り消しできる。「全部まとめて」ボタンは scan → analyze → folder-stats → （人物の行を作る）→ match-people → framegrab を続けて流す。毎晩の取り込み（`pmm --run-all`）も同じ順
+- 「処理」画面に順番待ちを出し、並べ替え・取り消しできる。「全部まとめて」ボタンは scan → analyze → folder-stats → （人物の行を作る）→ match-people → framegrab を続けて流す。毎晩の取り込み（`pmm --run-all`）も同じ順で、始める前に `pmm.toml` をアプリと同じ決まりで確かめる。`pmm --run-all` の終了コードは、0 終わった・1 途中で止まった・2 始められない（設定・DB・ワーカー）・3 NAS に届かない・6 別のワーカーが動いている
 
 ---
 

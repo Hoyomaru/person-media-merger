@@ -10,7 +10,7 @@ use std::process::Command;
 use pmm_worker_client::{Options, Outcome, Worker};
 use rusqlite::Connection;
 
-use crate::session::{ALL_STEPS, Step, WorkerCommand, job_args};
+use crate::session::{ALL_STEPS, Step, WorkerCommand, job_args, read_settings, unreached};
 
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,16 +18,20 @@ pub enum RunAll {
     Done,
     /// a step did not end well; the text says which and why
     Stopped(String),
+    /// the scan could not reach every root; the text says which
+    Unreached(String),
     /// another worker held the data_dir (the app's, or a run still going): nothing was wrong, it can run later
     Busy(String),
 }
 
 impl RunAll {
-    /// The exit code of `pmm --run-all`: 0 done, 1 stopped, 6 busy (as pmm-worker's), 2 could not start.
+    /// The exit code of `pmm --run-all`: 0 done, 1 stopped, 3 the NAS did not answer, 6 busy (as pmm-worker's), 2
+    /// could not start.
     pub fn exit_code(&self) -> i32 {
         match self {
             RunAll::Done => 0,
             RunAll::Stopped(_) => 1,
+            RunAll::Unreached(_) => crate::nightly::UNREACHED,
             RunAll::Busy(_) => 6,
         }
     }
@@ -78,9 +82,14 @@ impl Log {
     }
 }
 
-/// Runs every step of 「全部まとめて」 on `data_dir`. Err: it could not start (no database, or no such worker).
+/// Runs every step of 「全部まとめて」 on `data_dir`. Err: it could not start (settings the app would refuse, no
+/// database, or no such worker).
 pub fn run_all(data_dir: &Path, worker: &WorkerCommand) -> Result<RunAll, String> {
     let mut log = Log::open(data_dir);
+    if let Err(e) = read_settings(data_dir) {
+        log.say(None, &format!("始められません: {e}"));
+        return Err(e);
+    }
     let db_path = data_dir.join(pmm_db::DB_NAME);
     let mut conn = match pmm_db::open(&db_path) {
         Ok(c) => c,
@@ -126,7 +135,14 @@ pub fn run_all(data_dir: &Path, worker: &WorkerCommand) -> Result<RunAll, String
                 }
                 log.say(Some(&conn), &line);
                 match outcome {
-                    Outcome::Done => None,
+                    Outcome::Done => {
+                        if let Some(why) = unreached(kind, &state) {
+                            let text = format!("{label}で止まりました（{why}）");
+                            log.say(Some(&conn), &format!("全部まとめて: {text}"));
+                            return Ok(RunAll::Unreached(text));
+                        }
+                        None
+                    }
                     Outcome::Busy => {
                         return Ok(RunAll::Busy(format!("{label}: {}", outcome.label())));
                     }

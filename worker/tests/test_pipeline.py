@@ -7,6 +7,7 @@ import os
 import shutil
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +87,11 @@ class Env:
 
 def with_analysis(settings: config.Settings, **kw: Any) -> config.Settings:
     return dataclasses.replace(settings, analysis=dataclasses.replace(settings.analysis, **kw))
+
+
+@pytest.fixture(autouse=True)
+def reread_at_once(monkeypatch):
+    monkeypatch.setattr(pipeline, "REREAD_S", 0.0)
 
 
 @pytest.fixture
@@ -543,6 +549,22 @@ def test_video_open_oserror_keeps_pending(env, monkeypatch):
     assert env.analyze().done == 1
 
 
+def test_a_video_the_share_dropped_for_a_moment_is_read_once_more(env, monkeypatch):
+    root, _, conn = env
+    make_video(root / "v.mp4", seconds=3, fps=10, size=(160, 90))
+    real, calls = pipeline.probe_video, []
+
+    def once_bad(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise ValueError("cannot open video") from av.error.ArgumentError(22, "Invalid argument", path)
+        return real(path)
+
+    monkeypatch.setattr(pipeline, "probe_video", once_bad)
+    rep = scan_and_analyze(env)
+    assert (rep.done, rep.errors, rep.retried) == (1, 0, 0) and len(calls) == 2
+
+
 def test_error_classification_of_av_errors():
     assert is_transient(av.error.FileNotFoundError(2, "No such file", "x"))
     assert is_transient(av.error.PermissionError(13, "denied", "x"))
@@ -718,6 +740,51 @@ def test_worker_crash_marks_only_the_crashing_file(env, monkeypatch):
     assert r["analysis_state"] == "error" and "crashed" in r["analysis_error"]
     for i in range(8):
         assert frow(conn, f"ok{i}.jpg")["analysis_state"] == "done"
+
+
+def hanging_decode_task(job):
+    """Top-level (picklable) stand-in for decode_task: never comes back from one file."""
+    if job.path.endswith("hang.jpg"):
+        time.sleep(600)
+    return pipeline.decode_task(job)
+
+
+def test_a_decode_that_hangs_is_stopped_and_given_up_on_the_third_run(env, monkeypatch):
+    root, settings, conn = env
+    make_image(root / "hang.jpg", (320, 240), seed=50)
+    monkeypatch.setattr(pipeline, "_decode_fn", hanging_decode_task)
+    monkeypatch.setattr(pipeline, "DECODE_TIMEOUT_S", 6.0)
+    s = with_analysis(settings, decode_workers=2, io_threads=2)
+    env.scan(s)
+    # nothing else was decoded: it may be the disk, so the file is not blamed
+    rep = env.analyze(settings=s)
+    assert (rep.done, rep.errors, rep.retried) == (0, 0, 1)
+    assert frow(conn, "hang.jpg")["model_failures"] == 0
+    for n in (1, 2, 3):
+        make_image(root / f"ok{n}.jpg", (320, 240), seed=n)
+        env.scan(s)
+        rep = env.analyze(settings=s)
+        assert rep.done == 1, "the others go on"
+        r = frow(conn, "hang.jpg")
+        assert r["analysis_state"] == ("error" if n == 3 else "pending")
+        assert r["model_failures"] == min(n, 2)
+    assert r["analysis_error"] == "decode timed out"
+
+
+def test_a_picture_the_models_cannot_take_is_an_error_and_the_run_goes_on(env):
+    root, _, conn = env
+    make_image(root / "a.jpg", (320, 240), seed=1)
+    make_image(root / "thin.png", (640, 1), seed=2)
+
+    class Thin(FakeFace):
+        def detect(self, rgb):
+            cv2.resize(rgb, (rgb.shape[1] // 4, rgb.shape[0] // 4))  # nothing is left of 1 row: cv2.error
+            return super().detect(rgb)
+
+    rep = scan_and_analyze(env, models=fakes(face=Thin()))
+    assert (rep.done, rep.errors, rep.retried) == (1, 1, 0)
+    r = frow(conn, "thin.png")
+    assert r["analysis_state"] == "error" and r["analysis_error"].startswith("analysis failed")
 
 
 def test_model_failure_aborts_run_and_leaves_files_pending(env):
