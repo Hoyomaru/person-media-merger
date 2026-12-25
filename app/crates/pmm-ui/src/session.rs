@@ -1293,6 +1293,17 @@ impl Session {
         self.move_files(files, Target::New { root, rel }, cx);
     }
 
+    /// `/` with a group chosen: moves `files` into the group's folder (`root`, `rel`; design doc 2.4).
+    pub fn group_move(
+        &mut self,
+        files: Vec<i64>,
+        root: String,
+        rel: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_files(files, Target::Group { root, rel }, cx);
+    }
+
     fn move_files(&mut self, files: Vec<i64>, target: Target, cx: &mut Context<Self>) {
         if self.settling() || files.is_empty() {
             return;
@@ -1313,6 +1324,10 @@ impl Session {
                     "新しい人物「{}」",
                     pmm_domain::persons::person_name(root, rel)
                 )
+            }
+            Target::Group { root, rel } => {
+                let name = pmm_domain::persons::person_name(root, rel);
+                format!("グループ「{name}」")
             }
         };
         let work = cx.background_executor().spawn(async move {
@@ -1340,11 +1355,25 @@ impl Session {
                     }
                     index.items_to(&files, &dest, &side)
                 }
+                Target::Group { root, rel } => {
+                    let base = index
+                        .root_path(root)
+                        .ok_or_else(|| format!("{root} は設定にありません"))?;
+                    let dest = pmm_core::paths::join(base, rel);
+                    let name = pmm_domain::persons::person_name(root, rel);
+                    // it may have got another role, or another name, since it was listed
+                    let groups = pmm_db::folders::groups(&conn).map_err(|e| e.to_string())?;
+                    if !groups.iter().any(|(r, d)| r == root && d == rel) {
+                        return Err(format!("「{name}」はもうグループのフォルダではありません"));
+                    }
+                    people::check_home(&name, &dest)?;
+                    index.items_to(&files, &dest, &side)
+                }
             };
             let plan = plan_moves(&items);
             let new = match &target {
                 Target::New { root, rel } => Some((root.as_str(), rel.as_str())),
-                Target::Person(_) => None,
+                Target::Person(_) | Target::Group { .. } => None,
             };
             run_files(&mut conn, &settings, &plan, "sort", real, new)
         });
@@ -1906,6 +1935,11 @@ enum Target {
     Person(i64),
     /// a new folder (`rel` under `root`) for a new person
     New {
+        root: String,
+        rel: String,
+    },
+    /// a group's folder
+    Group {
         root: String,
         rel: String,
     },

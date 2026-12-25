@@ -10,6 +10,7 @@ use gpui::{
 
 use pmm_core::config::RootKind;
 use pmm_core::naming::name_key;
+use pmm_domain::persons::person_name;
 
 use crate::session::Session;
 use crate::text_input::{InputEvent, TextInput};
@@ -27,6 +28,8 @@ pub enum Choice {
     Person(i64),
     /// a category folder (root, rel_dir)
     Place(String, String),
+    /// a group's folder (root, rel_dir)
+    Group(String, String),
     /// a person there is no folder for yet
     NewPerson,
     /// the folder for files whose person is not known
@@ -240,6 +243,25 @@ impl Render for Picker {
                     .child(div().text_xs().text_color(theme::dim()).child(hint)),
             )
     }
+}
+
+/// The group folders of the settings' roots, by name, labelled so that they are not taken for a person.
+pub fn groups(s: &Session) -> Vec<(String, Choice)> {
+    let got = pmm_db::folders::groups(&s.ro().lock().unwrap()).unwrap_or_default();
+    got.into_iter()
+        .filter(|(root, _)| s.settings.root(root).is_some())
+        .map(|(root, rel)| {
+            let name = person_name(&root, &rel);
+            let above = match rel.rfind('\\') {
+                Some(i) => format!("{root}\\{}", &rel[..i]),
+                None => root.clone(),
+            };
+            (
+                format!("{name}（グループ　{above}）"),
+                Choice::Group(root, rel),
+            )
+        })
+        .collect()
 }
 
 /// The category folders of the person roots, labelled with their root.

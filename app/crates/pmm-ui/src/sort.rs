@@ -12,7 +12,7 @@
 //! `D` then `1` `2` `3`: that candidate is not who the files are (they are not offered for them again; `D` or
 //! `Esc` lets it be), `J`/`K` the next / previous folder with a candidate, `S` passes the folder over (again, or `Ctrl+Z`: takes it back),
 //! `F` whether the files without a face go too, `L` 「残り」 (only what has no candidate), `Ctrl+Z` takes back
-//! the move just made (later, the newest operation still in effect, as on 「記録」), `/` finds a person by name to move to, `N` makes a new person (a name, then the
+//! the move just made (later, the newest operation still in effect, as on 「記録」), `/` finds a person (or a group's folder) by name to move to, `N` makes a new person (a name, then the
 //! category folder to make its folder in), `A` chooses every file (a click chooses one, `Ctrl`+click more; a
 //! move takes the chosen files, or all shown when none is), `E` lets the keys choose files (arrows, `Enter` chooses
 //! or lets go, `E` or `Esc` ends it), `T` whether `1` `2` `3` take only the files of that person (a mixed folder),
@@ -38,7 +38,7 @@ use crate::by_person::{ByPerson, Closed, why_mixed};
 use crate::faces::FaceCache;
 use crate::keys::repeats;
 use crate::large::{Ask, LargePictures, around};
-use crate::picker::{Choice, NO_PLACES, Picker, PickerEvent, places};
+use crate::picker::{Choice, NO_PLACES, Picker, PickerEvent, groups, places};
 use crate::session::{JobKind, Session, SwapGuard, Written, persons_of};
 use crate::theme;
 use crate::thumb_grid::{Badge, GridEvent, ThumbGrid};
@@ -582,18 +582,18 @@ impl SortScreen {
         });
     }
 
-    /// `/`: find a person by name to move the files to.
+    /// `/`: find a person, or a group's folder, by name to move the files to.
     pub fn find_person(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(files) = self.movable(cx) else {
             return;
         };
         let index = self.session.read(cx).index.clone();
-        let all = index
-            .persons_matching("")
-            .into_iter()
+        let persons = index.persons_matching("").into_iter();
+        let mut all: Vec<_> = persons
             .map(|p| (p.name.clone(), Choice::Person(p.id)))
             .collect();
-        let title = format!("{} 件を移す人物を名前で探す", files.len());
+        all.extend(groups(self.session.read(cx)));
+        let title = format!("{} 件を移す人物かグループを名前で探す", files.len());
         let p = cx.new(|cx| Picker::list(title, all, cx));
         self.open_picker(Step::Find, p, files, window, cx);
     }
@@ -681,6 +681,10 @@ impl SortScreen {
             (Step::Find, PickerEvent::Chose(Choice::Person(person))) => {
                 self.session
                     .update(cx, |s, cx| s.sort_move(files, person, cx));
+            }
+            (Step::Find, PickerEvent::Chose(Choice::Group(root, rel))) => {
+                self.session
+                    .update(cx, |s, cx| s.group_move(files, root, rel, cx));
             }
             (Step::Place { name }, PickerEvent::Chose(Choice::Place(root, rel))) => {
                 self.session
