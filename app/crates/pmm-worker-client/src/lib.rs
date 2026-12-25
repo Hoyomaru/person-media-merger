@@ -80,6 +80,8 @@ pub enum Outcome {
     BadArgs,
     SchemaMismatch,
     Busy,
+    /// The disk is full, or nothing can be written for another reason.
+    CannotWrite,
     /// Ended by us: no answer to a cancel in time, or [`Worker::kill`].
     Killed,
     /// Ended without its last line (`bye`), or with an exit code the worker never uses.
@@ -96,6 +98,7 @@ impl Outcome {
             Self::BadArgs => "引数か設定に誤りがあります",
             Self::SchemaMismatch => "DB の版が合いません",
             Self::Busy => "別のワーカーが動いています",
+            Self::CannotWrite => "ディスクに書けません。空きを確かめてください",
             Self::Killed => "応答がないので終わらせました",
             Self::Crashed => "異常終了しました",
         }
@@ -116,6 +119,7 @@ impl Outcome {
             Some(4) => Self::BadArgs,
             Some(5) => Self::SchemaMismatch,
             Some(6) => Self::Busy,
+            Some(7) => Self::CannotWrite,
             _ => Self::Crashed,
         }
     }
@@ -441,6 +445,7 @@ mod tests {
         assert_eq!(Outcome::of(Some(0), false, true), Outcome::Done);
         assert_eq!(Outcome::of(Some(3), false, true), Outcome::Cancelled);
         assert_eq!(Outcome::of(Some(6), false, true), Outcome::Busy);
+        assert_eq!(Outcome::of(Some(7), false, true), Outcome::CannotWrite);
         assert_eq!(Outcome::of(Some(0), false, false), Outcome::Crashed);
         assert_eq!(Outcome::of(Some(1), false, false), Outcome::Crashed);
         assert_eq!(Outcome::of(Some(9), false, true), Outcome::Crashed);

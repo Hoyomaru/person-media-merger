@@ -29,6 +29,7 @@ from typing import Any
 from pmm_worker.analysis.pipeline import is_transient
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.config import Settings
+from pmm_worker.errors import disk_full
 from pmm_worker.framegrab import coarse
 from pmm_worker.framegrab.fine import Candidate, check_image
 from pmm_worker.pool import run_jobs
@@ -239,7 +240,9 @@ def framegrab(
             raise  # the DB itself: stop (what was written stays)
         except Changed:
             report.skipped += 1  # read before a scan saw it change: checked as it is now on the next run
-        except Exception as e:  # noqa: BLE001 - this image only (its thumbnail...): not recorded, tried again
+        except Exception as e:  # this image only (its thumbnail...): not recorded, tried again
+            if disk_full(e):
+                raise  # so will be every other one's
             report.errors += 1
             emit.item(
                 "warn",

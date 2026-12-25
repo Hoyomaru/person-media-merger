@@ -61,6 +61,13 @@ def test_gpu_failure_is_exit_2_aborted(protocol, data_dir):
     assert runs(data_dir)[0][2] == "aborted"
 
 
+def test_a_full_disk_is_exit_7(protocol, data_dir):
+    code, lines, _ = run_worker(protocol, "ping", "--data-dir", data_dir, "--fail", "disk")
+    assert code == 7
+    assert lines[-2]["kind"] == "disk" and "空き" in lines[-2]["message"]
+    assert lines[-1]["status"] == "failed" and runs(data_dir)[0][2] == "failed"
+
+
 def test_cancel_on_stdin_is_exit_3(protocol, data_dir):
     p = subprocess.Popen(
         worker_cmd("ping", "--data-dir", data_dir, "--steps", "1000", "--step-ms", "20"),

@@ -48,7 +48,7 @@ impl Temp {
 }
 
 /// A stand-in for pmm-worker: a batch file that says hello, notes its command in `ran.txt` and ends done,
-/// or failed when a file `fail-<command>` is next to it. Its result line is the file `result-<command>` when there is
+/// or failed when a file `fail-<command>` is next to it (`full-<command>`: as on a full disk). Its result line is the file `result-<command>` when there is
 /// one. It touches nothing else.
 pub fn fake_worker(t: &Temp) -> session::WorkerCommand {
     const TS: &str = "2026-12-16T10:00:00.000";
@@ -63,12 +63,16 @@ pub fn fake_worker(t: &Temp) -> session::WorkerCommand {
         ":args".to_owned(),
         r#"2>nul (>>"%~dp0args.txt" echo %*) || goto args"#.to_owned(),
         r#"if exist "%~dp0fail-%1" goto fail"#.to_owned(),
+        r#"if exist "%~dp0full-%1" goto full"#.to_owned(),
         r#"if exist "%~dp0result-%1" type "%~dp0result-%1""#.to_owned(),
         format!(
             r#"if not exist "%~dp0result-%1" echo {{"v":1,"t":"result","ts":"{TS}","done":1}}"#
         ),
         format!(r#"echo {{"v":1,"t":"bye","ts":"{TS}","status":"done","elapsed_s":0.1}}"#),
         "exit /b 0".to_owned(),
+        ":full".to_owned(),
+        format!(r#"echo {{"v":1,"t":"bye","ts":"{TS}","status":"failed","elapsed_s":0.1}}"#),
+        "exit /b 7".to_owned(),
         ":fail".to_owned(),
         format!(r#"echo {{"v":1,"t":"bye","ts":"{TS}","status":"failed","elapsed_s":0.1}}"#),
         "exit /b 1".to_owned(),

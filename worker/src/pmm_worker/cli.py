@@ -7,6 +7,7 @@ writes `bye` last, and the exit code says how it ended (errors.ExitCode).
 """
 
 import argparse
+import errno
 import importlib.metadata
 import json
 import os
@@ -22,7 +23,7 @@ from typing import Any, NoReturn
 
 from pmm_worker import config, db, demo, init, locks, probe, scan
 from pmm_worker.cancel import CancelWatch
-from pmm_worker.errors import Cancelled, ExitCode, WorkerError
+from pmm_worker.errors import Cancelled, CannotWrite, ExitCode, WorkerError, disk_full
 from pmm_worker.protocol import Emitter, take_stdout
 
 
@@ -72,6 +73,8 @@ def _ping(ctx: Context) -> dict[str, Any]:
         raise WorkerError(ExitCode.GPU_ABORTED, "gpu", "GPU が使えなくなったので止めました", "ping --fail gpu")
     if a.fail == "internal":
         raise RuntimeError("ping --fail internal")
+    if a.fail == "disk":
+        raise OSError(errno.ENOSPC, "ping --fail disk")
     return {"steps": a.steps}
 
 
@@ -275,7 +278,7 @@ def _parser() -> argparse.ArgumentParser:
     ping.add_argument("--steps", type=int, default=3)
     ping.add_argument("--step-ms", type=int, default=0)
     ping.add_argument("--lock", choices=sorted(locks.LOCK_FILES), help=argparse.SUPPRESS)
-    ping.add_argument("--fail", choices=["gpu", "internal"], help=argparse.SUPPRESS)
+    ping.add_argument("--fail", choices=["gpu", "internal", "disk"], help=argparse.SUPPRESS)
     ping.add_argument("--noise", action="store_true", help=argparse.SUPPRESS)
     sub.add_parser("probe", parents=[common], help="解析できるかを確かめる（CUDA・モデルファイル・PyAV。何も書かない）")
     sc = sub.add_parser("scan", parents=[common], help="最上位フォルダを歩いて files と folders を合わせる（読むだけ）")
@@ -421,6 +424,15 @@ def _run(argv: list[str] | None, emit: Emitter) -> tuple[ExitCode, str]:
         return e.code, _status_of(e)
     except Exception as e:  # noqa: BLE001 - any other failure is exit code 1 with an `error` line, as the protocol says
         traceback.print_exc()
+        if disk_full(e) or isinstance(e, CannotWrite):
+            full = "ディスクの空きがなくて書けないので止めました。空きを作ってから、もう一度流してください"
+            emit.error(
+                code=ExitCode.CANNOT_WRITE,
+                kind="disk",
+                message=full if disk_full(e) else "結果を書けない状態が続いたので止めました",
+                detail=f"{type(e).__name__}: {e}",
+            )
+            return ExitCode.CANNOT_WRITE, "failed"
         emit.error(
             code=ExitCode.FAILED,
             kind="internal",

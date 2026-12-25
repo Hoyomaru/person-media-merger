@@ -106,6 +106,7 @@ pub enum ErrorKind {
     Db,
     Config,
     Busy,
+    Disk,
     Internal,
 }
 
