@@ -213,6 +213,47 @@ fn run_all_without_a_window_stops_at_a_step_that_fails() {
     assert_eq!(test_support::fake_ran(&t), ["scan", "analyze"]);
     // no such data_dir: it cannot start
     assert!(crate::headless::run_all(&t.0.join("none"), &worker).is_err());
+    // nor with settings the app would refuse
+    let toml = t.data().join("pmm.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n[analysis]\nio_treads = 4\n")).unwrap();
+    let why = crate::headless::run_all(&t.data(), &worker).unwrap_err();
+    assert!(why.contains("io_treads"), "{why}");
+    assert_eq!(test_support::fake_ran(&t), ["scan", "analyze"]);
+}
+
+/// The fake worker's scan ends well, but Pre did not answer.
+fn pre_does_not_answer(t: &Temp) {
+    let line =
+        r#"{"v":1,"t":"result","ts":"2026-12-16T10:00:00.000","new":0,"unreachable":["Pre"]}"#;
+    std::fs::write(t.0.join("result-scan"), format!("{line}\r\n")).unwrap();
+}
+
+#[test]
+fn a_scan_that_did_not_reach_a_root_stops_the_rest() {
+    let (t, parts) = test_support::make("run-all-unreached");
+    drop(parts);
+    let worker = test_support::fake_worker(&t);
+    pre_does_not_answer(&t);
+    let got = crate::headless::run_all(&t.data(), &worker).unwrap();
+    let why = "走査で止まりました（NAS に届きません: Pre）";
+    assert_eq!(got, crate::headless::RunAll::Unreached(why.into()));
+    assert_eq!(got.exit_code(), 3);
+    assert_eq!(test_support::fake_ran(&t), ["scan"]);
+    let log = std::fs::read_to_string(crate::headless::log_path(&t.data())).unwrap();
+    assert!(log.contains(why), "{log}");
+
+    // from the window as well
+    let mut app = TestApp::new();
+    let (t, s, mut win) = process_on_fake(&mut app, "all-unreached");
+    pre_does_not_answer(&t);
+    win.simulate_keystrokes("a");
+    until(&mut app, "the chain stops", |app| {
+        app.read(|cx| !s.read(cx).chain.as_ref().unwrap().running())
+    });
+    assert_eq!(test_support::fake_ran(&t), ["scan"]);
+    let state = app.read(|cx| s.read(cx).chain.clone().unwrap().state);
+    assert_eq!(state, ChainState::Stopped(why.into()));
 }
 
 #[test]

@@ -147,6 +147,7 @@ pub fn why_failed(reason: &str) -> String {
         "" => "理由は残っていません".into(),
         "empty file" => "中身が空です（0 バイト）".into(),
         "no frames decoded" => "動画のコマを 1 つも読めません".into(),
+        "decode timed out" => "読み取りが終わりません（3 回とも時間切れ）".into(),
         "decoder process crashed" => "読み取りの途中で落ちます".into(),
         r if r.starts_with("image decode failed") => format!("画像として読めません（{r}）"),
         r => r.to_owned(),

@@ -59,6 +59,23 @@ pub struct Parts {
     pub backup_error: Option<String>,
 }
 
+/// The data_dir's pmm.toml, checked. Err: the message to show.
+pub fn read_settings(data_dir: &Path) -> Result<Settings, String> {
+    let path = data_dir.join("pmm.toml");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("設定ファイルを読めません: {}: {e}", path.display()))?;
+    Settings::from_toml(&text).map_err(|e| e.to_string())
+}
+
+/// Why a scan that ended well is not good enough to go on from: roots it could not reach (it says so in its result,
+/// and leaves their files as they were).
+pub fn unreached(kind: JobKind, state: &State) -> Option<String> {
+    let result = state.result.as_ref().filter(|_| kind == JobKind::Scan)?;
+    let roots = result.get("unreachable")?.as_array()?;
+    let names: Vec<&str> = roots.iter().filter_map(|r| r.as_str()).collect();
+    (!names.is_empty()).then(|| format!("NAS に届きません: {}", names.join("・")))
+}
+
 /// Opens the data_dir: its pmm.toml, its database (upgraded when older), then settles the operations a crash
 /// left half done (design doc 6.5, 6). Err: the message to show.
 pub fn open(
@@ -66,10 +83,7 @@ pub fn open(
     dry_moves: bool,
     worker: Option<WorkerCommand>,
 ) -> Result<Parts, String> {
-    let toml_path = data_dir.join("pmm.toml");
-    let text = std::fs::read_to_string(&toml_path)
-        .map_err(|e| format!("設定ファイルを読めません: {}: {e}", toml_path.display()))?;
-    let settings = Settings::from_toml(&text).map_err(|e| e.to_string())?;
+    let settings = read_settings(data_dir)?;
     let db_path = data_dir.join(pmm_db::DB_NAME);
     let mut db = pmm_db::open(&db_path).map_err(|e| e.to_string())?;
     // before anything is written: the database as the last session left it (design doc 6.5)
@@ -845,7 +859,7 @@ impl Session {
         };
         let why = match &job.status {
             Status::Waiting | Status::Running => return,
-            Status::Ended(e) if e.outcome == Outcome::Done => None,
+            Status::Ended(e) if e.outcome == Outcome::Done => unreached(job.kind, &job.state),
             Status::Ended(e) => Some(e.outcome.label().to_owned()),
             Status::Withdrawn => Some("取り消しました".to_owned()),
             Status::NotStarted(e) => Some(format!("起動できません: {e}")),

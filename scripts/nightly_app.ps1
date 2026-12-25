@@ -45,6 +45,9 @@ if ($code -eq 0) {
   Save-State 'ok' 0 "記録: $logPath"
 } elseif ($code -eq 6) {
   Save-State 'skipped' 6 "別のワーカーが動いていたため、途中で止めました。記録: $logPath"
+} elseif ($code -eq 3) {
+  Save-State 'failed' 3 "NAS に届かなかったため、走査で止めました。記録: $logPath"
+  Show-Message "pmm の夜間の取り込みは、NAS に届かなかったので止まりました。`n記録: $logPath`nつながることを確かめてから、「処理」画面の「全部まとめて」で、もう一度流せます。"
 } else {
   Save-State 'failed' $code "記録: $logPath"
   Show-Message "pmm の夜間の取り込みが止まりました（終了コード $code）。`n記録: $logPath`n「処理」画面の「全部まとめて」で、もう一度流せます。"

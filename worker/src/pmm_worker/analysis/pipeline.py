@@ -21,9 +21,15 @@ Error classification (one rule, used by every stage):
   * BrokenProcessPool / CancelledError are never content errors by themselves: after a worker dies, every
     affected file is re-decoded alone in a dedicated single-worker pool; only a file that kills that worker
     too is marked 'error' ("decoder process crashed").
-  * An exception from a model call (onnxruntime RuntimeError, CUDA OOM...) is a tool-side failure: the file
-    stays pending, counted as retried, and the run aborts with AnalysisAborted (a systemic GPU failure would
-    otherwise sweep every remaining file into 'error').
+  * A video that cannot be read is read once more after REREAD_S: a share that drops for a moment gives FFmpeg errors
+    that look like broken content.
+  * A decode that takes longer than DECODE_TIMEOUT_S (a share or a decoder that hangs) is killed and the file stays
+    pending; the third time it is marked 'error'. It counts only when other files were decoded meanwhile: else it may
+    be the disk that does not answer. (With decode_workers=0 there is no process to kill, and no limit.)
+  * An exception from the runtime of a model (onnxruntime's own, RuntimeError, CUDA OOM...) is a tool-side failure: the
+    file stays pending, counted as retried, and the run aborts with AnalysisAborted (a systemic GPU failure would
+    otherwise sweep every remaining file into 'error'). Any other exception there is about the picture (one so thin
+    that nothing is left of it when it is made smaller, say): 'error'.
   * Failures while writing results: OSError / sqlite3.Error -> stays pending (retry); anything else -> 'error'.
 
 Carried over from the old pmm (design doc 4.1). What changed: progress goes out as JSON Lines (`phase` "analyze",
@@ -78,6 +84,8 @@ pillow_heif.register_heif_opener()
 MAX_SIDE = 1280  # decoded frames are downscaled to this long side before crossing processes
 SCENE_BATCH = 32
 POLL_S = 0.2
+DECODE_TIMEOUT_S = 600.0
+REREAD_S = 3.0
 
 _TRANSIENT_ERRNOS = {
     errno.EIO,
@@ -132,6 +140,15 @@ class AnalysisAborted(RuntimeError):
 
 class _ModelFailure(Exception):
     pass
+
+
+class _DecodeTimeout(Exception):
+    pass
+
+
+def _of_the_runtime(exc: Exception) -> bool:
+    """Whether an exception from a model call is the runtime's or the GPU's, not the picture's."""
+    return isinstance(exc, (RuntimeError, MemoryError)) or type(exc).__module__.startswith("onnxruntime")
 
 
 @dataclass
@@ -328,6 +345,7 @@ class _Result:
     vecs: dict[str, np.ndarray] = field(default_factory=dict)
     thumb: bytes | None = None
     thumb_error: str = ""
+    strike: bool = False  # with "retry": count it, so that the file is given up on the third time
 
 
 class _Stopped(Exception):
@@ -384,9 +402,12 @@ class _DecodePool:
             except BrokenProcessPool:
                 return gen, None
 
-    def reset(self, gen: int) -> None:
+    def reset(self, gen: int, kill: bool = False) -> None:
+        """A new pool in place of the `gen`th; `kill`: its processes are ended, whatever they are doing."""
         with self._lock:
             if gen == self._gen:
+                if kill:
+                    self._pool.kill_workers()
                 self._pool.shutdown(wait=False, cancel_futures=True)
                 self._pool = ProcessPoolExecutor(max_workers=self.workers)
                 self._gen += 1
@@ -416,6 +437,7 @@ class _Pipeline:
         self.inflight = threading.BoundedSemaphore(self.n_gpu * 2 + 2)
         self.pool = _DecodePool(self.an.decode_workers)
         self.alone_lock = threading.Lock()
+        self.n_decoded = 0  # files decoded so far (roughly: several threads count)
         self.threads: list[threading.Thread] = []
         self.aborted: list[_Result] = []
 
@@ -509,10 +531,18 @@ class _Pipeline:
         released = False
         try:
             dj = DecodeJob(job.kind, job.path, data, self.an.frame_interval_s, self.an.max_frames_per_video)
+            before = self.n_decoded
             try:
                 out = self._decode(dj)
+                if out.status == "error" and job.kind == "video":
+                    if self.stop.wait(REREAD_S):
+                        raise _Stopped
+                    out = self._decode(dj)
             except _Stopped:
                 raise
+            except _DecodeTimeout:
+                self._put(self.res_q, self._timed_out(job, strike=self.n_decoded > before))
+                return True
             except Exception as e:  # noqa: BLE001 - reported per file, tried again when transient
                 out = DecodeOut("retry" if is_transient(e) else "error", _reason("decoder failed", e))
             self.stats.add(decode_s=out.seconds, decode_frames=len(out.frames))
@@ -521,6 +551,7 @@ class _Pipeline:
                 released = True
                 self._put(self.res_q, _Result(job, out.status, out.reason))
                 return True
+            self.n_decoded += 1
             self._put(self.gpu_q, (job, fp, fh, out))
             released = True  # ownership of the slot moves to the GPU stage
             return True
@@ -528,7 +559,13 @@ class _Pipeline:
             if not released:
                 self.inflight.release()
 
+    def _timed_out(self, job: _Job, strike: bool) -> _Result:
+        if strike and job.model_failures + 1 >= MAX_MODEL_FAILURES:
+            return _Result(job, "error", "decode timed out")
+        return _Result(job, "retry", f"decoding took longer than {DECODE_TIMEOUT_S:g} s; stopped", strike=strike)
+
     def _wait(self, fut):
+        end = time.monotonic() + DECODE_TIMEOUT_S
         while True:
             try:
                 return fut.result(timeout=POLL_S)
@@ -536,6 +573,8 @@ class _Pipeline:
                 if self.stop.is_set():
                     fut.cancel()
                     raise _Stopped from None
+                if time.monotonic() > end:
+                    raise _DecodeTimeout from None
 
     def _decode(self, dj: DecodeJob) -> DecodeOut:
         if self.an.decode_workers == 0:
@@ -545,6 +584,9 @@ class _Pipeline:
             if fut is None:
                 raise BrokenProcessPool
             return self._wait(fut)
+        except _DecodeTimeout:  # the others in the pool are decoded alone, as after a crash
+            self.pool.reset(gen, kill=True)
+            raise
         except BrokenProcessPool:
             self.pool.reset(gen)
         except CancelledError:  # another thread rebuilt the pool under us: this file is innocent
@@ -558,6 +600,9 @@ class _Pipeline:
             pool = ProcessPoolExecutor(max_workers=1)
             try:
                 return self._wait(pool.submit(_decode_fn, dj))
+            except _DecodeTimeout:
+                pool.kill_workers()
+                raise
             except BrokenProcessPool, CancelledError:
                 return DecodeOut("error", "decoder process crashed")
             finally:
@@ -640,6 +685,8 @@ class _Pipeline:
         try:
             out = run()
         except Exception as e:
+            if not _of_the_runtime(e):
+                raise
             raise _ModelFailure(_reason(f"{name} model", e)) from e
         self.stats.add(**{f"{name}_s": time.perf_counter() - t0})
         return out
@@ -719,6 +766,8 @@ class _Writer:
                 report.errors += 1
                 self._error(r.job, r.reason)
             else:
+                if r.strike:
+                    self.count_model_failure(r.job.id)
                 report.retried += 1
                 self._retry(r.job, r.reason)
         except BaseException as e:
@@ -741,7 +790,8 @@ class _Writer:
                 self._error(r.job, reason)
 
     def count_model_failure(self, file_id: int) -> None:
-        """A run aborted on this file: remember it, so the third time it is marked 'error' instead."""
+        """A run aborted on this file, or its decode was stopped: remember it, so the third time it is marked 'error'
+        instead."""
         try:
             self._begin()
             self.conn.execute("UPDATE files SET model_failures=model_failures+1 WHERE id=?", (file_id,))

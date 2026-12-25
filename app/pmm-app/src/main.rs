@@ -4,7 +4,8 @@
 //!       the app: the main window (「記録」・「処理」) and the watch window, on DIR's pmm.toml and database
 //!   pmm --data-dir DIR --run-all [--worker EXE]
 //!       no window: 「全部まとめて」 (scan → analysis → roles → persons → candidates), logged to
-//!       DIR\logs\run-all.log; exit code 0 done, 1 a step stopped, 6 another worker held DIR, 2 could not start
+//!       DIR\logs\run-all.log; exit code 0 done, 1 a step stopped, 2 could not start, 3 the NAS did not
+//!       answer, 6 another worker held DIR
 
 mod app;
 
