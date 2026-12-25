@@ -4,7 +4,8 @@
 # - In an install (scripts\install_app.ps1) it runs the pmm.exe next to its scripts folder; in the repository,
 #   app\target\release\pmm.exe.
 # - What it did is in DIR\logs\run-all.log (the workers' own log in DIR\logs\worker.log).
-# - It does not start while the app is open (the owner may be moving files; a scan meanwhile could cross a move).
+# - It does not start while the app is open (the owner may be moving files; a scan meanwhile could cross a move). The app
+#   sees that in nightly.json, and runs the same steps itself once nobody has touched the PC for 10 minutes.
 # - If a step stops, a message is shown to the logged-on user (msg.exe) with the log's place.
 # - The result of the last run is kept in DIR\logs\nightly.json.
 # - It does not start while scripts\install_app.ps1 is putting in another version, or has stopped halfway.
@@ -36,7 +37,7 @@ function Show-Message([string]$text) {
 $open = @(Get-CimInstance Win32_Process -Filter "Name = 'pmm.exe'" |
   Where-Object { $_.CommandLine -notmatch '--run-all' })
 if ($open.Count) {
-  Save-State 'skipped' 0 "pmm が開いていたため、始めませんでした（pid $($open.ProcessId -join ', ')）"
+  Save-State 'skipped' 0 "pmm が開いていたため、アプリに任せました（10 分間だれもさわらなければ、アプリが取り込みます。pid $($open.ProcessId -join ', ')）"
   exit 0
 }
 

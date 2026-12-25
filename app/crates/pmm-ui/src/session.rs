@@ -34,6 +34,8 @@ pub const DATA_POLL: Duration = Duration::from_secs(2);
 const JOB_POLL: Duration = Duration::from_millis(100);
 /// How long 「元に戻す」 stays under a move.
 pub const UNDO_SHOWN: Duration = Duration::from_secs(8);
+/// What the chain is called that makes up for a night the app was open.
+pub const NIGHT: &str = "毎晩の取り込み（アプリから）";
 /// The most ids one `thumbs` or `crops` job is given (the rest wait for the next; the command line stays short).
 pub const ASK_BATCH: usize = 400;
 
@@ -536,6 +538,12 @@ pub struct Session {
     last_scan: Option<String>,
     /// how many hours ago that was
     scan_hours: Option<i64>,
+    /// the `at` of the night the app took over
+    night_taken: Option<String>,
+    /// how long nobody has touched the PC (tests give their own)
+    pub idle: fn() -> Duration,
+    /// the day (`20261225`) the last backup was made on
+    backup_day: Option<String>,
     /// the `at` of the night the owner closed the notice of, until the app is closed
     nightly_closed: Option<String>,
     /// the last scan when the owner closed the notice: that it is long ago is not said again
@@ -623,6 +631,8 @@ impl Session {
                 let looked = this.update(cx, |s, cx| {
                     s.check_data_version(cx);
                     s.check_nightly(cx);
+                    s.take_over_night(cx);
+                    s.back_up(cx);
                 });
                 if looked.is_err() {
                     break;
@@ -659,6 +669,9 @@ impl Session {
             nightly,
             last_scan,
             scan_hours,
+            night_taken: None,
+            idle: pmm_shell::idle_for,
+            backup_day: None,
             nightly_closed: None,
             late_closed: None,
             generation: 0,
@@ -1096,13 +1109,85 @@ impl Session {
         }
     }
 
+    /// Whether a night was passed over for the app being open, and the app is still to make up for it.
+    fn night_to_take(&self) -> bool {
+        let Some(n) = self.nightly.as_ref().filter(|n| n.left_to_the_app()) else {
+            return false;
+        };
+        let at = Some(&n.at);
+        let hours = hours_since(&self.ro.lock().unwrap(), Some(&n.at));
+        // `nightly_notice`: nothing was scanned since, the owner did not close it, and nothing is on its way
+        self.nightly_notice().is_some()
+            && self.night_taken.as_ref() != at
+            && hours.is_some_and(|h| (0..nightly::TAKE_OVER_HOURS).contains(&h))
+            && self.worker.is_some()
+    }
+
+    /// Runs the steps of a night passed over because the app was open, once nobody was at the PC for a while.
+    fn take_over_night(&mut self, cx: &mut Context<Self>) {
+        let mut jobs = self.jobs.iter();
+        let quiet = !self.busy && jobs.all(|j| j.over() || j.kind.slot() == Slot::Cpu);
+        if quiet && (self.idle)() >= nightly::IDLE && self.night_to_take() {
+            self.night_taken = self.nightly.as_ref().map(|n| n.at.clone());
+            self.start_chain(NIGHT, &ALL_STEPS, cx);
+        }
+    }
+
+    /// As if the last backup were yesterday's.
+    #[cfg(test)]
+    pub fn new_day(&mut self) {
+        self.backup_day = Some("20260101".into());
+    }
+
+    /// The app may be open for days: backs the database up on each new day, as opening it does.
+    fn back_up(&mut self, cx: &mut Context<Self>) {
+        let today: rusqlite::Result<String> = self.ro.lock().unwrap().query_row(
+            "SELECT strftime('%Y%m%d', 'now', 'localtime')",
+            [],
+            |r| r.get(0),
+        );
+        let Ok(today) = today else {
+            return;
+        };
+        let before = self.backup_day.replace(today.clone());
+        if before.is_none_or(|d| d == today) {
+            return; // made when the app was opened, or since
+        }
+        let path = self.data_dir.join(pmm_db::DB_NAME);
+        // a connection of its own: a move need not wait for the copy
+        let work = cx.background_executor().spawn(async move {
+            let conn = pmm_db::open(&path)?;
+            pmm_db::backup::daily(&conn, &path)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = work.await {
+                let _ = this.update(cx, |s, cx| s.say(e.to_string(), true, cx));
+            }
+        })
+        .detach();
+    }
+
     /// The line over the screens: how the last night went, or else that the last scan is long ago (the PC was off at
     /// night, say). Not while one is on its way.
     pub fn notice(&self) -> Option<String> {
         if self.queued(JobKind::Scan) {
             return None;
         }
-        self.nightly_notice().or_else(|| self.late_notice())
+        // the app's own try at the night, before what made it try
+        let tried = self.chain.as_ref().filter(|c| c.title == NIGHT);
+        if let Some(ChainState::Stopped(why)) = tried.map(|c| &c.state)
+            && self.nightly_closed.as_ref() != self.night_taken.as_ref()
+        {
+            return Some(format!("{NIGHT}は、{why}"));
+        }
+        let mut line = self.nightly_notice().or_else(|| self.late_notice())?;
+        if self.night_to_take() {
+            let minutes = nightly::IDLE.as_secs() / 60;
+            line.push_str(&format!(
+                "。{minutes} 分間だれもさわらなければ、このまま取り込みます（「閉じる」でやめる）"
+            ));
+        }
+        Some(line)
     }
 
     fn late_notice(&self) -> Option<String> {

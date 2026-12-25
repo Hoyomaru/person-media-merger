@@ -1,7 +1,9 @@
 //! How the last nightly run went (design doc 6.3): `scripts\nightly_app.ps1` keeps it in
-//! `data_dir\logs\nightly.json`, and the app tells of a night that was passed over or stopped.
+//! `data_dir\logs\nightly.json`, and the app tells of a night that was passed over or stopped. A night passed over
+//! because the app was open is the app's to make up for, once nobody is at the PC ([`Nightly::left_to_the_app`]).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -24,6 +26,11 @@ pub struct Nightly {
 /// From how many hours after the last scan on the app says so: the nightly run did not come (the PC was off, which
 /// leaves no trace).
 const LATE_HOURS: i64 = 24;
+
+/// The app takes over a night passed over once the PC was not touched for this long,
+pub const IDLE: Duration = Duration::from_secs(10 * 60);
+/// but not this many hours after it: in the morning the owner needs the GPU and the NAS.
+pub const TAKE_OVER_HOURS: i64 = 3;
 
 /// 「12-22 03:00」 of a local time.
 fn short(at: &str) -> String {
@@ -54,6 +61,11 @@ impl Nightly {
 
     pub fn went_well(&self) -> bool {
         self.status == "ok"
+    }
+
+    /// Nothing ran because the app was open.
+    pub fn left_to_the_app(&self) -> bool {
+        self.status == "skipped" && self.exit_code != BUSY
     }
 
     /// 「12-23 03:00 の毎晩の取り込みは…」
