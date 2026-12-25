@@ -53,6 +53,7 @@ data_dir の中身:
 | `models/` | モデル（`[analysis] models_dir` で別の場所にできる） |
 | `logs/`・`backups/` | 記録と、DB のバックアップ |
 | `search_tmp/` | 検索に落とされたファイルの写し（答えのあとで消す） |
+| `worker-gpu.lock`・`worker-fs.lock` | 同じ仕事を 2 つ同時に動かさないためのロック（4.2・5.3 節） |
 
 走査はワーカー（Python）が行う。NAS の走査は SMB の待ち時間がほとんどで、言語による差がないため。写真・動画のフォルダを書き換えるのは Rust だけで、それも持ち主の操作（移動・名前の変更・退避・フォルダの操作）だけ。
 
@@ -235,12 +236,12 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `scan [--roots 名前,...]` | ルートを歩いて `files` を NAS に合わせる。人物別ルートのフォルダの `folders` 行を作り、消えたフォルダは `present=0`。ほかの場所へ動かされたファイル（エクスプローラーなどで）は、1 対 1 で中身が合えば元の行をそのまま使う。途中で止まった走査が残した行も、解析も判断もまだのものは次の走査でつなぐ（アプリが退避した行はつながない）。サイドカーは同じフォルダの写真・動画につなぐ（`x.jpg.xmp` は `x.jpg`、`x.xmp` は同じ名前の動画か写真、`x.ja.srt` のように言語の付いた字幕は `x`） | NAS | files（場所と指紋の列）, folders（行と present） |
 | `analyze [--file-ids <JSON>\|-] [--limit N] [--retry-errors]` | `analysis_state='pending'` を解析。中身が壊れているなどで解析できないファイルは `error` にして理由（`analysis_error`）を残し、中身が変わるまで読み直さない（読めない動画は、共有が一瞬切れただけのことがあるので、少し待って 1 回だけ読み直してから決める）。1 ファイルの復号は 10 分で打ち切り、3 回続けば `error` にする（そのあいだにほかのファイルも読めなかったときは、NAS が答えないのかもしれないので数えない）。`--retry-errors` を付けると、それも `pending` に戻して解析する。動画のコマは、再生ソフトと同じ向きに回してから使う（スマートフォンの縦動画は、横倒しのコマと回し方で記録されている）。回さずに解析していたころの動画は、最初の 1 回だけ全部の頭のコマを見て、回っているものだけ `pending` に戻す（`meta.turned_videos`） | files, NAS | files（解析の列）, frames, faces, frame_vecs, face_vecs, feature_shards, thumbs/ |
 | `folder-stats` | 人物別ルートのフォルダの統計と、役割の推定（下記）。顔の特徴は `meta.face_model` のもの（`match-people` も同じ） | files, faces, face_vecs, 顔のシャード, folders | folders（統計と推定の列）, worker_runs |
-| `match-people [--what pre,pairs,outliers] [--scene]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`。`--scene` を付けると、比べられる顔のないファイルに場面の似ている人物も出す）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face_vecs, frame_vecs, シャード, folders, persons, verdicts | 上の 3 表, person_reps, worker_runs |
-| `framegrab [--limit N]` | 切り抜きの粗探索（DINOv3）＋精査。見つかったあとで画像が別の写真に上書きされたら、もう一度調べて `open` の行を置き換える（持ち主が決めた行は残す） | files, frames, frame_vecs, DINOv3 のシャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
+| `match-people [--what pre,pairs,outliers] [--scene] [--cpu]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`。`--scene` を付けると、比べられる顔のないファイルに場面の似ている人物も出す）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face_vecs, frame_vecs, シャード, folders, persons, verdicts | 上の 3 表, person_reps, worker_runs |
+| `framegrab [--limit N] [--cpu]` | 切り抜きの粗探索（DINOv3）＋精査。`--cpu` は粗探索で GPU を使わない（答えは同じ）。見つかったあとで画像が別の写真に上書きされたら、もう一度調べて `open` の行を置き換える（持ち主が決めた行は残す） | files, frames, frame_vecs, DINOv3 のシャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
 | `thumbs --file-ids <JSON>\|-` | 未解析のファイルのサムネだけを作る（CPU）。あるサムネは置き換えない（解析が作った動画の 3×3 は顔の切り抜きの元なので、ほかのコマで作り直さない） | NAS | thumbs/ |
 | `crops --face-ids <JSON>\|- [--size 160]` | 顔の切り抜きを `data_dir/crops/<id//1000>/<id>_<size>.jpg` に作る（元のファイルから）。解析済みのファイルの顔だけ（変わったファイルの顔は位置がわからないので `failed`）。解析し直したファイルの前の顔の切り抜きは `analyze` が消す（顔の id は使い回されるので、残すと別の顔が出るため） | faces, NAS | crops/ |
 | `serve` | 常駐して stdin の要求に答える（4.5 節） | files, faces, face_vecs, 顔のシャード, persons, folders | なし |
-| `init --person-root ... [--unsorted-root ...]` | 空のフォルダに新しい data_dir を作る（写真・動画のフォルダの中と、空でないフォルダは断る） | – | 新 DB, `pmm.toml` |
+| `init --person-root ... [--unsorted-root ...]` | 空のフォルダに新しい data_dir を作る（写真・動画のフォルダの中、git のリポジトリの中、空でないフォルダは断る） | – | 新 DB, `pmm.toml` |
 | `demo --to <空のフォルダ>` | 作り物の data_dir とルートを作る（GPU もモデルも要らない） | – | 空のフォルダの中 |
 | `ping` | ワーカーが動くかを確かめる（テスト用） | – | worker_runs |
 
@@ -280,12 +281,12 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 
 | t | いつ | 中身 |
 |---|---|---|
-| `hello` | 起動して DB を開いた直後に 1 回 | `cmd`, `run_id`（`init`・`demo`・`probe` は `null`）, `worker_version`, `schema_version`, `pid` |
+| `hello` | 起動して DB を開いた直後に 1 回 | `cmd`, `run_id`（`init`・`demo`・`probe`・`serve` は `null`）, `worker_version`, `schema_version`, `pid`, `ready`（`serve` だけ） |
 | `phase` | 段階が変わるとき | `id`（機械用の名前）, `label`（画面に出す日本語）, `total`（わからなければ null） |
 | `progress` | 最短 200ms おき | `phase`, `done`, `total`, `rate`（任意）, `eta_s`（任意）, `counts`（例 `{"ok":120,"error":2,"retry":1}`） |
 | `item` | エラー・警告を 1 件ずつ（成功は出さない） | `level`（`warn`/`error`）, `file_id`, `path`, `message`, `retry` |
 | `result` | 終わる直前に 1 回 | コマンドごとの集計 |
-| `error` | 失敗で終わるとき | `code`, `kind`（`gpu`,`db`,`config`,`busy`（ロックが取れない）,`internal`）, `message`（日本語）, `detail`（英語の例外文） |
+| `error` | 失敗で終わるとき | `code`, `kind`（`gpu`,`db`,`config`,`busy`（ロックが取れない）,`disk`（書けない）,`internal`）, `message`（日本語）, `detail`（英語の例外文） |
 | `reply` | `serve` が要求に答えるとき | `id`, `result` か `error`（4.5 節） |
 | `bye` | 最後の行 | `status`（`done`/`failed`/`cancelled`/`aborted`）, `elapsed_s` |
 
@@ -299,7 +300,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 {"v":1,"t":"bye","ts":"...","status":"done","elapsed_s":131.5}
 ```
 
-`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す。「全部まとめて」と毎晩の取り込みは、1 つでもあれば走査で止まる）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, reps:{persons, faces}, pairs:{pairs, propose}, outliers:{files, other_person, minority}, persons, ref_faces, query_faces}`（`reps` は `person_reps` に書いた人物と顔の数、`pairs` は `person_pairs` に書いた組の数と、そのうち `propose_threshold` 以上の数、`outliers` は `member_outliers` に書いたファイルの数と理由ごとの内訳）（作らなかったものは `null`）、`framegrab` は `{min_sim, k, images, candidates, pairs, processed, processed_pairs, matched, not_grab, nomatch, errors, skipped, left, left_pairs, fine_s, s_per_image, s_per_pair, timings}`（`images` は調べる画像、`candidates` はそのうち候補の動画がある画像、`pairs` はその組の数。`left`・`left_pairs` は `--limit` や取り消しで残った数。`s_per_image`・`s_per_pair` は精査の速さ）、`thumbs`/`crops` は `{made, skipped, failed}`（`skipped` は、`thumbs` では解析済み・サムネがある・画像と動画の行がないもの、`crops` では DB にない顔。`failed` は 1 件ずつ `item` の `warn` も出す）。
+`result` の中身: `scan` は `{new, changed, unchanged, missing, renamed, moved, unreachable, errors, folders:{new, gone}}`（`unreachable` は届かなかったルートの名前。届かなくても終了コードは 0 で、`item` の `error` 行も出す。「全部まとめて」と毎晩の取り込みは、1 つでもあれば走査で止まる）、`folder-stats` は `{folders, by_role:{category, person, sort, ...}, needs_check}`、`match-people` は `{pre:{files, files_with_rows}, scene:{files, files_with_rows}, reps:{persons, faces}, pairs:{pairs, propose}, outliers:{files, other_person, minority}, persons, ref_faces, query_faces}`（`scene` は `--scene` で調べた顔のないファイルの数と、そのうち候補の出た数、`reps` は `person_reps` に書いた人物と顔の数、`pairs` は `person_pairs` に書いた組の数と、そのうち `propose_threshold` 以上の数、`outliers` は `member_outliers` に書いたファイルの数と理由ごとの内訳）（作らなかったものは `null`）、`framegrab` は `{min_sim, k, images, candidates, pairs, processed, processed_pairs, matched, not_grab, nomatch, errors, skipped, left, left_pairs, fine_s, s_per_image, s_per_pair, timings}`（`images` は調べる画像、`candidates` はそのうち候補の動画がある画像、`pairs` はその組の数。`left`・`left_pairs` は `--limit` や取り消しで残った数。`s_per_image`・`s_per_pair` は精査の速さ）、`thumbs`/`crops` は `{made, skipped, failed}`（`skipped` は、`thumbs` では解析済み・サムネがある・画像と動画の行がないもの、`crops` では DB にない顔。`failed` は 1 件ずつ `item` の `warn` も出す）、`serve` は `{requests, ended_by}`（受けた要求の数と、終わったわけ `shutdown`・`cancel`・`eof`）。
 
 形式は `schema/worker_protocol.json`（JSON Schema）に書き、Python は出す行を、Rust は受け取る行をテストで突き合わせる。
 
@@ -346,7 +347,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `persons`, `verdicts`, `move_log` | ○ | – |
 | `match_candidates`, `person_pairs`, `member_outliers`, `person_reps`, `framegrab_checked`, `worker_runs` | – | ○ |
 | `framegrab_matches` | status, decided_at | 行を作る |
-| `meta` | schema_version, data_version | video_fp_settings（scan が最初に 1 回。違えば止まる） |
+| `meta` | schema_version, data_version, former_person:<操作>（2.4 節） | video_fp_settings（scan が最初に 1 回。違えば止まる）, turned_videos（analyze。4.3 節） |
 
 ### 5.3 動いている最中にぶつかるとき
 
@@ -380,12 +381,11 @@ person-media-merger/
 │  │  ├─ pmm-db/        rusqlite。schema/pmm.sql を include_str! で持ち、版を上げる。画面ごとの読み取り・バックアップ
 │  │  ├─ pmm-fs/        MoveFileExW(flags=0)・RemoveDirectoryW・退避・move_log と組で動かす「操作」・取り消し・起動時の後始末
 │  │  ├─ pmm-worker-client/  ワーカーの起動・JSON Lines・取り消し・Job Object・serve・順番待ち
-│  │  ├─ pmm-shell/     前面エクスプローラーのフォルダと選択（Shell COM）・「エクスプローラーで開く」・短い名前を長い名前に直す
-│  │  ├─ pmm-media/     サムネと顔の切り抜きの読み込み・LRU・サムネからの即席の顔切り抜き
-│  │  ├─ pmm-domain/    振り分けの判定・人物の操作と退避の計画・人物の行の同期
+│  │  ├─ pmm-shell/     前面エクスプローラーのフォルダと選択（Shell COM）・「エクスプローラーで開く」・短い名前を長い名前に直す・PC がさわられていない時間
+│  │  ├─ pmm-media/     サムネと顔の切り抜きの読み込み・LRU・サムネからの即席の顔切り抜き・大きく見る画像の読み込み
+│  │  ├─ pmm-domain/    振り分けの判定・人物の操作と退避の計画・人物の行の同期・画面ごとの残りの数
 │  │  └─ pmm-ui/        GPUI の画面と部品
-│  ├─ pmm-app/          実行ファイル（main・窓の管理・全体ショートカット）
-│  └─ tools/            本物のキーとマウスで画面を確かめる道具
+│  └─ pmm-app/          実行ファイル（main・2 枚の窓を開く・ワーカーを探す・`--run-all`）
 ├─ worker/                       Python（uv）。パッケージ名 pmm_worker
 ├─ schema/                       DB の形・設定の既定値・ワーカーの出力の形
 ├─ scripts/                      環境作り・確かめ・使う用の置き場へ入れる（6.6 節）・毎晩の取り込み
@@ -424,16 +424,16 @@ golden は、`files_to_sort.json` のほかは旧 pmm の答えを固定した�
 | 画面 | 中身 | 主なキー |
 |---|---|---|
 | 振り分け | 左: 振り分ける場所の木（Pre と、人物別の中の振り分けフォルダ。`needs_check=1` のものは役割が決まるまで出さない。候補ありの印・件数）。中央: サムネの格子（顔ありなしの印、未解析は灰色、「解析できない」は赤で、理由を右に出す）。右: 候補の人物 3 人（似ている度合い、こちらの顔と人物側の顔を並べる、「同じファイルあり」）。移すファイルにその人らしくないものがあれば、「移すのは 7 件（別の人 2・不明 2）」と押す前に出す。顔のないファイルには、場面の似ている人物を「場面」の印で出す（参考。候補ありには数えない）。下: 顔のないファイルも、フォルダで決まった人物へ一緒に移すかを既定で選んだ状態で見せる。「残り」の切り替えで、候補のないフォルダとファイルだけを並べる | `1`/`2`/`3` 候補へ移す、`D` のあと `1`/`2`/`3` で「この人ではない」（`not_member`。その人はすぐ候補から外れ、次の照合からも出ない）、`/` 人物かグループを名前で探す、`N` 新しい人物、`S` 見送り（もう一度か `Ctrl+Z` で戻す）、`J`/`K` 次・前の候補ありフォルダ、`F` 顔のないファイルも一緒に移すか、`T` その人の分だけ移すか（混ざったフォルダ用。候補の件数に数えたファイルだけが動き、残りはそのまま残る。選んだファイルがあればそれを移す）、`E` 矢印でファイルを選ぶ（`Enter` 選ぶ・外す、`Esc` 木へ戻る。大きく見ているときも `Enter` で選べる）、`L` 「残り」、`A` 全部選ぶ、`Space` 大きく見る、`B` 人物ごとにまとめる（下）、`R` 候補を作り直す（`match-people`。作っている間も移せる）、`Ctrl+Z` 元に戻す |
-| 人物 | 人物の一覧（代表の顔・名前・分類・件数・混入候補の数）。選ぶと右に中身の格子（サブフォルダごとに区切る）。混入候補は枠の色で示す | `↑`/`↓` 人物、`/` 名前で絞る、`F2` 名前を変える、`G` 分類を変える、`M` 統合、`X` 選んだファイルを外へ、`Enter` エクスプローラーで開く、`Ctrl+Z` 元に戻す |
-| フォルダの役割 | 人物別ルートの入れ子の木。各フォルダに役割の印（分類・人物・中身・グループ・振り分け）と件数。`needs_check` のものは目立たせ、「確かめる」の切り替えでそれだけを出す。選んだフォルダの右に、上位 3 つの顔のまとまりの顔の帯 | `C` 分類、`P` 人物、`G` グループとして残す、`R` 振り分ける、`T` 「確かめる」の切り替え、`↑`/`↓`/`←`/`→` 木の移動 |
+| 人物 | 人物の一覧（代表の顔・名前・分類・件数・混入候補の数）。選ぶと右に中身の格子（サブフォルダごとに区切る）。混入候補は枠の色で示す | `↑`/`↓`/`PageUp`/`PageDown` 人物、`/` 名前で絞る（`Esc` でやめる）、`F2` 名前を変える、`G` 分類を変える、`M` 統合、`X` 選んだファイルを外へ、`Enter` エクスプローラーで開く、`Ctrl+Z` 元に戻す |
+| フォルダの役割 | 人物別ルートの入れ子の木。各フォルダに役割の印（分類・人物・中身・グループ・振り分け）と件数。`needs_check` のものは目立たせ、「確かめる」の切り替えでそれだけを出す。選んだフォルダの右に、上位 3 つの顔のまとまりの顔の帯 | `C` 分類、`P` 人物、`G` グループとして残す、`R` 振り分ける、`T` 「確かめる」の切り替え、`↑`/`↓`/`←`/`→` 木の移動、`*` 全部開く |
 | 統合候補 | 2 人の顔の帯を上下に並べる（各 8 枚）。似ている度合い・件数・それぞれの分類。統合済みで移動待ちのものは先頭に | `Y` 同じ人（どちらを残すかを確かめて統合。移動待ちなら残りを移す）、`N` 別人（移動待ちなら統合をやめる）、`S` 見送り（アプリを閉じるまで。`V` で見送ったものも出す）、`←`/`→`/`Home`/`End` 前後、`Enter` 2 人のフォルダを開く、`Ctrl+Z` 戻す |
 | 混入候補 | 人物ごとに、その人らしくないファイルの格子。各ファイルに「もっと似ている人物」 | `X` 外へ（もっと似ている人物が先頭）、`K` この人で合っている、`S` 見送り（アプリを閉じるまで）、`V` 見送ったものも出す、`↑`/`↓` 人物、`←`/`→` ファイル、`A` 全部選ぶ、`Space` 大きく見る、`Enter` エクスプローラーで開く、`Ctrl+Z` 元に戻す |
-| 切り抜き | 左に画像、右に動画のその時刻のフレーム、間に NCC・一致点の数・倍率。「切り抜きではなさそう」の印 | `←`/`→`/`Home`/`End` 前後、`R` 退避、`D` 違う、`A` 同じ動画の画像を全部並べる（「切り抜きではなさそう」のもの以外を選んだ状態で出し、`Space` で選ぶ・外す、`R` で選んだものを 1 つの操作で退避、`Esc` で 1 組ずつに戻る）、`O` 動画を既定のアプリで開く（コマの時刻は下の行に出す）、`Ctrl+Z` 元に戻す |
+| 切り抜き | 左に画像、右に動画のその時刻のフレーム、間に NCC・一致点の数・倍率。「切り抜きではなさそう」の印 | `←`/`→`/`Home`/`End` 前後、`R` 退避、`D` 違う、`A` 同じ動画の画像を全部並べる（「切り抜きではなさそう」のもの以外を選んだ状態で出し、`Space` で選ぶ・外す、`A` で全部選ぶ・外す、`R` で選んだものを 1 つの操作で退避、`Esc` で 1 組ずつに戻る）、`O` 動画を既定のアプリで開く（コマの時刻は下の行に出す）、`Ctrl+Z` 元に戻す |
 | 検索 | 画像を落とす → 顔が並ぶ → 1 つ選ぶ → 似ている人物とファイル（同じ中身のファイルがあれば先頭）。結果から人物を開ける | `Ctrl+V` 貼り付けた画像かファイルで探す、`←`/`→` 顔、`↑`/`↓` 人物、`Enter` 人物を開く、`O` ファイルをエクスプローラーで開く |
 | 記録 | move_log を操作ごとに新しい順。戻せるものに「元に戻す」、戻せないものに理由 | `↑`/`↓` 操作、`U` 選んだ操作を戻す、`Ctrl+Z` 最後の操作を戻す |
-| 処理 | 走査・解析・推定・候補作り・切り抜き探しの実行、「全部まとめて」、解析できないファイルの件数と「もう一度解析する」、順番待ち、履歴、ログを開く | – |
+| 処理 | 走査・解析・推定・候補作り・切り抜き探しの実行、「全部まとめて」、解析できないファイルの件数と「もう一度解析する」、順番待ち、履歴、ログを開く | `S` 走査する、`A` 全部まとめて、`Esc` 全部止める |
 
-振り分けの `B` は、1 番の候補が同じ人物のフォルダを並べ、印を付けたものを一度に移す。左に人物（フォルダの多い順）、右にその人のフォルダごとの格子（別の人に似ているファイルは枠で、残るファイルは「残す」で示す）。はじめは何にも印を付けない（動かすのは持ち主が見たものだけ）。`Space` で 1 つ、`A` で「別の人に似ているファイルのないフォルダ」全部に印を付け、`Enter` で移す。1 つの操作として記録するので、`Ctrl+Z` 1 回で全部戻る。`T`・`F` は振り分けの画面と同じ意味。
+振り分けの `B` は、1 番の候補が同じ人物のフォルダを並べ、印を付けたものを一度に移す。左に人物（フォルダの多い順）、右にその人のフォルダごとの格子（別の人に似ているファイルは枠で、残るファイルは「残す」で示す）。はじめは何にも印を付けない（動かすのは持ち主が見たものだけ）。`←`/`→` で人物、`↑`/`↓` でフォルダを選び、`Space` で 1 つ、`A` で「別の人に似ているファイルのないフォルダ」全部に印を付け、`Enter` で移す。1 つの操作として記録するので、`Ctrl+Z` 1 回で全部戻る。`T`・`F` は振り分けの画面と同じ意味。`Esc` か `B` で閉じる。
 
 毎晩の取り込みが飛ばされたか止まったときは、窓の上に知らせと「いま全部まとめて流す」を出す（`logs/nightly.json` を 2 秒おきに見るので、開いたまま夜を越しても出る）。PC が止まっていた夜は記録が残らないので、最後に終わった走査が 24 時間以上前なら「最後の取り込みから N 日以上たっています」と同じ場所に出す（勝手には始めない）。アプリを開いていて飛ばされた夜だけは、キーボードとマウスが 10 分間さわられていなければ、アプリが同じ順の処理を自分で流す（持ち主の了承済み。1 晩に 1 回、飛ばされてから 3 時間以内。「閉じる」を押した夜はしない）。どちらも、そのあとに走査が終わるか、「閉じる」を押すと消える。最後の結果は「処理」にいつも出す。
 

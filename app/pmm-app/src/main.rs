@@ -1,9 +1,9 @@
-//! The pmm executable: main, window management and global shortcuts (design doc 6.1).
+//! The pmm executable: opens the two windows, or runs without one (design doc 6.1).
 //!
 //!   pmm --data-dir DIR [--dry-moves] [--worker EXE] [--window-store FILE]
-//!       the app: the main window (「記録」・「処理」) and the watch window, on DIR's pmm.toml and database
+//!       the app: the main window and the watch window, on DIR's pmm.toml and database
 //!   pmm --data-dir DIR --run-all [--worker EXE]
-//!       no window: 「全部まとめて」 (scan → analysis → roles → persons → candidates), logged to
+//!       no window: 「全部まとめて」 (scan → analysis → roles → persons → candidates → frame grabs), logged to
 //!       DIR\logs\run-all.log; exit code 0 done, 1 a step stopped, 2 could not start, 3 the NAS did not
 //!       answer, 6 another worker held DIR, 7 nothing can be written (the disk is full)
 

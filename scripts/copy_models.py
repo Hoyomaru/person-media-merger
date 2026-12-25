@@ -1,7 +1,7 @@
 """Copy the models' files (docs/models.md) into the folder analysis reads them from:
 [analysis] models_dir of <data-dir>\\pmm.toml, or <data-dir>\\models.
 
-    worker\\.venv\\Scripts\\python scripts\\copy_models.py --data-dir D:\\Apps\\pmm\\data
+    worker\\.venv\\Scripts\\python scripts\\copy_models.py --data-dir E:\\Apps\\pmm\\data
 
 Every file is checked against its SHA-256. A file that is already there is never written over: the right one is left as
 it is, a wrong one stops the copy of it and is reported. --check only looks. Run it with the worker's Python.
