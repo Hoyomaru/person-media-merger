@@ -1233,6 +1233,69 @@ fn t_moves_only_the_files_of_that_person() {
 }
 
 #[test]
+fn b_moves_the_marked_folders_of_one_person_at_once() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = mixed_folder(&mut app, "by-person");
+    let seen = |win: &TestAppWindow<SortScreen>| {
+        win.read(|w, cx| {
+            let b = w.by_person()?.read(cx);
+            let at = b.current().map(|f| f.title.clone());
+            Some((b.listed(), at, b.marked()))
+        })
+    };
+    // 山田 leads in 別 (d.jpg), 混在 (two of four) and 撮影 (a.jpg, b.jpg); 佐藤 in none
+    win.simulate_keystrokes("b");
+    win.draw();
+    let got = seen(&win).unwrap();
+    assert_eq!(got, (vec![(1, 3)], Some("別".into()), vec![]));
+    // nothing is marked: Enter moves nothing, and 1 is not heard by the screen below
+    win.simulate_keystrokes("enter 1");
+    app.run_until_parked();
+    assert!(note(&app, &s).starts_with("移すフォルダに Space で印"));
+    assert_eq!(names_in(&t, "人物別\\山田"), [""; 0]);
+
+    // A: not 混在, which has a file that looks like 佐藤
+    win.simulate_keystrokes("a");
+    assert_eq!(seen(&win).unwrap().2, ["別", "撮影"]);
+    win.simulate_keystrokes("a");
+    assert_eq!(seen(&win).unwrap().2, [""; 0]);
+    win.simulate_keystrokes("a down down space");
+    win.draw();
+    let got = seen(&win).unwrap();
+    assert_eq!((got.1.as_deref(), got.2.len()), (Some("混在"), 3));
+    win.simulate_keystrokes("space enter");
+    app.run_until_parked();
+    assert_eq!(
+        names_in(&t, "人物別\\山田"),
+        ["a.jpg", "a.jpg.xmp", "b.jpg", "d.jpg"]
+    );
+    // the box stays for the rest, unmarked
+    let got = seen(&win).unwrap();
+    assert_eq!(got, (vec![(1, 1)], Some("混在".into()), vec![]));
+
+    // both folders come back with one Ctrl+Z
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert_eq!(names_in(&t, "人物別\\山田"), [""; 0]);
+    assert!(t.nas().join("Pre\\別\\d.jpg").is_file());
+    assert_eq!(seen(&win).unwrap().0, [(1, 3)]);
+
+    // only his files of the mixed one: with T it has nobody else's any more
+    win.simulate_keystrokes("t a");
+    assert_eq!(seen(&win).unwrap().2.len(), 3);
+    win.simulate_keystrokes("enter");
+    app.run_until_parked();
+    assert_eq!(names_in(&t, "人物別\\山田").len(), 6);
+    assert_eq!(names_in(&t, "Pre\\混在"), ["r.jpg", "s.jpg"]);
+    // 佐藤's turn; Esc gives the keys back to the tree
+    assert_eq!(seen(&win).unwrap().0, [(2, 1)]);
+    win.simulate_keystrokes("escape");
+    assert!(seen(&win).is_none());
+    win.simulate_keystrokes("j");
+    assert_eq!(sort_folder(&win).as_deref(), Some("混在"));
+}
+
+#[test]
 fn e_chooses_files_with_the_keys() {
     let mut app = TestApp::new();
     let (t, _s, mut win) = mixed_folder(&mut app, "sort-choose");

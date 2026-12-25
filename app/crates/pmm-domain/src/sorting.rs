@@ -141,6 +141,24 @@ pub struct PlaceFolder {
     pub has_candidate: bool,
 }
 
+/// A folder to sort whose first candidate is the person of a [`PersonFolders`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FolderOf {
+    pub key: Key,
+    /// the folder under its place, as the disk spells it (the place's name for the place itself)
+    pub title: String,
+    /// its own files, without those passed over
+    pub files: Vec<i64>,
+    pub cand: Cand<i64>,
+}
+
+/// The folders to sort that seem to be one person's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PersonFolders {
+    pub person: i64,
+    pub folders: Vec<FolderOf>,
+}
+
 impl SortIndex {
     pub fn load(conn: &Connection, settings: &Settings) -> rusqlite::Result<SortIndex> {
         let roots_of = |kind: RootKind| -> Vec<String> {
@@ -428,6 +446,67 @@ impl SortIndex {
                 })
             })
             .collect()
+    }
+
+    /// The folders with a candidate, by their first one (who has a folder to move to): the person of the most folders
+    /// first, then by name.
+    pub fn by_person(&self) -> Vec<PersonFolders> {
+        let Some(lookup) = self.lookup else {
+            return Vec::new();
+        };
+        let mut all: HashMap<i64, Vec<FolderOf>> = HashMap::new();
+        for f in self.place_folders().into_iter().filter(|f| f.has_candidate) {
+            let mut files = self.direct[&f.key].clone();
+            files.retain(|id| !self.skipped.contains(id));
+            let Some(cand) = judge(&files, &self.best, &self.same, &lookup)
+                .cands
+                .into_iter()
+                .next()
+            else {
+                continue;
+            };
+            let title = if f.rel.is_empty() {
+                f.place.0.clone()
+            } else {
+                f.rel
+            };
+            all.entry(cand.person).or_default().push(FolderOf {
+                key: f.key,
+                title,
+                files,
+                cand,
+            });
+        }
+        let name = |id: i64| self.persons.get(&id).map_or("", |p| p.name.as_str());
+        let has_home = |id: &i64| self.persons.get(id).is_some_and(|p| p.dest.is_some());
+        let mut out: Vec<PersonFolders> = all
+            .into_iter()
+            .filter(|(person, _)| has_home(person))
+            .map(|(person, folders)| PersonFolders { person, folders })
+            .collect();
+        out.sort_by(|a, b| {
+            let by_folders = b.folders.len().cmp(&a.folders.len());
+            by_folders
+                .then_with(|| name(a.person).cmp(name(b.person)))
+                .then(a.person.cmp(&b.person))
+        });
+        out
+    }
+
+    /// Of `files`, those a move to `person` takes: with or without the ones without a face, and all of them or only
+    /// those that count for the person.
+    pub fn takes(&self, files: &[i64], person: i64, faceless: bool, only: bool) -> Vec<i64> {
+        let mut files = files.to_vec();
+        files.retain(|f| (faceless || self.has_face(*f)) && (!only || self.is_of(*f, person)));
+        files
+    }
+
+    /// How many of `files` look like someone other than `person`, and how many like nobody.
+    pub fn not_theirs(&self, files: &[i64], person: i64) -> (usize, usize) {
+        let odd = files.iter().filter(|f| !self.is_of(**f, person));
+        let (others, rest): (Vec<i64>, Vec<i64>) =
+            odd.partition(|f| self.looks_like(**f).is_some());
+        (others.len(), rest.len())
     }
 
     /// The view of the files directly in folder `key` (the sorting screen's), titled `title`.
