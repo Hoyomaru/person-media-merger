@@ -131,9 +131,24 @@ pub fn join(root_path: &str, rel: &str) -> String {
     format!("{base}\\{rel}")
 }
 
+/// The path under a root of `name` in the folder `rel` (empty: the root itself).
+pub fn below(rel: &str, name: &str) -> String {
+    if rel.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{rel}\\{name}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_right_in_the_root_has_nothing_before_it() {
+        assert_eq!(below("", "山田"), "山田");
+        assert_eq!(below("女優", "山田"), "女優\\山田");
+    }
 
     #[test]
     fn normpath_matches_ntpath() {

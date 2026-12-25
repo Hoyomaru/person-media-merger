@@ -513,6 +513,7 @@ pub fn undo_merge(
 ) -> Result<(UndoReport, Vec<i64>), UndoError> {
     let away = merged_by(conn, settings, batch)?;
     let report = pmm_fs::undo(conn, settings, batch)?;
+    link_again(conn)?;
     // a folder the move made may stay (something came into it since); what moved must all be back
     if report.stopped || report.failed.iter().any(|f| f.action != Action::Mkdir) {
         return Ok((report, Vec::new()));
@@ -566,7 +567,78 @@ pub fn recover(conn: &mut Connection, settings: &Settings) -> rusqlite::Result<V
             part(conn, settings, batch, away)?;
         }
     }
+    link_again(conn)?;
     Ok(unsure)
+}
+
+// ----- a new person where a merged-away one was -----
+
+/// `meta` keys: the operation that made a folder again where a merged-away person's was -> whose it was.
+const FORMER: &str = "former_person:";
+
+/// The folder `folder`, made again by the operation `batch` for a new person, lets go of the merged-away person who
+/// had it before: else the new person's files would be those of the person they were merged into. Whose it was is
+/// kept, for when `batch` is undone ([`link_again`]).
+pub fn leave_merged(conn: &mut Connection, folder: i64, batch: i64) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let former: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT d.person_id, d.is_primary FROM folders d JOIN persons p ON p.id = d.person_id \
+             WHERE d.id = ?1 AND p.merged_into IS NOT NULL",
+            [folder],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((person, primary)) = former {
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![
+                format!("{FORMER}{batch}"),
+                format!("{folder} {person} {primary}")
+            ],
+        )?;
+        tx.execute(
+            "UPDATE folders SET person_id = NULL, is_primary = 0 WHERE id = ?1",
+            [folder],
+        )?;
+        pmm_db::bump_data_version(&tx)?;
+    }
+    tx.commit()
+}
+
+/// Gives the folders of [`leave_merged`] back to the merged-away person once the operation that made them again is
+/// undone and they are gone: undoing the merge looks for them there.
+fn link_again(conn: &mut Connection) -> rusqlite::Result<()> {
+    let kept: Vec<(String, String)> = conn
+        .prepare("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1")?
+        .query_map([FORMER], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (key, value) in kept {
+        let batch = key[FORMER.len()..].parse::<i64>();
+        let ids: Vec<i64> = value.split(' ').filter_map(|v| v.parse().ok()).collect();
+        let (Ok(batch), &[folder, person, primary]) = (batch, ids.as_slice()) else {
+            continue;
+        };
+        pmm_fs::write(conn, |tx| {
+            let undone: bool = tx.query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM move_log WHERE batch = ?1 \
+                     AND (state IN ('planned', 'done') OR state = 'undo_failed' AND error = ?2)) \
+                 AND NOT EXISTS (SELECT 1 FROM folders WHERE id = ?3 AND present = 1)",
+                params![batch, UNDOING, folder],
+                |r| r.get(0),
+            )?;
+            if undone {
+                tx.execute(
+                    "UPDATE folders SET person_id = ?2, is_primary = ?3 WHERE id = ?1",
+                    [folder, person, primary],
+                )?;
+                tx.execute("DELETE FROM meta WHERE key = ?1", [&key])?;
+                pmm_db::bump_data_version(tx)?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 // ----- taking files out -----
