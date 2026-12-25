@@ -1,7 +1,12 @@
 .venv/
 # the owner's copy of the models (scripts/copy_models.py, the gpu tests); too large and not ours to publish
 /models/
+# a data_dir made here by mistake: the database, the settings, the pictures of faces (init refuses to)
+/data/
+/pmm.toml
 *.sqlite
+*.sqlite-shm
+*.sqlite-wal
 __pycache__/
 .pytest_cache/
 *.egg-info/

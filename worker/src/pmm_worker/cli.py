@@ -329,8 +329,11 @@ def _load_config(data_dir: Path, given: Path | None) -> dict[str, Any]:
             raise WorkerError(ExitCode.BAD_ARGS, "config", "設定ファイルがありません", f"no config at {path}")
         return {}
     try:
-        with path.open("rb") as f:
-            return tomllib.load(f)
+        return tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except UnicodeDecodeError as e:
+        raise WorkerError(
+            ExitCode.BAD_ARGS, "config", "設定ファイルは文字コードを UTF-8 にして保存してください", f"{path}: {e}"
+        ) from e
     except tomllib.TOMLDecodeError as e:
         raise WorkerError(ExitCode.BAD_ARGS, "config", "設定ファイルを読めません", f"{path}: {e}") from e
 

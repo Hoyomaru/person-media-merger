@@ -149,7 +149,12 @@ def test_missing_data_dir_db_or_config_is_exit_4(protocol, tmp_path, data_dir):
     assert code == 4
     (data_dir / "pmm.toml").write_text("not = [toml", encoding="utf-8")
     assert run_worker(protocol, "ping", "--data-dir", data_dir)[0] == 4
-    (data_dir / "pmm.toml").write_text("[[roots]]\nname = 'pre'\n", encoding="utf-8")
+    # Japanese in it, saved as an old Notepad would: in Shift-JIS, which is refused, and in UTF-8 with a BOM
+    text = "[[roots]]\nname = '人物別'\n"
+    (data_dir / "pmm.toml").write_text(text, encoding="cp932")
+    code, lines, _ = run_worker(protocol, "ping", "--data-dir", data_dir)
+    assert code == 4 and "UTF-8" in lines[-2]["message"]
+    (data_dir / "pmm.toml").write_text(text, encoding="utf-8-sig")
     assert run_worker(protocol, "ping", "--data-dir", data_dir)[0] == 0
 
 

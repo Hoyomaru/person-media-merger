@@ -1,4 +1,4 @@
-"""Copy the new models' files (docs/models.md) into the folder analysis reads them from:
+"""Copy the models' files (docs/models.md) into the folder analysis reads them from:
 [analysis] models_dir of <data-dir>\\pmm.toml, or <data-dir>\\models.
 
     worker\\.venv\\Scripts\\python scripts\\copy_models.py --data-dir D:\\Apps\\pmm\\data
@@ -21,6 +21,8 @@ from pmm_worker.errors import WorkerError
 # the owner's copy of the models, kept in the repository folder but not in git (.gitignore); the gpu tests use it too
 SOURCE = Path(__file__).resolve().parents[1] / "models"
 FILES = {
+    r"insightface\models\buffalo_l\det_10g.onnx": "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91",
+    r"insightface\models\buffalo_l\1k3d68.onnx": "df5c06b8a0c12e422b2ed8947b8869faa4105387f199c477af038aa01f9a45cc",
     r"adaface-vitb-kprpe-wf12m\model.onnx": "1b697f85195deced9ea08e9f6e71d171aaf37527aee739b2ea70f8f0cf9254d7",
     r"siglip2-base\model.onnx": "c0573e3f4140c3a7c4e9cc5912bd6b26a033b46a6a8e8af26cbea262b163bcad",
     r"dinov3-base\model.onnx": "0d68aa8f33d21a5616a468239dbe80608abe53619a2663f05e269785eaceb746",
@@ -91,7 +93,7 @@ def copy_models(source: Path, models_dir: Path, files: dict[str, str], check: bo
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="新しいモデルのファイルを、解析が読む場所へ写す")
+    p = argparse.ArgumentParser(description="モデルのファイルを、解析が読む場所へ写す")
     p.add_argument("--data-dir", type=Path, required=True, help="pmm.sqlite と pmm.toml のあるフォルダ")
     p.add_argument("--source", type=Path, default=SOURCE, help=f"写し元（既定は {SOURCE}）")
     p.add_argument("--check", action="store_true", help="あるかどうかと SHA-256 を確かめるだけ（何も書かない）")

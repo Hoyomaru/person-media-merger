@@ -1,7 +1,8 @@
 """`init --data-dir <empty folder> --person-root <folder> [--unsorted-root <folder>]` (M5 plan 5.3): a new data_dir with
 an empty database and a pmm.toml that names the roots. Nothing is read from the roots; the app's scan does that.
 
-The folder must be empty, so an existing data_dir can never be written over.
+The folder must be empty, so an existing data_dir can never be written over; and not in a git repository, which would
+take in the database and the pictures of faces.
 """
 
 import json
@@ -41,6 +42,10 @@ def init(data_dir: Path, person_root: Path, unsorted_root: Path | None, args_jso
     if any(data_dir.iterdir()):
         raise _bad("新しい data_dir は空のフォルダにしてください（今あるものに書かないように止めました）", str(data_dir))
     data_dir = data_dir.resolve()
+    if any((d / ".git").exists() for d in (data_dir, *data_dir.parents)):
+        raise _bad(
+            "data_dir は git のリポジトリの外に作ってください（DB や顔の画像が git に入らないように止めました）", str(data_dir)
+        )
     roots = [(PERSON_ROOT, "person", person_root)]
     if unsorted_root is not None:
         roots.append((UNSORTED_ROOT, "unsorted", unsorted_root))

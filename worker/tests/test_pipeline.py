@@ -507,6 +507,20 @@ def test_broken_media_marked_error_and_run_continues(env):
     assert (rep.done, rep.errors) == (0, 5)
 
 
+def test_only_the_picture_formats_of_the_settings_are_opened(env):
+    root, _, conn = env
+    im = Image.new("RGB", (32, 24), (10, 200, 30))
+    im.save(root / "really_a_png.jpg", format="PNG")
+    im.save(root / "two.jpg", format="MPO", save_all=True, append_images=[im])
+    im.save(root / "heif.heic", format="HEIF")
+    im.save(root / "avif.avif", format="AVIF")
+    im.save(root / "tiff.tif", format="TIFF")
+    im.save(root / "eps.jpg", format="EPS")
+    rep = scan_and_analyze(env)
+    assert (rep.done, rep.errors) == (5, 1)
+    assert "UnidentifiedImageError" in frow(conn, "eps.jpg")["analysis_error"]
+
+
 def test_oserror_keeps_pending_and_counts_retry(env, monkeypatch):
     root, _, conn = env
     make_image(root / "a.jpg", (320, 240), seed=1)

@@ -87,6 +87,10 @@ POLL_S = 0.2
 DECODE_TIMEOUT_S = 600.0
 REREAD_S = 3.0
 
+# the formats of [media] image_exts, by content. Pillow would also try some thirty others (old ones, seldom looked
+# after) on a file that only calls itself .jpg. ("JPEG" also opens a JPEG with more pictures behind the first, MPO.)
+IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "HEIF", "AVIF", "TIFF")
+
 _TRANSIENT_ERRNOS = {
     errno.EIO,
     errno.ENOENT,
@@ -244,7 +248,7 @@ def _failed(exc: BaseException, what: str, t0: float) -> DecodeOut:
 def decode_image(job: DecodeJob) -> DecodeOut:
     t0 = time.perf_counter()
     try:
-        with Image.open(io.BytesIO(job.data)) as im:
+        with Image.open(io.BytesIO(job.data), formats=IMAGE_FORMATS) as im:
             upright = ImageOps.exif_transpose(im)
             rgb = np.asarray(upright.convert("RGB"))
         h, w = rgb.shape[:2]

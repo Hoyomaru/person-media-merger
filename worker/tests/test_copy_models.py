@@ -40,7 +40,7 @@ def files_in(d: Path) -> set[str]:
 
 def test_it_copies_what_analysis_needs(tmp_path):
     paths = probe.model_files(tmp_path)
-    assert {str(p.relative_to(tmp_path)) for name in ("face_kprpe", "siglip2", "dinov3") for p in paths[name]} == set(cm.FILES)
+    assert {str(p.relative_to(tmp_path)) for of_one in paths.values() for p in of_one} == set(cm.FILES)
 
 
 def test_copies_once_and_then_finds_them(made, capsys):

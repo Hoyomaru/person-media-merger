@@ -32,7 +32,13 @@ if ($Remove) {
 }
 
 if (-not $DataDir) { throw '-DataDir に data_dir（pmm.sqlite のあるフォルダ）を指定してください' }
-$DataDir = (Resolve-Path -LiteralPath $DataDir).Path
+# "...\data\" would escape the quote after it on a command line; "X:" alone means another folder than "X:\"
+function Get-ArgumentPath([string]$path) {
+  $p = $path.TrimEnd('\')
+  if ($p.EndsWith(':')) { return "$p\." }
+  return $p
+}
+$DataDir = Get-ArgumentPath (Resolve-Path -LiteralPath $DataDir).ProviderPath
 $project = Split-Path -Parent $PSScriptRoot
 $script = Join-Path $PSScriptRoot 'nightly_app.ps1'
 $pmm = Join-Path $project 'pmm.exe'  # an install made by scripts\install_app.ps1

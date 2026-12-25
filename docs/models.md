@@ -21,13 +21,15 @@
 
 | ファイル | 大きさ | 配布元（Hugging Face） | SHA-256 |
 |---|---|---|---|
+| `insightface\models\buffalo_l\det_10g.onnx` | 17 MB | InsightFace の `buffalo_l`（GitHub の `deepinsight/insightface`） | `5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91` |
+| `insightface\models\buffalo_l\1k3d68.onnx` | 144 MB | 同じ | `df5c06b8a0c12e422b2ed8947b8869faa4105387f199c477af038aa01f9a45cc` |
 | `adaface-vitb-kprpe-wf12m\model.onnx` | 462 MB | `minchul/cvlface_adaface_vit_base_kprpe_webface12m` を手元で ONNX に変換 | `1b697f85195deced9ea08e9f6e71d171aaf37527aee739b2ea70f8f0cf9254d7` |
 | `siglip2-base\model.onnx` | 372 MB | `onnx-community/siglip2-base-patch16-224-ONNX` の `onnx/vision_model.onnx` | `c0573e3f4140c3a7c4e9cc5912bd6b26a033b46a6a8e8af26cbea262b163bcad` |
 | `dinov3-base\model.onnx` | 0.1 MB | `onnx-community/dinov3-vitb16-pretrain-lvd1689m-ONNX` の `onnx/model.onnx` | `0d68aa8f33d21a5616a468239dbe80608abe53619a2663f05e269785eaceb746` |
 | `dinov3-base\model.onnx_data` | 343 MB | 同じ（上のファイルと同じフォルダに要る） | `6f292af27497d258257d256bf5eee4151edb67d92f586196beaa182767060353` |
 
-この 4 つの SHA-256 は `scripts/copy_models.py` にも書いてあります。モデルを替えるときは両方を直します。
+この 6 つの SHA-256 は `scripts/copy_models.py` にも書いてあります。モデルを替えるときは両方を直します。
 
-InsightFace の buffalo_l は、`insightface\models\buffalo_l` に `det_10g.onnx` と `1k3d68.onnx` を置きます。`copy_models.py` は、これは写しません。
+ファイルが足りないとき、ワーカーは止まって知らせます。自動でダウンロードすることはありません。
 
 モデルのファイルはリポジトリに入れません。それぞれの配布元の条件に従ってください（buffalo_l は非商用の研究目的に限られます）。
