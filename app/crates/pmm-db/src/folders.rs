@@ -73,6 +73,15 @@ pub fn categories(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> 
         .collect()
 }
 
+/// The present `group` folders, as (root, rel_dir), by root and path: files to sort can go there too.
+pub fn groups(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT root, rel_dir FROM folders WHERE present = 1 AND role = 'group' ORDER BY root, rel_dir",
+    )?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
 /// The id of the present folder at (`root`, `rel_dir`), if there is one.
 pub fn id_of(conn: &Connection, root: &str, rel_dir: &str) -> rusqlite::Result<Option<i64>> {
     use rusqlite::OptionalExtension;

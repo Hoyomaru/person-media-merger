@@ -1640,6 +1640,59 @@ fn d_says_the_files_are_not_a_candidates_and_ctrl_z_takes_it_back() {
 }
 
 #[test]
+fn files_go_to_a_group_found_by_name_and_come_back() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = sort_screen_with(&mut app, "sort-group", |t, parts| {
+        std::fs::create_dir_all(t.nas().join("人物別\\女優\\二人組")).unwrap();
+        parts
+            .db
+            .execute_batch(
+                "INSERT INTO folders (root, rel_dir, role, role_source) VALUES ('人物別', '女優\\二人組', 'group', 'owner');",
+            )
+            .unwrap();
+    });
+    win.simulate_keystrokes("j /");
+    assert_eq!(
+        picker_labels(&win).unwrap(),
+        ["山田", "二人組（グループ　人物別\\女優）"]
+    );
+    win.simulate_input("二人");
+    win.simulate_keystrokes("enter");
+    app.run_until_parked();
+    assert_eq!(names_in(&t, "人物別\\女優\\二人組"), ["d.jpg"]);
+    let said = note(&app, &s);
+    assert!(
+        said.starts_with("グループ「二人組」 へ 1 件移しました"),
+        "{said}"
+    );
+    // it stays a group, is nobody's, and nothing of it is left to sort
+    assert_eq!(
+        folder_row(&s, &app, "女優\\二人組"),
+        ("group".into(), "owner".into(), 0, None)
+    );
+    assert_eq!(
+        app.read(|cx| s.read(cx).index.rel_path(4).map(str::to_owned)),
+        None
+    );
+    win.simulate_keystrokes("ctrl-z");
+    app.run_until_parked();
+    assert_eq!(names_in(&t, "人物別\\女優\\二人組"), [""; 0]);
+    assert_eq!(names_in(&t, "Pre\\別"), ["d.jpg"]);
+
+    // renamed in Explorer meanwhile: not made again under the old name
+    std::fs::rename(
+        t.nas().join("人物別\\女優\\二人組"),
+        t.nas().join("人物別\\女優\\三人組"),
+    )
+    .unwrap();
+    win.update(|w, _, cx| w.open_folder(&("Pre".into(), "別".into()), cx));
+    win.simulate_keystrokes("/ down enter");
+    app.run_until_parked();
+    assert!(note(&app, &s).contains("見つかりません"));
+    assert_eq!(names_in(&t, "Pre\\別"), ["d.jpg"]);
+}
+
+#[test]
 fn a_file_that_could_not_be_analysed_says_why_and_can_be_analysed_again() {
     let mut app = TestApp::new();
     let (t, s, mut win) = sort_screen_with(&mut app, "sort-failed", |t, parts| {
