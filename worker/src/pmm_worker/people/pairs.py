@@ -52,24 +52,22 @@ def person_pairs(
     review_threshold: float,
     use_gpu: bool = True,
 ) -> list[Pair]:
-    """The pairs of persons that may be one person, best first: those whose faces come among each other's `knn_k`
-    nearest, scored by `pair_score`, at least `review_threshold`, never a pair in `different` (lower id first), and
+    """The pairs of persons that may be one person, best first: those with two faces at least `review_threshold` alike
+    among each other's `knn_k` nearest (a pair without them cannot score that much), scored by `pair_score`, at least
+    `review_threshold`, never a pair in `different` (lower id first), and
     at most `partners` pairs a person (taken best first)."""
     units = [u for u in units if len(u.face_ids)]
     if len(units) < 2:
         return []
     vecs = np.concatenate([u.vecs for u in units]).astype(np.float32)
     owner = np.concatenate([np.full(len(u.face_ids), i, np.int64) for i, u in enumerate(units)])
-    _, idx = top_k(vecs, vecs, min(knn_k, len(vecs)), use_gpu)
-    cands: set[tuple[int, int]] = set()
-    for qi, row in enumerate(idx):
-        for t in row.tolist():
-            if t < 0 or owner[t] == owner[qi]:
-                continue
-            ua, ub = int(owner[qi]), int(owner[t])
-            cands.add((min(ua, ub), max(ua, ub)))
+    sims, idx = top_k(vecs, vecs, min(knn_k, len(vecs)), use_gpu)
+    # a little below: the search and pair_score sum in another order
+    row, col = np.nonzero((idx >= 0) & (sims >= review_threshold - 1e-4))
+    ours, theirs = owner[row], owner[idx[row, col]]
+    two = np.stack([np.minimum(ours, theirs), np.maximum(ours, theirs)], axis=1)[ours != theirs]
     scored = []
-    for ia, ib in cands:
+    for ia, ib in np.unique(two, axis=0).tolist():
         ua, ub = units[ia], units[ib]
         if (min(ua.person, ub.person), max(ua.person, ub.person)) in different:
             continue

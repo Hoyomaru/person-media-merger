@@ -235,7 +235,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `analyze [--file-ids <JSON>\|-] [--limit N] [--retry-errors]` | `analysis_state='pending'` を解析。中身が壊れているなどで解析できないファイルは `error` にして理由（`analysis_error`）を残し、中身が変わるまで読み直さない（読めない動画は、共有が一瞬切れただけのことがあるので、少し待って 1 回だけ読み直してから決める）。1 ファイルの復号は 10 分で打ち切り、3 回続けば `error` にする（そのあいだにほかのファイルも読めなかったときは、NAS が答えないのかもしれないので数えない）。`--retry-errors` を付けると、それも `pending` に戻して解析する | files, NAS | files（解析の列）, frames, faces, frame_vecs, face_vecs, feature_shards, thumbs/ |
 | `folder-stats` | 人物別ルートのフォルダの統計と、役割の推定（下記）。顔の特徴は `meta.face_model` のもの（`match-people` も同じ） | files, faces, face_vecs, 顔のシャード, folders | folders（統計と推定の列）, worker_runs |
 | `match-people [--what pre,pairs,outliers] [--scene]` | 既定は全部。`pre`: 振り分ける側のファイルの候補（`match_candidates`。`--scene` を付けると、比べられる顔のないファイルに場面の似ている人物も出す）、`pairs`: 統合候補、`outliers`: 混入候補。丸ごと作り直す。`verdicts` の別人・not_member の組は出さない | files, faces, face_vecs, frame_vecs, シャード, folders, persons, verdicts | 上の 3 表, person_reps, worker_runs |
-| `framegrab [--limit N]` | 切り抜きの粗探索（DINOv3）＋精査 | files, frames, frame_vecs, DINOv3 のシャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
+| `framegrab [--limit N]` | 切り抜きの粗探索（DINOv3）＋精査。見つかったあとで画像が別の写真に上書きされたら、もう一度調べて `open` の行を置き換える（持ち主が決めた行は残す） | files, frames, frame_vecs, DINOv3 のシャード, NAS | framegrab_matches, framegrab_checked, thumbs/framegrab/ |
 | `thumbs --file-ids <JSON>\|-` | 未解析のファイルのサムネだけを作る（CPU）。あるサムネは置き換えない（解析が作った動画の 3×3 は顔の切り抜きの元なので、ほかのコマで作り直さない） | NAS | thumbs/ |
 | `crops --face-ids <JSON>\|- [--size 160]` | 顔の切り抜きを `data_dir/crops/<id//1000>/<id>_<size>.jpg` に作る（元のファイルから）。解析済みのファイルの顔だけ（変わったファイルの顔は位置がわからないので `failed`）。解析し直したファイルの前の顔の切り抜きは `analyze` が消す（顔の id は使い回されるので、残すと別の顔が出るため） | faces, NAS | crops/ |
 | `serve` | 常駐して stdin の要求に答える（4.5 節） | files, faces, face_vecs, 顔のシャード, persons, folders | なし |
@@ -316,7 +316,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 | `status` | – | `model:"gpu"\|"cpu"\|"unloaded"`, `index_rows`, `index_data_version` |
 | `shutdown` | – | 終了 |
 
-- 顔の索引は最初の `search` で作り、`meta.data_version` が変わったら作り直す（顔のモデル・顔の数・解析済みのファイルが変わったときも。解析と走査は `data_version` を上げないため）
+- 顔の索引は最初の `search` で作り、顔のモデル・顔の数・解析済みのファイルが変わったら作り直す。`meta.data_version` だけが変わったとき（移動や統合）は、どの人物の顔かだけを読み直す
 - 600 秒要求がなければモデルを手放す。GPU コマンドが始まるときは Rust が先に `serve` を止める（`{"t":"cancel"}`。それより前に送った要求には答えてから終わる）。`serve` は GPU の枠に入るが作業の一覧には出ない。GPU の作業が動いているか待っている間は起こさず、枠が空いたあとの次の検索で起こし直す（`pmm-worker-client` の `Queue::server`）
 - 落とされたファイルは Rust がアプリの一時フォルダ（data_dir の `search_tmp`）にコピーしてから渡し、応答のあとで消す（一時ファイル。持ち主の写真ではない）
 

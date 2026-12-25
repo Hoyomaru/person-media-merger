@@ -68,7 +68,7 @@ from PIL import Image, ImageOps
 from pmm_worker import db
 from pmm_worker.analysis.features import face_quality
 from pmm_worker.analysis.store import FeatureStore
-from pmm_worker.analysis.thumbs import drop_crops, image_thumb_jpeg, video_grid_jpeg, write_thumb
+from pmm_worker.analysis.thumbs import drop_crops, image_thumb_jpeg, thumb_path, video_grid_jpeg, write_thumb
 from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
 from pmm_worker.fs.fingerprint import image_fp_from_bytes, video_fp
 from pmm_worker.media.frames import iter_keyframes, probe_video, remove_letterbox, sample_times
@@ -818,6 +818,8 @@ class _Writer:
         self.conn.commit()
         with suppress(OSError):  # one in use stays until a new face takes its id
             drop_crops(self.data_dir, old)
+        with suppress(OSError):  # it shows what was there before; `thumbs` makes one of what is, if it can
+            thumb_path(self.data_dir, file_id).unlink(missing_ok=True)
 
     def _write_ok(self, r: _Result) -> None:
         conn, job, out = self.conn, r.job, r.decoded

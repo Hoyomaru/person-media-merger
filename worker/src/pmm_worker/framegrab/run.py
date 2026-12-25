@@ -134,6 +134,8 @@ def _transaction(conn: sqlite3.Connection, image_id: int, fp: str | None) -> Ite
         row = conn.execute("SELECT present, analysis_state, fp FROM files WHERE id = ?", (image_id,)).fetchone()
         if row is None or (row[0], row[1], row[2]) != (1, "done", fp):
             raise Changed
+        # what was found for the picture that was there before (coarse.TO_CHECK); what the owner decided stays
+        conn.execute("DELETE FROM framegrab_matches WHERE image_id = ? AND status = 'open'", (image_id,))
         yield
     except BaseException:
         conn.rollback()
@@ -190,8 +192,9 @@ def framegrab(
     report = Report()
     t0 = time.perf_counter()
     emit.phase("read", "動画のコマと特徴を読む", None)
-    frames = coarse.video_frames(conn, data_dir)
     images = coarse.pictures(conn, data_dir, coarse.images_to_check(conn))
+    # every frame of every video: only when there is an image to look for
+    frames = coarse.video_frames(conn, data_dir) if len(images) else images
     report.images = len(images)
     cancel.check()
     t1 = time.perf_counter()

@@ -16,12 +16,14 @@ from pmm_worker.people.faces import open_store, unit_rows
 KIND = "dinov3"
 
 # an image to check: present, analysed, with its picture's vector, not matched yet and not checked with DINOv3 as it is
-# now (the old pmm's checks are 'dino': checked again, M4 plan)
+# now (the old pmm's checks are 'dino': checked again, M4 plan). A match of an image overwritten since (it was checked
+# with another fp) says nothing about the one there now
 TO_CHECK = (
     "SELECT f.id FROM files f JOIN frames p ON p.file_id = f.id AND p.idx = 0"
     " JOIN frame_vecs v ON v.frame_id = p.id AND v.kind = 'dinov3'"
     " WHERE f.kind = 'image' AND f.present = 1 AND f.analysis_state = 'done'"
-    " AND NOT EXISTS (SELECT 1 FROM framegrab_matches m WHERE m.image_id = f.id)"
+    " AND (NOT EXISTS (SELECT 1 FROM framegrab_matches m WHERE m.image_id = f.id)"
+    "  OR EXISTS (SELECT 1 FROM framegrab_checked c WHERE c.image_id = f.id AND c.fp IS NOT NULL AND c.fp IS NOT f.fp))"
     " AND NOT EXISTS (SELECT 1 FROM framegrab_checked c WHERE c.image_id = f.id AND c.kind = 'dinov3' AND c.fp IS f.fp)"
     " ORDER BY f.id"
 )

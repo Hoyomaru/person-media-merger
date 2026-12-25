@@ -756,6 +756,33 @@ def test_cpu_search_is_exact():
     assert (few_i[:, 2:] == -1).all() and np.isneginf(few_s[:, 2:]).all()
 
 
+def test_a_few_queries_do_not_go_to_the_gpu(monkeypatch, capsys):
+    from pmm_worker import knn
+
+    def broken(*_a, **_k):
+        raise knn.GpuSearchUnavailable("no device")
+
+    monkeypatch.setattr(knn, "gpu_top_k", broken)
+    t = RNG.standard_normal((100, D)).astype(np.float32)
+    top_k(t[: knn.CPU_QUERIES], t, 3)
+    assert capsys.readouterr().err == ""
+    sims, idx = top_k(t, t, 3)
+    assert "no device" in capsys.readouterr().err
+    monkeypatch.setattr(knn, "CPU_SCORES", 700)  # 7 rows at a time
+    again = cpu_top_k(t, t, 3)
+    assert (again[1] == idx).all() and np.allclose(again[0], sims)
+
+
+def test_the_distances_are_scipys():
+    from scipy.spatial.distance import pdist
+
+    from pmm_worker.people import cluster
+
+    v = RNG.standard_normal((cluster._BLOCK + 40, 16)).astype(np.float32)
+    v[3] = v[7]
+    assert np.allclose(cluster.cosine_distances(v), pdist(v.astype(np.float64), "cosine"), atol=1e-12)
+
+
 def test_match_people_command(protocol, tmp_path, data_dir):
     people, pre = tmp_path / "people", tmp_path / "pre"
     (people / "A").mkdir(parents=True)

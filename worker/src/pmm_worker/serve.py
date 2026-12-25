@@ -22,7 +22,8 @@ GPU command starts (design doc 4.5), so the two never share the GPU.
 
 The index is every face (past the floor) of the analysed files, with the vectors of `meta.face_model`; a file of a
 person's folders counts for that person as match-people has it. It is made by the first search and made again when
-`meta.data_version`, the face model, or the faces and files there are change.
+the face model, or the faces and files there are change; when only `meta.data_version` does (a move, a merge), just
+whose the faces are is read again.
 
 Nothing is written: not to the DB, not under data_dir. The given file is only read; the app copied it to a
 temporary folder of its own and deletes it after the reply.
@@ -37,7 +38,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -119,6 +120,16 @@ class Index:
 
     def __len__(self) -> int:
         return len(self.face_ids)
+
+
+def index_again(old: Index, conn: sqlite3.Connection, settings: Settings, key: tuple[Any, ...]) -> Index:
+    """`old`, after files were moved or persons merged (data_version alone went up): the faces and their vectors are the
+    same, only whose they are is read again."""
+    from pmm_worker.match_people import file_persons
+
+    owners = file_persons(conn, settings)
+    persons = np.array([owners.get(f, -1) for f in old.file_ids.tolist()], np.int64)
+    return replace(old, key=key, data_version=int(key[0]), persons=persons)
 
 
 def _index_key(conn: sqlite3.Connection) -> tuple[Any, ...]:
@@ -405,7 +416,10 @@ class Server:
         key = _index_key(self.conn)
         if self._index is None or self._index.key != key:
             t0 = time.monotonic()
-            self._index = build_index(self.conn, self.settings, self.data_dir, key)
+            if self._index is not None and self._index.key[1:] == key[1:]:
+                self._index = index_again(self._index, self.conn, self.settings, key)
+            else:
+                self._index = build_index(self.conn, self.settings, self.data_dir, key)
             print(f"serve: index of {len(self._index)} faces in {time.monotonic() - t0:.1f} s", file=sys.stderr)
         return self._index
 
