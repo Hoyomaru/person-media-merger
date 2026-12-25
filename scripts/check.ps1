@@ -1,6 +1,6 @@
 ﻿#Requires -Version 7
 # The checks to pass before pushing: ruff; then, side by side, cargo fmt, clippy and test for the Rust workspace in
-# app/, and worker/'s tests that need no GPU (about 30 s once app/target is built).
+# app/, and worker/'s tests that need no GPU (under a minute once app/target is built).
 #   pwsh -File scripts\check.ps1
 # The pre-push hook (.githooks/pre-push, turned on by scripts\setup_env.ps1) runs this and stops the push if it fails.
 $ErrorActionPreference = "Stop"
