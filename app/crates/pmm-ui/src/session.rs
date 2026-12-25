@@ -1162,11 +1162,7 @@ impl Session {
         name: String,
         cx: &mut Context<Self>,
     ) {
-        let rel = if parent.is_empty() {
-            name
-        } else {
-            format!("{parent}\\{name}")
-        };
+        let rel = pmm_core::paths::below(&parent, &name);
         self.move_files(files, Target::New { root, rel }, cx);
     }
 
@@ -1307,7 +1303,7 @@ impl Session {
                     let plan = people::plan_take_out(&conn, &settings, files, to)?;
                     let made = match to {
                         TakeOut::New { root, parent, name } => {
-                            Some((root.as_str(), pmm_core::paths::join(parent, name)))
+                            Some((root.as_str(), pmm_core::paths::below(parent, name)))
                         }
                         _ => None,
                     };
@@ -1768,7 +1764,7 @@ fn run_files(
     let moved = media.len() - media_failed;
     let after = new
         .filter(|_| moved > 0)
-        .map(|(root, rel)| make_person(conn, root, rel));
+        .map(|(root, rel)| make_person(conn, root, rel, report.batch));
     Ok(Moved::Done {
         moved,
         media_failed,
@@ -1788,11 +1784,19 @@ enum Target {
     },
 }
 
-/// The new folder (`root`, `rel`), made by the move, becomes a person's folder and gets its person.
-fn make_person(conn: &mut Connection, root: &str, rel: &str) -> Result<(), String> {
+/// The new folder (`root`, `rel`), made by the move `batch`, becomes a person's folder and gets its person.
+fn make_person(
+    conn: &mut Connection,
+    root: &str,
+    rel: &str,
+    batch: Option<i64>,
+) -> Result<(), String> {
     let id = pmm_db::folders::id_of(conn, root, rel)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "作ったフォルダが記録にありません".to_owned())?;
+    if let Some(batch) = batch {
+        people::leave_merged(conn, id, batch).map_err(|e| e.to_string())?;
+    }
     pmm_db::folders::set_role(conn, id, "person").map_err(|e| e.to_string())?;
     pmm_domain::persons::sync_persons(conn).map_err(|e| e.to_string())?;
     Ok(())

@@ -18,6 +18,8 @@ CREATE TABLE meta (
 --       video_fp_settings (JSON: the [analysis] settings the video fingerprints were taken with; written by scan),
 --       face_model ('face_kprpe': whose face vectors the candidates are made from. Vectors of two models cannot be
 --       compared; a database with another value is refused by pmm-worker),
+--       former_person:<batch> ('folder person is_primary': the operation made a new person's folder where this
+--       merged-away person's was; given back when it is undone, and then removed),
 --       demo (this is pmm-worker demo's made-up data: serve finds the drawn faces without the models)
 
 -- ===== the analysis core (compatible with the old pmm; ids are carried over as they are) =====

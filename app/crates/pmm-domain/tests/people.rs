@@ -538,6 +538,60 @@ fn files_are_taken_out_to_a_person_a_new_one_or_the_sorting_root() {
 }
 
 #[test]
+fn a_new_person_where_a_merged_one_was_is_someone_else_until_it_is_undone() {
+    let mut env = Env::new();
+    two(&env);
+    let a = env.file(r"p\g1\Alice\a.jpg");
+    env.file(r"p\g1\Alice\keep.jpg");
+    env.file(r"p\g2\Bob\b.jpg");
+    env.scan();
+    let (tree, rows) = (env.tree(), env.rows());
+    let merged = env.merge(1, 2).batch.unwrap();
+    let (tree_merged, rows_merged) = (env.tree(), env.rows());
+
+    let to = TakeOut::New {
+        root: "P".into(),
+        parent: "g2".into(),
+        name: "Bob".into(),
+    };
+    let plan = people::plan_take_out(&env.conn, &env.settings, &[a], &to).unwrap();
+    let made = env.run(&plan, people::TAKE_OUT).batch.unwrap();
+    let folder = pmm_db::folders::id_of(&env.conn, "P", r"g2\Bob")
+        .unwrap()
+        .unwrap();
+    people::leave_merged(&mut env.conn, folder, made).unwrap();
+    pmm_db::folders::set_role(&mut env.conn, folder, "person").unwrap();
+    let sync = pmm_domain::persons::sync_persons(&mut env.conn).unwrap();
+    assert_eq!(sync.created, [(3, "Bob".to_owned())]);
+    assert_eq!(people::waiting(&env.conn).unwrap(), []);
+    // the merge cannot be undone before it
+    assert!(people::undo_merge(&mut env.conn, &env.settings, merged).is_err());
+
+    people::undo_merge(&mut env.conn, &env.settings, made).unwrap();
+    let without_the_new = |env: &Env| -> Vec<String> {
+        let rows = env.rows().into_iter();
+        rows.filter(|r| r != "person 3 Bob -").collect()
+    };
+    assert_eq!(
+        (env.tree(), without_the_new(&env)),
+        (tree_merged, rows_merged)
+    );
+    let (r, back) = people::undo_merge(&mut env.conn, &env.settings, merged).unwrap();
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    assert_eq!(back, [2]);
+    assert_eq!((env.tree(), without_the_new(&env)), (tree, rows));
+    let kept: i64 = env
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key LIKE 'former_person:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+#[test]
 fn a_persons_folder_renamed_outside_is_not_made_again() {
     let mut env = Env::new();
     two(&env);

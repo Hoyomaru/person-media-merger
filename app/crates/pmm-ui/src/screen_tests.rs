@@ -2041,6 +2041,15 @@ fn x_takes_the_chosen_files_out_and_ctrl_z_brings_them_back() {
     press(&mut app, &mut win, "ctrl-z");
     assert!(home.join("b.jpg").is_file() && !base.join("歌手\\新人").exists());
     assert_eq!(listed(&win).0, ["Sato", "山田"]);
+
+    // right in the root, which is a category here
+    click_files(&mut win, &[1]);
+    press(&mut app, &mut win, "x down enter");
+    win.simulate_input("新人");
+    press(&mut app, &mut win, "enter enter");
+    assert!(base.join("新人\\b.jpg").is_file());
+    assert_eq!(folder_row(&s, &app, "新人").0, "person");
+    assert_eq!(listed(&win).0, ["Sato", "山田", "新人"]);
 }
 
 #[test]
