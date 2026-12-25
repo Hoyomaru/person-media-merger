@@ -20,6 +20,7 @@ use rusqlite::Connection;
 
 use crate::nightly::{self, Nightly};
 use pmm_core::config::Settings;
+use pmm_domain::left::Left;
 use pmm_domain::people::{self, TakeOut};
 use pmm_domain::sorting::{SortIndex, View};
 use pmm_fs::{Plan, Report, plan_moves};
@@ -525,6 +526,8 @@ pub struct Session {
     pub dry_moves: bool,
     pub index: Arc<SortIndex>,
     pub data_version: i64,
+    /// what is left to decide about on the other screens
+    pub left: Arc<Left>,
     /// changes since the last finished `match-people` (`None`: no candidates yet)
     pub candidates_behind: Option<i64>,
     /// how the last nightly run went
@@ -605,6 +608,7 @@ impl Session {
     pub fn new(parts: Parts, cx: &mut Context<Self>) -> Self {
         let index = SortIndex::load(&parts.ro, &parts.settings);
         let data_version = pmm_db::data_version(&parts.ro).unwrap_or(0);
+        let left = Left::read(&parts.ro, &parts.settings).unwrap_or_default();
         let candidates_behind = pmm_db::reads::candidates_behind(&parts.ro).ok().flatten();
         let last_scan = last_scan(&parts.ro).ok().flatten();
         let scan_hours = hours_since(&parts.ro, last_scan.as_deref());
@@ -650,6 +654,7 @@ impl Session {
             dry_moves: parts.dry_moves,
             index: Arc::new(index),
             data_version,
+            left: Arc::new(left),
             candidates_behind,
             nightly,
             last_scan,
@@ -989,6 +994,16 @@ impl Session {
         self.ro_long.clone()
     }
 
+    /// How many pairs of 統合候補 are left, those passed over not counted.
+    pub fn pairs_left(&self) -> usize {
+        self.left.pairs.difference(&self.passed_pairs).count()
+    }
+
+    /// How many files of 混入候補 are left, those passed over not counted.
+    pub fn outliers_left(&self) -> usize {
+        self.left.outliers.difference(&self.passed).count()
+    }
+
     /// Whether a move really moves files: not with `--dry-moves`.
     pub fn moves_for_real(&self) -> bool {
         !self.dry_moves
@@ -1138,7 +1153,8 @@ impl Session {
             let scan = last_scan(&conn)?;
             let hours = hours_since(&conn, scan.as_deref());
             let index = SortIndex::load(&conn, &settings)?;
-            Ok::<_, rusqlite::Error>((index, v, behind, unsure, (scan, hours)))
+            let left = Left::read(&conn, &settings)?;
+            Ok::<_, rusqlite::Error>((index, left, v, behind, unsure, (scan, hours)))
         });
         cx.spawn(async move |this, cx| {
             let got = read.await;
@@ -1148,8 +1164,9 @@ impl Session {
                 }
                 s.reads_taken = nth;
                 match got {
-                    Ok((index, v, behind, unsure, (scan, hours))) => {
+                    Ok((index, left, v, behind, unsure, (scan, hours))) => {
                         s.index = Arc::new(index);
+                        s.left = Arc::new(left);
                         s.data_version = v;
                         s.candidates_behind = behind;
                         s.last_scan = scan;

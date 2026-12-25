@@ -453,8 +453,16 @@ mod tests {
         c
     }
 
+    /// Also: the numbers beside the screens' names count what the screens show.
     fn load(c: &Connection) -> Roster {
-        Roster::load(c, &Settings::from_toml(SETTINGS).unwrap()).unwrap()
+        let settings = Settings::from_toml(SETTINGS).unwrap();
+        let r = Roster::load(c, &settings).unwrap();
+        let left = crate::left::Left::read(c, &settings).unwrap();
+        assert_eq!(left.pairs, r.pairs.iter().map(Pair::key).collect());
+        let odd = r.people.iter().flat_map(|p| &p.files);
+        let odd = odd.filter(|f| f.outlier.is_some()).map(|f| f.id);
+        assert_eq!(left.outliers, odd.collect());
+        r
     }
 
     #[test]

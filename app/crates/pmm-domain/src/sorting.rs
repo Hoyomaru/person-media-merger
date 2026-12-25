@@ -500,6 +500,31 @@ impl SortIndex {
                 .is_some_and(|r| r.iter().any(|r| r.person == person))
     }
 
+    /// Whether the file counts for `person` as [`judge`] does: a face at least `mid`, or a same file; for a file
+    /// without a face, the scene.
+    pub fn is_of(&self, file: i64, person: i64) -> bool {
+        self.looks_like(file) == Some(person)
+            || self.same.get(&file).is_some_and(|p| p.contains(&person))
+            || (!self.has_face(file)
+                && self
+                    .scenes
+                    .get(&file)
+                    .and_then(|r| r.first())
+                    .is_some_and(|r| r.person == person))
+    }
+
+    /// The person the file's face is alike enough (`mid`) to.
+    pub fn looks_like(&self, file: i64) -> Option<i64> {
+        let mid = self.lookup?.mid;
+        let row = self.best.get(&file).filter(|r| r.score >= mid)?;
+        Some(row.person)
+    }
+
+    /// How many folders have a candidate (`J` and `K` go through them).
+    pub fn n_candidate_folders(&self) -> usize {
+        self.candidate_folders.len()
+    }
+
     /// The file has no face, but a person by the scene.
     pub fn has_scene(&self, file: i64) -> bool {
         self.scenes.contains_key(&file)

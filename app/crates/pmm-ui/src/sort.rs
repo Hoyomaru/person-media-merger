@@ -14,8 +14,9 @@
 //! `F` whether the files without a face go too, `L` 「残り」 (only what has no candidate), `Ctrl+Z` takes back
 //! the move just made (later, the newest operation still in effect, as on 「記録」), `/` finds a person by name to move to, `N` makes a new person (a name, then the
 //! category folder to make its folder in), `A` chooses every file (a click chooses one, `Ctrl`+click more; a
-//! move takes the chosen files, or all shown when none is), `Space` shows the clicked file large (`←` `→`
-//! the others, `Space` or `Esc` back), `R` makes the candidates again (after a new person was made, say) while
+//! move takes the chosen files, or all shown when none is), `E` lets the keys choose files (arrows, `Enter` chooses
+//! or lets go, `E` or `Esc` ends it), `T` whether `1` `2` `3` take only the files of that person (a mixed folder),
+//! `Space` shows the clicked file large (`←` `→` the others, `Enter` chooses it, `Space` or `Esc` back), `R` makes the candidates again (after a new person was made, say) while
 //! the sorting goes on.
 //!
 //! After a move the next folder with a candidate comes up by itself: a key held down does nothing there, nor does one
@@ -175,6 +176,10 @@ pub struct SortScreen {
     rest: bool,
     /// a move takes the files without a face too
     with_faceless: bool,
+    /// `T`: `1` `2` `3` take only the files that count for that person
+    only_theirs: bool,
+    /// `E`: the arrows go from file to file
+    choosing: bool,
     generation: u64,
     faces: Entity<FaceCache>,
     offer_shown: bool,
@@ -256,6 +261,8 @@ impl SortScreen {
             shown: Vec::new(),
             rest: false,
             with_faceless: true,
+            only_theirs: false,
+            choosing: false,
             faces,
             offer_shown: false,
             picker: None,
@@ -326,11 +333,14 @@ impl SortScreen {
         // follow_tree runs from the observer too; the view must change even when the node number did not
         let denying = self.denying;
         let before = persons_of(&self.view);
+        let files_before = self.view.files.clone();
         self.key = None;
         self.follow_tree(cx);
         let changed = self.key == keep && persons_of(&self.view) != before;
         self.swap.read_again(&index, changed);
-        if keep.is_some() && self.key.is_some() && self.key != keep {
+        // another folder, or what a move left of this one: the same keys now stand for others
+        let went_on = self.key != keep || (changed && self.view.files != files_before);
+        if keep.is_some() && self.key.is_some() && went_on {
             self.swap.went_on();
         }
         // the same folder read again: what was asked with `D` still stands (else the next `1` would move files)
@@ -355,6 +365,9 @@ impl SortScreen {
         self.show_files(&index, cx);
         if self.shown.is_empty() {
             self.large = false;
+            if self.choosing {
+                self.toggle_choosing(cx);
+            }
         }
         let cands = self.view.cands.clone();
         self.faces.update(cx, |f, cx| f.want_of(&cands, cx));
@@ -429,6 +442,70 @@ impl SortScreen {
             .collect()
     }
 
+    /// The files `1` `2` `3` move to `person`: as [`SortScreen::files_to_move`], and with `T` on only those that count
+    /// for them (unless files are chosen: then those).
+    pub fn files_for(&self, person: i64, cx: &App) -> Vec<i64> {
+        let mut files = self.files_to_move(cx);
+        if self.only_theirs && self.grid.read(cx).selected_items().is_empty() {
+            let index = &self.session.read(cx).index;
+            files.retain(|f| index.is_of(*f, person));
+        }
+        files
+    }
+
+    /// What a move to `person` takes, when not all of it looks like them: the words, and whether some of it looks
+    /// like someone else.
+    pub fn mixed(&self, person: i64, cx: &App) -> Option<(String, bool)> {
+        let files = self.files_for(person, cx);
+        let index = &self.session.read(cx).index;
+        let theirs = files.iter().filter(|f| index.is_of(**f, person)).count();
+        let others = files
+            .iter()
+            .filter(|f| !index.is_of(**f, person) && index.looks_like(**f).is_some())
+            .count();
+        let rest = files.len() - theirs - others;
+        if files.is_empty() || theirs == files.len() {
+            return None;
+        }
+        let mut why = Vec::new();
+        for (n, word) in [(others, "別の人"), (rest, "不明")] {
+            if n > 0 {
+                why.push(format!("{word} {n}"));
+            }
+        }
+        let t = format!("移すのは {} 件（{}）", files.len(), why.join("・"));
+        Some((t, others > 0))
+    }
+
+    pub fn only_theirs(&self) -> bool {
+        self.only_theirs
+    }
+
+    /// `T`: whether `1` `2` `3` take only that person's files.
+    pub fn toggle_only_theirs(&mut self, cx: &mut Context<Self>) {
+        self.only_theirs = !self.only_theirs;
+        cx.notify();
+    }
+
+    pub fn choosing(&self) -> bool {
+        self.choosing
+    }
+
+    /// `E`: the keys go from file to file in the grid, or back to the tree.
+    pub fn toggle_choosing(&mut self, cx: &mut Context<Self>) {
+        self.choosing = !self.choosing && !self.shown.is_empty();
+        let on = self.choosing;
+        self.grid.update(cx, |g, cx| g.show_cursor(on, cx));
+        cx.notify();
+    }
+
+    /// Chooses the file at the cursor, or lets it go.
+    fn choose_file(&mut self, cx: &mut Context<Self>) {
+        let at = self.large_at(cx);
+        self.grid.update(cx, |g, cx| g.click(at, true, cx));
+        cx.notify();
+    }
+
     pub fn picker(&self) -> Option<&Asking> {
         self.picker.as_ref()
     }
@@ -455,9 +532,13 @@ impl SortScreen {
             return;
         };
         let person = c.person;
-        let Some(files) = self.movable(cx) else {
+        if self.session.read(cx).moves_blocked().is_some() {
             return;
-        };
+        }
+        let files = self.files_for(person, cx);
+        if files.is_empty() {
+            return;
+        }
         self.session
             .update(cx, |s, cx| s.sort_move(files, person, cx));
     }
@@ -634,10 +715,23 @@ impl SortScreen {
         if k.modifiers.control || k.modifiers.alt || self.picker.is_some() {
             return;
         }
+        let step = |this: &mut Self, rows, cells, cx: &mut Context<Self>| {
+            this.grid.update(cx, |g, cx| g.step_cursor(rows, cells, cx));
+        };
         match (self.large, k.key.as_str()) {
             (_, "space") | (true, "escape") => self.toggle_large(cx),
             (true, "left") => self.large_step(false, cx),
             (true, "right") => self.large_step(true, cx),
+            (true, "enter") if !ev.is_held => self.choose_file(cx),
+            (false, key) if self.choosing => match key {
+                "left" => step(self, 0, -1, cx),
+                "right" => step(self, 0, 1, cx),
+                "up" => step(self, -1, 0, cx),
+                "down" => step(self, 1, 0, cx),
+                "enter" if !ev.is_held => self.choose_file(cx),
+                "escape" => self.toggle_choosing(cx),
+                _ => return,
+            },
             _ => return,
         }
         cx.stop_propagation();
@@ -748,6 +842,8 @@ impl SortScreen {
             (false, "k") => self.step(false, cx),
             (false, "s") => self.skip(cx),
             (false, "f") => self.toggle_faceless(cx),
+            (false, "t") => self.toggle_only_theirs(cx),
+            (false, "e") => self.toggle_choosing(cx),
             (false, "l") => self.toggle_rest(cx),
             (false, "r") => self.remake_candidates(cx),
             (true, "z") => self.undo_last(cx),
@@ -783,6 +879,7 @@ impl SortScreen {
             detail.push("移す先なし".to_owned());
         }
         let denying = self.denying;
+        let mixed = self.mixed(c.person, cx).filter(|_| !denying);
         let enabled = !busy && (has_dest || denying);
         let pair = crate::faces::pair_boxes(&self.faces, c, FACE_SHOWN, cx);
         div()
@@ -822,7 +919,11 @@ impl SortScreen {
                             .text_xs()
                             .text_color(theme::dim())
                             .child(detail.join(" · ")),
-                    ),
+                    )
+                    .when_some(mixed, |d, (line, others)| {
+                        let color = if others { theme::warn() } else { theme::dim() };
+                        d.child(div().text_xs().text_color(color).child(line))
+                    }),
             )
             .into_any_element()
     }
@@ -880,6 +981,9 @@ impl SortScreen {
         );
         if let Some(why) = file.and_then(|f| s.index.failure(f)) {
             caption.push_str(&format!("　解析できない: {}", why_failed(why)));
+        }
+        if self.grid.read(cx).is_selected(at) {
+            caption.push_str("　✓ 選んでいます");
         }
         let got = self
             .picture_at(at, cx)
@@ -978,6 +1082,7 @@ impl Render for SortScreen {
         let (denying, has_cands) = (self.denying, !v.cands.is_empty());
         let rest = self.rest;
         let faceless = self.with_faceless;
+        let (only, choosing) = (self.only_theirs, self.choosing);
         let chosen = self.grid.read(cx).selected_items().len();
         let picker = self.picker.as_ref().map(|a| a.picker.clone());
         let large = self.large.then(|| self.large_box(cx));
@@ -1063,6 +1168,23 @@ impl Render for SortScreen {
                                         n_faceless > 0 && chosen == 0,
                                         cx.listener(|this, _, _, cx| this.toggle_faceless(cx)),
                                     ))
+                                    .child(theme::button(
+                                        "only",
+                                        if only {
+                                            "その人の分だけ移す ✓ (T)"
+                                        } else {
+                                            "その人の分だけ移す (T)"
+                                        },
+                                        chosen == 0,
+                                        cx.listener(|this, _, _, cx| this.toggle_only_theirs(cx)),
+                                    ))
+                                    .when(choosing, |d| {
+                                        d.child(
+                                            div()
+                                                .text_color(theme::accent())
+                                                .child("矢印でファイル・Enter で選ぶ・Esc で木へ戻る"),
+                                        )
+                                    })
                                     .when(chosen > 0, |d| {
                                         d.child(
                                             div()
@@ -1141,6 +1263,8 @@ impl Render for SortScreen {
                 ("J K", "次・前の候補ありフォルダ"),
                 ("S", "見送る"),
                 ("F", "顔のないファイルも"),
+                ("T", "その人の分だけ"),
+                ("E", "ファイルを選ぶ"),
                 ("L", "残り"),
                 ("/", "名前で探す"),
                 ("N", "新しい人物"),

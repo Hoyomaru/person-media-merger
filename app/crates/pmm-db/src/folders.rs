@@ -84,6 +84,13 @@ pub fn id_of(conn: &Connection, root: &str, rel_dir: &str) -> rusqlite::Result<O
     .optional()
 }
 
+/// How many folders wait for the owner to decide their role.
+pub fn count_to_check(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.prepare_cached("SELECT COUNT(*) FROM folders WHERE present = 1 AND needs_check = 1")?
+        .query_row([], |r| r.get::<_, i64>(0))
+        .map(|n| n.unsigned_abs() as usize)
+}
+
 /// The roles the owner chooses (design doc 6.3: `C` `P` `G` `R`).
 pub const OWNER_ROLES: [&str; 4] = ["category", "person", "group", "sort"];
 

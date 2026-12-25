@@ -123,6 +123,36 @@ pub fn outliers(conn: &Connection) -> rusqlite::Result<HashMap<i64, Outlier>> {
     .collect()
 }
 
+/// An outlier, and where its file is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlierPlace {
+    pub file: i64,
+    pub root: String,
+    pub rel_path: String,
+    pub outlier: Outlier,
+}
+
+/// The outliers whose file is still there.
+pub fn outlier_places(conn: &Connection) -> rusqlite::Result<Vec<OutlierPlace>> {
+    let mut all = outliers(conn)?;
+    let rows: Vec<(i64, String, String)> = conn
+        .prepare_cached(
+            "SELECT f.id, f.root, f.rel_path FROM member_outliers o JOIN files f ON f.id = o.file_id
+             WHERE f.present = 1 AND f.kind IN ('image', 'video')",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let place = |(file, root, rel_path): (i64, String, String)| {
+        Some(OutlierPlace {
+            file,
+            root,
+            rel_path,
+            outlier: all.remove(&file)?,
+        })
+    };
+    Ok(rows.into_iter().filter_map(place).collect())
+}
+
 /// A `person_pairs` row: two persons who look like the same one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pair {

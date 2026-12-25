@@ -134,6 +134,8 @@ pub struct ThumbGrid {
     /// the cells chosen (by click, `Ctrl`+click or [`ThumbGrid::select_all`]), and the last one clicked
     selected: BTreeSet<usize>,
     cursor: usize,
+    /// the cursor is drawn (the keys move it)
+    with_cursor: bool,
     level: usize,
     scroll: UniformListScrollHandle,
     loader: Loader<Key, Arc<RenderImage>>,
@@ -185,6 +187,7 @@ impl ThumbGrid {
             number_keys: true,
             selected: BTreeSet::new(),
             cursor: 0,
+            with_cursor: false,
             level: 2,
             scroll: UniformListScrollHandle::new(),
             loader,
@@ -456,6 +459,27 @@ impl ThumbGrid {
         }
     }
 
+    /// Draws the cursor, or not.
+    pub fn show_cursor(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.with_cursor = on;
+        cx.notify();
+    }
+
+    /// Moves the cursor by `rows` and `cells`, staying inside. (Of a grid without sections.)
+    pub fn step_cursor(&mut self, rows: isize, cells: isize, cx: &mut Context<Self>) {
+        let by = rows * self.cols as isize + cells;
+        let to = self.cursor.saturating_add_signed(by);
+        if rows != 0 && (to >= self.count || self.cursor as isize + by < 0) {
+            return; // no such row
+        }
+        self.set_cursor(to.min(self.count.saturating_sub(1)), cx);
+    }
+
+    /// Whether cell `i` is chosen.
+    pub fn is_selected(&self, i: usize) -> bool {
+        self.selected.contains(&i)
+    }
+
     /// Looks again for the thumbnails not found (they may have been made since).
     pub fn retry_missing(&mut self, cx: &mut Context<Self>) {
         self.missing.clear();
@@ -569,6 +593,16 @@ impl ThumbGrid {
                             .text_xs()
                             .text_color(b.color)
                             .child(b.text.clone()),
+                    );
+                }
+                if self.with_cursor && self.cursor == i {
+                    // inside the frame of a chosen cell, so both are seen
+                    cell_el = cell_el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .border_2()
+                            .border_color(crate::theme::text()),
                     );
                 }
                 row_el = row_el.child(cell_el);

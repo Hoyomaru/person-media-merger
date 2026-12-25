@@ -1136,6 +1136,125 @@ fn hold<V: gpui::Render>(win: &mut TestAppWindow<V>, key: &'static str) {
     });
 }
 
+/// [`sort_screen`], with 混在 in Pre: two files of 山田 (6, 7), one of 佐藤 (8) and one without a face (9).
+fn mixed_folder(
+    app: &mut TestApp,
+    name: &str,
+) -> (Temp, Entity<Session>, TestAppWindow<SortScreen>) {
+    let (t, s, mut win) = sort_screen_with(app, name, |t, parts| {
+        for d in ["人物別\\佐藤", "Pre\\混在"] {
+            std::fs::create_dir_all(t.nas().join(d)).unwrap();
+        }
+        for f in ["p.jpg", "q.jpg", "r.jpg", "s.jpg"] {
+            std::fs::write(t.nas().join("Pre\\混在").join(f), f).unwrap();
+        }
+        parts
+            .db
+            .execute_batch(
+                "INSERT INTO persons (id, name, created_at) VALUES (2, '佐藤', 't');
+                 INSERT INTO folders (root, rel_dir, role, person_id, is_primary)
+                     VALUES ('人物別', '佐藤', 'person', 2, 1);
+                 INSERT INTO files (id, root, rel_path, kind, analysis_state) VALUES
+                     (6, 'Pre', '混在\\p.jpg', 'image', 'done'), (7, 'Pre', '混在\\q.jpg', 'image', 'done'),
+                     (8, 'Pre', '混在\\r.jpg', 'image', 'done'), (9, 'Pre', '混在\\s.jpg', 'image', 'done');
+                 INSERT INTO match_candidates VALUES (6, 1, 1, 0.8, 'face', NULL, NULL, 1),
+                     (7, 1, 1, 0.8, 'face', NULL, NULL, 1), (8, 1, 2, 0.8, 'face', NULL, NULL, 1);",
+            )
+            .unwrap();
+    });
+    win.update(|w, _, cx| w.open_folder(&("Pre".into(), "混在".into()), cx));
+    app.run_until_parked();
+    win.draw();
+    win.read(|w, _| {
+        let c = w.view().cands.iter().map(|c| (c.person, c.n_files));
+        assert_eq!(c.collect::<Vec<_>>(), [(1, 2), (2, 1)]);
+    });
+    (t, s, win)
+}
+
+/// What is in a folder of the made-up NAS.
+fn names_in(t: &Temp, dir: &str) -> Vec<String> {
+    let Ok(all) = std::fs::read_dir(t.nas().join(dir)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = all
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn one_moves_all_of_a_mixed_folder_and_says_so_first() {
+    let mut app = TestApp::new();
+    let (t, _s, mut win) = mixed_folder(&mut app, "sort-mixed");
+    let said = win.read(|w, cx| w.mixed(1, cx).unwrap());
+    assert_eq!(said, ("移すのは 4 件（別の人 1・不明 1）".to_owned(), true));
+    win.simulate_keystrokes("f");
+    let said = win.read(|w, cx| w.mixed(1, cx).unwrap().0);
+    assert_eq!(said, "移すのは 3 件（別の人 1）");
+    win.simulate_keystrokes("f 1");
+    app.run_until_parked();
+    assert_eq!(
+        names_in(&t, "人物別\\山田"),
+        ["p.jpg", "q.jpg", "r.jpg", "s.jpg"]
+    );
+    assert!(!t.nas().join("Pre\\混在").exists());
+}
+
+#[test]
+fn t_moves_only_the_files_of_that_person() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = mixed_folder(&mut app, "sort-only");
+    win.simulate_keystrokes("t");
+    win.draw();
+    win.read(|w, cx| {
+        assert!(w.only_theirs());
+        assert_eq!(w.files_for(1, cx), [6, 7]);
+        assert_eq!((w.files_for(2, cx), w.mixed(1, cx)), (vec![8], None));
+    });
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert_eq!(names_in(&t, "人物別\\山田"), ["p.jpg", "q.jpg"]);
+    // the folder stays, and `1` is 佐藤 now: not by the same press again
+    assert_eq!(sort_folder(&win).as_deref(), Some("混在"));
+    win.read(|w, _| assert_eq!(w.view().cands[0].person, 2));
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(note(&app, &s).starts_with("フォルダが替わった"));
+    std::thread::sleep(crate::session::WENT_ON_HELD);
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert_eq!(names_in(&t, "人物別\\佐藤"), ["r.jpg"]);
+    assert_eq!(names_in(&t, "Pre\\混在"), ["s.jpg"]);
+    // the chosen files go whoever they look like
+    win.update(|w, _, cx| w.grid.update(cx, |g, cx| g.click(0, false, cx)));
+    assert_eq!(win.read(|w, cx| w.files_for(1, cx)), [9]);
+}
+
+#[test]
+fn e_chooses_files_with_the_keys() {
+    let mut app = TestApp::new();
+    let (t, _s, mut win) = mixed_folder(&mut app, "sort-choose");
+    let chosen = |win: &TestAppWindow<SortScreen>| win.read(|w, cx| w.files_to_move(cx));
+    win.simulate_keystrokes("e enter right right enter");
+    win.draw();
+    assert_eq!(chosen(&win), [6, 8]);
+    win.read(|w, _| assert!(w.choosing()));
+    // the folder is still the one shown; a held Enter chooses nothing more
+    hold(&mut win, "enter");
+    assert_eq!(chosen(&win), [6, 8]);
+    assert_eq!(sort_folder(&win).as_deref(), Some("混在"));
+    // large: the same key
+    win.simulate_keystrokes("space enter left enter space");
+    assert_eq!(chosen(&win), [6, 7]);
+    win.simulate_keystrokes("escape");
+    win.read(|w, _| assert!(!w.choosing()));
+    win.simulate_keystrokes("2");
+    app.run_until_parked();
+    assert_eq!(names_in(&t, "人物別\\佐藤"), ["p.jpg", "q.jpg"]);
+}
+
 #[test]
 fn a_held_or_hasty_key_does_not_move_the_next_folder_too() {
     let mut app = TestApp::new();
@@ -1694,6 +1813,43 @@ fn the_sort_screen_finds_a_person_makes_a_new_one_chooses_all_and_shows_large() 
     app.run_until_parked();
     assert!(t.nas().join("Pre").join("撮影").join("a.jpg").is_file());
     assert!(!new.exists());
+}
+
+#[test]
+fn the_strip_says_what_is_left_on_each_screen() {
+    let mut app = TestApp::new();
+    let (_t, s, mut win) = outliers(&mut app, "left-odd");
+    let left = |win: &TestAppWindow<MainWindow>| {
+        let all = [
+            Screen::Sort,
+            Screen::People,
+            Screen::Roles,
+            Screen::Pairs,
+            Screen::Outliers,
+            Screen::Grabs,
+        ];
+        win.read(|m, cx| all.map(|x| m.left(x, cx).unwrap_or_default()))
+    };
+    let shown: usize = odd(&win).0.iter().map(|(_, n)| n).sum();
+    let files = |n: usize| format!("{n} 件");
+    assert_eq!(left(&win), ["1 か所", "", "", "", &files(shown), ""]);
+    // passed over: one fewer, and back with Ctrl+Z
+    press(&mut app, &mut win, "a s");
+    let passed = app.read(|cx| s.read(cx).passed.len());
+    assert!(passed > 0);
+    assert_eq!(left(&win)[4], files(shown - passed));
+    press(&mut app, &mut win, "ctrl-z");
+    assert_eq!(left(&win)[4], files(shown));
+
+    let (_t, _s, mut win) = pairs(&mut app, "left-pairs");
+    let n = two(&win).0.len();
+    assert!(n > 1);
+    assert_eq!(left(&win)[3], format!("{n} 組"));
+    press(&mut app, &mut win, "n");
+    assert_eq!(left(&win)[3], format!("{} 組", n - 1));
+
+    let (_t, _s, win) = grabs(&mut app, "left-grabs", false);
+    assert_eq!(left(&win)[5], "2 組");
 }
 
 #[test]
