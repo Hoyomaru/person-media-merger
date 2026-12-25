@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-__all__ = ["make_image", "make_video"]
+__all__ = ["make_image", "make_video", "turn"]
 
 _STALE_DAYS = 30  # clips nobody asked for in this long are removed (e.g. made by an older ffmpeg)
 _made: dict[tuple, Path] = {}
@@ -99,6 +99,16 @@ def _clip(key: tuple, suffix: str, encode) -> Path:
     finally:
         part.unlink(missing_ok=True)
     return final
+
+
+def turn(path: Path, degrees: int) -> Path:
+    """The video at `path` as a phone writes one it was not held level for: the same frames, to be shown turned
+    counterclockwise by `degrees`."""
+    part = path.with_name("turned-" + path.name)
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-display_rotation:v:0", str(degrees)]
+    subprocess.run([*cmd, "-i", str(path), "-c", "copy", str(part)], check=True)
+    os.replace(part, path)
+    return path
 
 
 def make_video(

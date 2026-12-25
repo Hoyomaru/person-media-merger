@@ -270,8 +270,10 @@ def decode_video(job: DecodeJob) -> DecodeOut:
         return _failed(e, "cannot read video", t0)
     interval, times = sample_times(info.duration, job.interval_s, job.max_frames)
     frames: list[DecodedFrame] = []
+    width, height = info.width, info.height
     try:
         for pts, rgb in iter_keyframes(job.path, times):
+            height, width = rgb.shape[:2]  # as shown, which is what the faces' places are in
             small, scale = _downscale(rgb)
             frames.append(DecodedFrame(pts, small, scale))
     except Exception as e:  # noqa: BLE001 - a decode failure is reported per file
@@ -281,8 +283,8 @@ def decode_video(job: DecodeJob) -> DecodeOut:
     return DecodeOut(
         "ok",
         frames=frames,
-        width=info.width,
-        height=info.height,
+        width=width,
+        height=height,
         duration=info.duration,
         codec=info.codec,
         keyframe_interval_s=info.avg_keyframe_interval_s,

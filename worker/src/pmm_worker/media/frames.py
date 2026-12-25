@@ -18,7 +18,7 @@ SEEK_TOLERANCE_S = 1e-3
 class VideoInfo:
     duration: float | None
     codec: str
-    width: int
+    width: int  # as written: a video that is turned (upright) is shown the other way round
     height: int
     avg_keyframe_interval_s: float | None
     audio_bps: int = 0  # all sound streams, bits per second (reported, or a typical value for the codec)
@@ -94,6 +94,24 @@ def probe_video(path: str) -> VideoInfo:
         )
     finally:
         container.close()
+
+
+def upright(frame) -> np.ndarray:
+    """The frame as RGB (uint8), turned as a player shows it. A phone held upright writes the picture lying on its side
+    and how to turn it."""
+    rgb = frame.to_ndarray(format="rgb24")
+    turns = round(frame.rotation / 90) % 4  # counterclockwise, as np.rot90
+    return np.ascontiguousarray(np.rot90(rgb, turns)) if turns else rgb
+
+
+def is_turned(path: str) -> bool:
+    """Whether the video's frames are written turned (`upright`): its first frame says."""
+    with av.open(path) as container:
+        stream = container.streams.video[0]
+        stream.codec_context.skip_frame = "NONKEY"
+        for frame in container.decode(stream):
+            return round(frame.rotation / 90) % 4 != 0
+    return False
 
 
 def sample_times(duration: float | None, interval_s: float, max_frames: int) -> tuple[float, list[float]]:
@@ -223,12 +241,12 @@ def _keyframes_in_order(path: str, times: list[float]) -> Iterator[tuple[float, 
                 i += 1
                 if prev is not None and prev[0] != last:
                     last = prev[0]
-                    yield prev[0], prev[1].to_ndarray(format="rgb24")
+                    yield prev[0], upright(prev[1])
             if i >= len(targets):
                 return
             prev = (pts, frame)
         if i < len(targets) and prev is not None and prev[0] != last:
-            yield prev[0], prev[1].to_ndarray(format="rgb24")
+            yield prev[0], upright(prev[1])
     finally:
         container.close()
 
@@ -246,7 +264,7 @@ def _window_in_order(path: str, start: float, end: float) -> Iterator[tuple[floa
             if pts > end:
                 break
             if pts >= start:
-                yield pts, frame.to_ndarray(format="rgb24")
+                yield pts, upright(frame)
     finally:
         container.close()
 
@@ -278,7 +296,7 @@ def iter_keyframes(path: str, times: list[float]) -> Iterator[tuple[float, np.nd
             if pts is None or (last_pts is not None and pts == last_pts):
                 continue
             last_pts = pts
-            yield pts, frame.to_ndarray(format="rgb24")
+            yield pts, upright(frame)
     finally:
         container.close()
 
@@ -308,7 +326,7 @@ def decode_window(path: str, start: float, end: float) -> Iterator[tuple[float, 
             if pts > end:
                 break
             if pts >= start:
-                yield pts, frame.to_ndarray(format="rgb24")
+                yield pts, upright(frame)
     finally:
         container.close()
 

@@ -16,10 +16,10 @@ import cv2
 import numpy as np
 import pytest
 from conftest import Lines, run_worker
-from make_media import make_image, make_video
+from make_media import make_image, make_video, turn
 from PIL import Image
 from pmm_worker import config, db, probe, scan
-from pmm_worker.analysis import pipeline
+from pmm_worker.analysis import pipeline, turned
 from pmm_worker.analysis.models import RawFace
 from pmm_worker.analysis.pipeline import Models, is_transient
 from pmm_worker.analysis.store import FeatureStore
@@ -28,6 +28,7 @@ from pmm_worker.cancel import CancelWatch
 from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
 from pmm_worker.crops import crop_path
 from pmm_worker.errors import Cancelled
+from pmm_worker.media import frames
 
 
 def _unit(seed: int, n: int, dim: int) -> np.ndarray:
@@ -256,6 +257,52 @@ def test_exif_orientation_is_applied(env):
     scan_and_analyze(env)
     r = frow(conn, "rot.jpg")
     assert (r["width"], r["height"]) == (100, 300)
+
+
+@pytest.mark.parametrize("degrees", [90, 180, 270])
+def test_the_frames_of_a_turned_video_are_upright(tmp_path, degrees):
+    v = make_video(tmp_path / "v.mp4", seconds=3, fps=10, size=(320, 180), gop=10)
+    plain = dict(frames.iter_keyframes(str(v), [0.0, 2.0]))
+    assert not frames.is_turned(str(v))
+    turn(v, degrees)
+    assert frames.is_turned(str(v))
+    for got in (
+        dict(frames.iter_keyframes(str(v), [0.0, 2.0])),
+        dict(frames._keyframes_in_order(str(v), [0.0, 2.0])),
+        dict(frames.decode_window(str(v), 0.0, 2.0)),
+        dict(frames._window_in_order(str(v), 0.0, 2.0)),
+    ):
+        for pts, rgb in plain.items():
+            assert (got[pts] == np.rot90(rgb, degrees // 90)).all()
+
+
+def test_a_turned_video_is_analysed_as_it_is_shown(env):
+    root, _, conn = env
+    turn(make_video(root / "v.mp4", seconds=3, fps=10, size=(720, 480)), 90)
+    scan_and_analyze(env)
+    r = frow(conn, "v.mp4")
+    assert (r["width"], r["height"]) == (480, 720)
+    face = conn.execute("SELECT * FROM faces WHERE file_id=?", (r["id"],)).fetchone()  # the middle half of the frame
+    assert (face["x1"], face["y1"], face["x2"], face["y2"]) == (120, 180, 360, 540)
+
+
+def test_turned_videos_analysed_before_are_analysed_again_once(env):
+    root, settings, conn = env
+    for name in ("level.mp4", "up.mp4", "gone.mp4"):
+        make_video(root / name, seconds=3, fps=10, size=(160, 90))
+    turn(root / "up.mp4", 90)
+    scan_and_analyze(env)
+    assert turned.to_look_at(conn)
+    (root / "gone.mp4").unlink()
+    assert turned.put_back(conn, settings, env.out.emit, CancelWatch()) == 1
+    assert [r["analysis_state"] for r in conn.execute("SELECT * FROM files ORDER BY rel_path")] == ["done", "done", "pending"]
+    assert env.analyze().done == 1
+    # not a second time, also when it had stopped on the way: what was analysed since is right
+    assert not turned.to_look_at(conn)
+    conn.execute("UPDATE meta SET value = ? WHERE key = ?", ('{"before": "2000-01-01T00:00:00", "at": 0}', turned.KEY))
+    conn.commit()
+    assert not turned.to_look_at(conn)
+    assert conn.execute("SELECT value FROM meta WHERE key = ?", (turned.KEY,)).fetchone()[0] == turned.DONE
 
 
 def test_resume_skips_done_files(env):

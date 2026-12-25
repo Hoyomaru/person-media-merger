@@ -20,6 +20,8 @@ CREATE TABLE meta (
 --       compared; a database with another value is refused by pmm-worker),
 --       former_person:<batch> ('folder person is_primary': the operation made a new person's folder where this
 --       merged-away person's was; given back when it is undone, and then removed),
+--       turned_videos ('done', or JSON: how far analyze has looked for videos analysed before their frames were
+--       turned upright; analysis/turned.py),
 --       demo (this is pmm-worker demo's made-up data: serve finds the drawn faces without the models)
 
 -- ===== the analysis core (compatible with the old pmm; ids are carried over as they are) =====
