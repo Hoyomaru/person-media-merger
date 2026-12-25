@@ -122,6 +122,11 @@ def _load(load: Callable[[], Any]) -> Any:
 def _analyze(ctx: Context) -> dict[str, Any]:
     settings = config.load(ctx.config)
     file_ids = _file_ids(ctx.args.file_ids)
+    if file_ids is None and ctx.args.limit is None and not probe.missing_models(settings.models.path(ctx.data_dir)):
+        from pmm_worker.analysis import turned
+
+        if turned.to_look_at(ctx.conn):
+            turned.put_back(ctx.conn, settings, ctx.emit, ctx.cancel)
     wanted = f"(({db.PENDING_MEDIA}) OR ({db.FAILED_MEDIA}))" if ctx.args.retry_errors else db.PENDING_MEDIA
     sql = f"SELECT EXISTS (SELECT 1 FROM files WHERE {wanted}"
     params: list[Any] = []
