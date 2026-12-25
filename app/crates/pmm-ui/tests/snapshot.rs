@@ -4,7 +4,8 @@
 //!
 //! Run with: cargo test -p pmm-ui --test snapshot -- --ignored --nocapture
 //! Writes %TEMP%\pmm-m1\snapshot-tree.png (a fake tree only), and snapshot-sort.png, snapshot-large.png (a file of it
-//! shown large), snapshot-by-person.png (its folders person by person), snapshot-grabs.png and snapshot-search.png: 振り分け, 切り抜き and 検索 on a demo made in a temporary folder (it needs worker\.venv). The README's picture
+//! shown large), snapshot-by-person.png (its folders person by person), snapshot-grabs.png, snapshot-grabs-together.png and
+//! snapshot-search.png: 振り分け, 切り抜き and 検索 on a demo made in a temporary folder (it needs worker\.venv). The README's picture
 //! (docs/images/sort.png) is snapshot-sort.png.
 
 use std::time::Duration;
@@ -137,12 +138,13 @@ fn snapshot_screens_on_a_demo() {
                 .unwrap();
             img.save(&out_sort).expect("save png");
             eprintln!("saved {}", out_sort.display());
-            for name in ["large", "by-person", "grabs"] {
+            for name in ["large", "by-person", "grabs", "grabs-together"] {
                 handle
                     .update(cx, |m, window, cx| match name {
                         "large" => m.sort.update(cx, |s, cx| s.toggle_large(cx)),
                         "by-person" => m.sort.update(cx, |s, cx| s.open_by_person(window, cx)),
-                        _ => m.show(Screen::Grabs, window, cx),
+                        "grabs" => m.show(Screen::Grabs, window, cx),
+                        _ => m.grabs.update(cx, |g, cx| g.toggle_together(cx)),
                     })
                     .unwrap();
                 wait(2).await;

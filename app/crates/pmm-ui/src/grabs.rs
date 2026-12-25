@@ -8,8 +8,14 @@
 //! Keys: `←` `→` `Home` `End` go from match to match. `R` retreats the image (or, unless moves are for real, only
 //! says what would move), `D` says it is not a frame grab, `O` opens the video and says where the frame is (the
 //! owner's player cannot be told to start there), `Ctrl+Z` takes the last of `R` `D` back.
+//!
+//! `A` shows the images of all matches with the same video side by side, to retreat them at once: those that are
+//! probably no frame grab are let go of, the others chosen. There the arrows go from image to image, `Space` chooses
+//! one or lets it go, `A` all or none, `R` retreats the chosen ones (one operation), `Esc` goes back to the pairs, at
+//! the image the cursor was on.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Subscription, Window, div,
@@ -23,6 +29,7 @@ use crate::keys::repeats;
 use crate::large::{Ask, LargePictures, around, picture};
 use crate::session::{Session, Written};
 use crate::theme;
+use crate::thumb_grid::{Badge, ThumbGrid};
 
 /// The width of the numbers between the two pictures.
 const MIDDLE: f32 = 200.;
@@ -36,9 +43,12 @@ pub struct GrabsScreen {
     generation: u64,
     focus: FocusHandle,
     pictures: Entity<LargePictures>,
+    /// `A`: the video whose images are shown together, and those images
+    together: Option<i64>,
+    pub grid: Entity<ThumbGrid>,
     /// what `O` opened last
     pub opened: Option<PathBuf>,
-    _subs: [Subscription; 2],
+    _subs: [Subscription; 3],
 }
 
 /// `75.4` seconds as `1:15`, an hour and more as `1:02:03`.
@@ -79,6 +89,16 @@ impl GrabsScreen {
         });
         let pictures = cx.new(|_| LargePictures::default());
         let drawn = cx.observe(&pictures, |_, _, cx| cx.notify());
+        let data_dir = session.read(cx).data_dir.clone();
+        let grid = cx.new(|cx| {
+            let path = move |id| pmm_media::face::thumb_path(&data_dir, i64::from(id));
+            let mut g = ThumbGrid::new(0, Arc::new(path), cx);
+            g.set_number_keys(false);
+            g.show_cursor(true, cx);
+            g
+        });
+        // a click there chooses
+        let clicked = cx.observe(&grid, |_, _, cx| cx.notify());
         let mut g = GrabsScreen {
             generation: session.read(cx).generation,
             session,
@@ -87,8 +107,10 @@ impl GrabsScreen {
             error: None,
             focus: cx.focus_handle(),
             pictures,
+            together: None,
+            grid,
             opened: None,
-            _subs: [sub, drawn],
+            _subs: [sub, drawn, clicked],
         };
         g.reload(cx);
         g
@@ -110,6 +132,77 @@ impl GrabsScreen {
             let last = self.matches.len().saturating_sub(1);
             self.selected = self.matches.get(at.min(last)).map(|m| m.id);
         }
+        if self.together.is_some() {
+            self.put_together(cx);
+        }
+    }
+
+    /// The matches with the video whose images are shown together (none: they are not).
+    pub fn together(&self) -> Vec<&Match> {
+        let of = |m: &&Match| Some(m.video.id) == self.together;
+        self.matches.iter().filter(of).collect()
+    }
+
+    /// Puts the images shown together in the grid; those chosen stay so. None is left: back to the pairs.
+    fn put_together(&mut self, cx: &mut Context<Self>) {
+        let all = self.together();
+        let ids: Vec<u32> = all.iter().map(|m| m.image.id as u32).collect();
+        let badges = all.iter().map(|m| {
+            let at = m.pts.map_or("–".to_owned(), clock);
+            Some(if m.not_grab {
+                Badge {
+                    text: format!("{at} 違いそう").into(),
+                    color: theme::warn(),
+                    framed: true,
+                }
+            } else {
+                Badge {
+                    text: at.into(),
+                    color: theme::dim(),
+                    framed: false,
+                }
+            })
+        });
+        let badges = badges.collect();
+        if ids.is_empty() {
+            self.together = None;
+        }
+        self.grid
+            .update(cx, |g, cx| g.replace_sections(ids, badges, Vec::new(), cx));
+        cx.notify();
+    }
+
+    /// `A`: the images cut out of the same video as the one shown, together; or back to the pairs.
+    pub fn toggle_together(&mut self, cx: &mut Context<Self>) {
+        if self.together.is_some() {
+            let at = self.grid.read(cx).cursor();
+            let shown = self.together().get(at).map(|m| m.id);
+            self.selected = shown.or(self.selected);
+            self.together = None;
+            cx.notify();
+            return;
+        }
+        let Some((video, id)) = self.shown().map(|m| (m.video.id, m.id)) else {
+            return;
+        };
+        self.together = Some(video);
+        self.put_together(cx);
+        let all = self.together();
+        let probable: Vec<bool> = all.iter().map(|m| !m.not_grab).collect();
+        let at = all.iter().position(|m| m.id == id).unwrap_or(0);
+        self.grid.update(cx, |g, cx| {
+            g.choose(|i| probable[i], cx);
+            g.set_cursor(at, cx);
+        });
+    }
+
+    /// The matches whose images are chosen, of those shown together.
+    pub fn chosen(&self, cx: &App) -> Vec<i64> {
+        let g = self.grid.read(cx);
+        let all = self.together().into_iter().enumerate();
+        all.filter(|(i, _)| g.is_selected(*i))
+            .map(|(_, m)| m.id)
+            .collect()
     }
 
     /// The screen is shown again: read afresh.
@@ -142,17 +235,21 @@ impl GrabsScreen {
         }
     }
 
-    /// `R`: the image goes to the retreat folder.
+    /// `R`: the image (or, of those shown together, the chosen ones) goes to the retreat folder.
     pub fn retreat(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else {
-            return;
+        let ids = if self.together.is_some() {
+            self.chosen(cx)
+        } else {
+            self.selected.into_iter().collect()
         };
+        if ids.is_empty() {
+            return;
+        }
         if let Some(why) = self.session.read(cx).moves_blocked() {
             self.session.update(cx, |s, cx| s.say(why, true, cx));
             return;
         }
-        self.session
-            .update(cx, |s, cx| s.retreat_grabs(vec![id], cx));
+        self.session.update(cx, |s, cx| s.retreat_grabs(ids, cx));
     }
 
     /// `D`: it is not a frame grab.
@@ -200,9 +297,29 @@ impl GrabsScreen {
             cx.stop_propagation();
             return;
         }
+        if self.together.is_some() && !k.modifiers.control {
+            let grid = self.grid.clone();
+            let step = |rows, cells, cx: &mut Context<Self>| {
+                grid.update(cx, |g, cx| g.step_cursor(rows, cells, cx));
+            };
+            match k.key.as_str() {
+                "left" => step(0, -1, cx),
+                "right" => step(0, 1, cx),
+                "up" => step(-1, 0, cx),
+                "down" => step(1, 0, cx),
+                "space" => grid.update(cx, |g, cx| g.click(g.cursor(), true, cx)),
+                "a" => grid.update(cx, |g, cx| g.select_all(cx)),
+                "r" => self.retreat(cx),
+                "escape" => self.toggle_together(cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
         match (k.modifiers.control, k.key.as_str()) {
             (true, "z") => self.undo_last(cx),
             (true, _) => return,
+            (_, "a") => self.toggle_together(cx),
             (_, "left") => self.step(-1, cx),
             (_, "right") => self.step(1, cx),
             (_, "home") => self.step(isize::MIN, cx),
@@ -305,13 +422,24 @@ impl Focusable for GrabsScreen {
 
 impl Render for GrabsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let places = around(self.at().unwrap_or(0), self.matches.len());
+        let places = if self.together.is_some() {
+            Vec::new()
+        } else {
+            around(self.at().unwrap_or(0), self.matches.len())
+        };
         let near = places.iter().map(|&at| &self.matches[at]);
         let asks = near.flat_map(|m| self.asks(m, cx)).collect();
         self.pictures.update(cx, |p, cx| p.want(asks, window, cx));
         let s = self.session.read(cx);
         let free = s.moves_blocked().is_none();
         let on = self.shown().is_some();
+        if self.together.is_some() {
+            return self.render_together(free, cx).into_any_element();
+        }
+        let same_video = self.shown().map_or(0, |shown| {
+            let of = |m: &&Match| m.video.id == shown.video.id;
+            self.matches.iter().filter(of).count()
+        });
         let place = self.at().map_or("0 組".to_owned(), |at| {
             format!("{} / {} 組", at + 1, self.matches.len())
         });
@@ -364,6 +492,12 @@ impl Render for GrabsScreen {
                 "違う (D)",
                 free && on,
                 cx.listener(|g, _, _, cx| g.dismiss(cx)),
+            ))
+            .child(theme::button(
+                "grab-together",
+                format!("この動画の {same_video} 件をまとめて (A)"),
+                same_video > 1,
+                cx.listener(|g, _, _, cx| g.toggle_together(cx)),
             ))
             .child(theme::button(
                 "grab-open",
@@ -421,8 +555,70 @@ impl Render for GrabsScreen {
                 ("←→", "前後の組"),
                 ("R", "画像を退避"),
                 ("D", "違う（切り抜きではない）"),
+                ("A", "この動画の全部"),
                 ("O", "動画を開く"),
                 ("Ctrl+Z", "元に戻す"),
+            ]))
+            .into_any_element()
+    }
+}
+
+impl GrabsScreen {
+    /// The images of one video, side by side.
+    fn render_together(&self, free: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let all = self.together();
+        let video = all.first().map_or("", |m| m.video.rel_path.as_str());
+        let n = self.chosen(cx).len();
+        let title = format!("{video} から切り抜いたらしい画像　{} 件", all.len());
+        div()
+            .id("grabs-together")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().p_2().text_sm().truncate().child(title))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .px_2()
+                    .pb_1()
+                    .child(theme::button(
+                        "together-retreat",
+                        format!("選んだ {n} 件を退避 (R)"),
+                        free && n > 0,
+                        cx.listener(|g, _, _, cx| g.retreat(cx)),
+                    ))
+                    .child(theme::button(
+                        "together-all",
+                        "全部選ぶ・外す (A)",
+                        true,
+                        cx.listener(|g, _, _, cx| g.grid.update(cx, |g, cx| g.select_all(cx))),
+                    ))
+                    .child(theme::button(
+                        "together-back",
+                        "1 組ずつ見る (Esc)",
+                        true,
+                        cx.listener(|g, _, _, cx| g.toggle_together(cx)),
+                    ))
+                    .child(theme::button(
+                        "together-undo",
+                        "元に戻す (Ctrl+Z)",
+                        free,
+                        cx.listener(|g, _, _, cx| g.undo_last(cx)),
+                    )),
+            )
+            .child(div().flex_1().min_h_0().child(self.grid.clone()))
+            .child(theme::key_hints(&[
+                ("矢印", "画像"),
+                ("Space", "選ぶ・外す"),
+                ("A", "全部選ぶ・外す"),
+                ("R", "選んだ画像を退避"),
+                ("Ctrl+Z", "元に戻す"),
+                ("Esc", "1 組ずつ見る"),
             ]))
     }
 }
