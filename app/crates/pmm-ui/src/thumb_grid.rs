@@ -53,8 +53,30 @@ pub struct Badge {
 /// A titled part of the cells: those from `start` up to the next section's start, on rows of their own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
+    /// empty: no title row
     pub title: SharedString,
     pub start: usize,
+    /// the title is one to choose by a click ([`GridEvent::TitleClicked`])
+    pub mark: Option<Mark>,
+}
+
+impl Section {
+    pub fn new(title: impl Into<SharedString>, start: usize) -> Self {
+        Section {
+            title: title.into(),
+            start,
+            mark: None,
+        }
+    }
+}
+
+/// How the title of a section to choose is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    /// it is chosen
+    pub on: bool,
+    /// the keys are at it
+    pub current: bool,
 }
 
 /// A row of a grid with sections: a title (the section's number, and no cells), or cells.
@@ -87,7 +109,9 @@ fn lay_out(sections: &[Section], count: usize, cols: usize, row: f32) -> Vec<Lin
     };
     for (n, s) in sections.iter().enumerate() {
         let end = sections.get(n + 1).map_or(count, |next| next.start);
-        push(Some(n), s.start..s.start, TITLE);
+        if !s.title.is_empty() {
+            push(Some(n), s.start..s.start, TITLE);
+        }
         let mut at = s.start;
         while at < end {
             let next = (at + cols).min(end);
@@ -111,6 +135,8 @@ pub enum GridEvent {
     /// These items' thumbnails could not be read (not made yet, or broken); they are not looked for again
     /// until [`ThumbGrid::retry_missing`].
     Missing(Vec<u32>),
+    /// The title of this section, one with a [`Mark`], was clicked.
+    TitleClicked(usize),
 }
 
 impl gpui::EventEmitter<GridEvent> for ThumbGrid {}
@@ -393,10 +419,11 @@ impl ThumbGrid {
         self.area.set_offset(place);
     }
 
-    /// Changes the titles of the sections, which stay where they are.
-    pub fn retitle(&mut self, titles: Vec<SharedString>, cx: &mut Context<Self>) {
-        for (s, title) in self.sections.iter_mut().zip(titles) {
+    /// Changes the titles of the sections and their marks; the sections stay where they are.
+    pub fn retitle(&mut self, titles: Vec<(SharedString, Mark)>, cx: &mut Context<Self>) {
+        for (s, (title, mark)) in self.sections.iter_mut().zip(titles) {
             s.title = title;
+            s.mark = Some(mark);
         }
         cx.notify();
     }
@@ -557,7 +584,7 @@ impl ThumbGrid {
         let mut rows = Vec::with_capacity(drawn.len());
         for (row, cells) in drawn {
             if let Some(n) = self.lines.get(row).and_then(|l| l.title) {
-                rows.push(self.title_row(n));
+                rows.push(self.title_row(n, cx));
                 continue;
             }
             let mut row_el = div()
@@ -571,7 +598,9 @@ impl ThumbGrid {
                 let mut cell_el = div()
                     .relative()
                     .size(px(cell))
-                    .bg(rgb(0x3a3a3a))
+                    .bg(crate::theme::line())
+                    .cursor_pointer()
+                    .hover(|h| h.bg(rgb(0x555555)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |g, ev: &MouseDownEvent, _, cx| {
@@ -627,10 +656,11 @@ impl ThumbGrid {
         rows
     }
 
-    fn title_row(&self, n: usize) -> gpui::AnyElement {
+    fn title_row(&self, n: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let s = &self.sections[n];
         let end = self.sections.get(n + 1).map_or(self.count, |s| s.start);
         div()
+            .id(("title", n))
             .flex_none()
             .h(px(TITLE))
             .flex()
@@ -638,6 +668,19 @@ impl ThumbGrid {
             .items_center()
             .gap_2()
             .text_sm()
+            .when_some(s.mark, |d, mark| {
+                d.px_1()
+                    .cursor_pointer()
+                    .map(|d| {
+                        if mark.current {
+                            d.bg(crate::theme::selected())
+                        } else {
+                            d.hover(|h| h.bg(crate::theme::line()))
+                        }
+                    })
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(GridEvent::TitleClicked(n))))
+                    .child(crate::theme::check_mark(mark.on, true))
+            })
             .child(div().min_w_0().truncate().child(s.title.clone()))
             .child(
                 div()
@@ -782,7 +825,7 @@ impl Render for ThumbGrid {
             .relative()
             .size_full()
             .p(px(PAD))
-            .bg(rgb(0x1e1e1e))
+            .bg(crate::theme::bg())
             .child(measure)
             .child(rows)
     }

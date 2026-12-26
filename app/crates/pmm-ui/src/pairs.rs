@@ -26,7 +26,7 @@ use crate::faces::{FaceCache, face_box};
 use crate::keys::repeats;
 use crate::merge_box::{MergeBox, MergeEvent, folder};
 use crate::session::{Named, PersonOp, Session, Written};
-use crate::theme;
+use crate::theme::{self, Icon};
 
 /// eight in a row fit the window as it first opens
 const FACE_SHOWN: f32 = 108.;
@@ -353,7 +353,7 @@ impl PairsScreen {
                     .when(p.faces.is_empty(), |d| {
                         d.text_sm()
                             .text_color(theme::dim())
-                            .child("この人の顔はありません（「候補作り」で選びます）")
+                            .child("この人の顔はありません（「処理」の「候補を作る」で選びます）")
                     }),
             )
     }
@@ -396,7 +396,7 @@ impl Render for PairsScreen {
         } else if n_passed > 0 {
             Some("残りはありません。見送ったものは V で出せます")
         } else {
-            Some("統合候補はありません。候補は「処理」の「候補作り」で探します")
+            Some("統合候補はありません。候補は「処理」の「候補を作る」で探します")
         };
         let s = self.session.read(cx);
         let stale = s.stale_candidates();
@@ -421,7 +421,7 @@ impl Render for PairsScreen {
                     ("　要注意（あまり似ていません）", theme::warn())
                 };
                 let t = format!(
-                    "似ている度合い {:.2}　代表の顔 {} 枚のうち {} 枚が似ている（枠は一番似た 2 枚）{word}",
+                    "似ている度合い {:.2}　代表の顔 {} 枚のうち {} 枚が似ている{word}",
                     l.score, l.n_reps, l.n_matched
                 );
                 (t, color)
@@ -436,9 +436,9 @@ impl Render for PairsScreen {
             .child(theme::button(
                 "pair-same",
                 if waits {
-                    "残りを移す (Y)"
+                    "残りを移す"
                 } else {
-                    "同じ人 (Y)"
+                    "同じ人"
                 },
                 free && on,
                 cx.listener(|p, _, window, cx| p.same(window, cx)),
@@ -446,9 +446,9 @@ impl Render for PairsScreen {
             .child(theme::button(
                 "pair-different",
                 if waits {
-                    "統合をやめる (N)"
+                    "統合をやめる"
                 } else {
-                    "別人 (N)"
+                    "別人"
                 },
                 free && on,
                 cx.listener(|p, _, _, cx| p.different(cx)),
@@ -456,16 +456,16 @@ impl Render for PairsScreen {
             .child(theme::button(
                 "pair-pass",
                 if passed {
-                    "見送りを戻す (S)"
+                    "見送りを戻す"
                 } else {
-                    "見送り (S)"
+                    "見送る"
                 },
                 on,
                 cx.listener(|p, _, _, cx| p.pass(cx)),
             ))
             .child(theme::button(
                 "pair-undo",
-                "元に戻す (Ctrl+Z)",
+                "元に戻す",
                 free,
                 cx.listener(|p, _, _, cx| p.undo_last(cx)),
             ));
@@ -503,16 +503,16 @@ impl Render for PairsScreen {
                     .gap_2()
                     .p_2()
                     .text_sm()
-                    .child(theme::button(
+                    .child(theme::icon_button(
                         "pair-before",
-                        "←",
+                        Icon::ChevronLeft,
                         self.at().is_some_and(|at| at > 0),
                         cx.listener(|p, _, _, cx| p.step(-1, cx)),
                     ))
                     .child(place)
-                    .child(theme::button(
+                    .child(theme::icon_button(
                         "pair-after",
-                        "→",
+                        Icon::ChevronRight,
                         self.at().is_some_and(|at| at + 1 < self.listed.len()),
                         cx.listener(|p, _, _, cx| p.step(1, cx)),
                     ))
@@ -520,13 +520,10 @@ impl Render for PairsScreen {
                         d.child(div().text_color(theme::dim()).child("見送り"))
                     })
                     .when(n_passed > 0, |d| {
-                        d.child(theme::button(
+                        d.child(theme::checkbox(
                             "pair-passed",
-                            if self.with_passed {
-                                format!("見送った {n_passed} 組を隠す (V)")
-                            } else {
-                                format!("見送った {n_passed} 組も出す (V)")
-                            },
+                            format!("見送った {n_passed} 組も出す"),
+                            self.with_passed,
                             true,
                             cx.listener(|p, _, _, cx| p.toggle_passed(cx)),
                         ))
@@ -553,7 +550,7 @@ impl Render for PairsScreen {
                 ("←→", "前後の組"),
                 ("Y", "同じ人（統合）"),
                 ("N", "別人"),
-                ("S", "見送り"),
+                ("S", "見送る"),
                 ("V", "見送ったものも出す"),
                 ("Enter", "2 人のフォルダを開く"),
                 ("Ctrl+Z", "元に戻す"),

@@ -18,8 +18,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, SharedString,
-    Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, Subscription,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use pmm_domain::persons::person_name;
@@ -135,6 +135,7 @@ impl PeopleScreen {
             ),
             cx.subscribe(&grid, |this: &mut Self, _, ev: &GridEvent, cx| match ev {
                 GridEvent::Missing(files) => this.thumbs_missing(files, cx),
+                GridEvent::TitleClicked(_) => {}
             }),
         ];
         PeopleScreen {
@@ -283,16 +284,18 @@ impl PeopleScreen {
         if let Some(p) = self.person() {
             ids = p.files.iter().map(|f| f.id as u32).collect();
             badges = p.files.iter().map(badge).collect();
+            let only = p.sections.len() == 1;
             sections = p
                 .sections
                 .iter()
-                .map(|s| Section {
-                    title: if s.title.is_empty() {
-                        "フォルダの直下".into()
-                    } else {
-                        SharedString::from(s.title.clone())
-                    },
-                    start: s.files.start,
+                .map(|s| {
+                    let title = match s.title.as_str() {
+                        // no subfolder to tell it from
+                        "" if only => "",
+                        "" => "フォルダの直下",
+                        t => t,
+                    };
+                    Section::new(title.to_owned(), s.files.start)
                 })
                 .collect();
         }
@@ -712,7 +715,6 @@ impl Focusable for PeopleScreen {
 impl Render for PeopleScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let everyone = &self.roster.people;
-        let n_odd = everyone.iter().filter(|p| p.n_outliers > 0).count();
         let summary = if self.listed.len() == everyone.len() {
             format!("{} 人", everyone.len())
         } else {
@@ -740,11 +742,7 @@ impl Render for PeopleScreen {
                 .map_or("主フォルダなし".to_owned(), |(root, rel)| {
                     format!("{root}\\{rel}")
                 });
-            (
-                p.name.clone(),
-                format!("{at}　{} 件", p.files.len()),
-                p.n_outliers,
-            )
+            (p.name.clone(), at)
         });
         let no_files = self.person().is_some_and(|p| p.files.is_empty());
         let file = self.file_line(cx);
@@ -761,41 +759,41 @@ impl Render for PeopleScreen {
             .pb_1()
             .child(theme::button(
                 "rename",
-                "名前 (F2)",
+                "名前を変える",
                 free && someone,
                 cx.listener(|p, _, window, cx| p.rename(window, cx)),
             ))
             .child(theme::button(
                 "category",
-                "分類 (G)",
+                "分類を変える",
                 free && someone,
                 cx.listener(|p, _, window, cx| p.change_category(window, cx)),
             ))
             .child(theme::button(
                 "merge",
-                "統合 (M)",
+                "同じ人と統合",
                 free && someone,
                 cx.listener(|p, _, window, cx| p.same(window, cx)),
             ))
             .child(theme::button(
                 "take-out",
                 if chosen > 0 {
-                    format!("選んだ {chosen} 件を外へ (X)")
+                    format!("選んだ {chosen} 件を外へ")
                 } else {
-                    "選んだファイルを外へ (X)".to_owned()
+                    "選んだファイルを外へ".to_owned()
                 },
                 free && chosen > 0,
                 cx.listener(|p, _, window, cx| p.take_out(window, cx)),
             ))
             .child(theme::button(
                 "open",
-                "フォルダを開く (Enter)",
+                "エクスプローラーで開く",
                 someone,
                 cx.listener(|p, _, _, cx| p.open(cx)),
             ))
             .child(theme::button(
                 "people-undo",
-                "元に戻す (Ctrl+Z)",
+                "元に戻す",
                 free,
                 cx.listener(|p, _, _, cx| p.undo_last(cx)),
             ));
@@ -828,7 +826,7 @@ impl Render for PeopleScreen {
             .h_full()
             .flex()
             .flex_col()
-            .when_some(title, |d, (name, at, odd)| {
+            .when_some(title, |d, (name, at)| {
                 d.child(
                     div()
                         .flex()
@@ -845,10 +843,7 @@ impl Render for PeopleScreen {
                                 .text_xs()
                                 .text_color(theme::dim())
                                 .child(at),
-                        )
-                        .when(odd > 0, |d| {
-                            d.child(warn(format!("混入候補 {odd} 件")).flex_none())
-                        }),
+                        ),
                 )
             })
             .child(buttons)
@@ -893,9 +888,6 @@ impl Render for PeopleScreen {
                     .child(div().text_sm().text_color(theme::dim()).child("名前"))
                     .child(div().w(px(240.)).text_sm().child(self.filter.clone()))
                     .child(div().text_sm().child(summary))
-                    .when(n_odd > 0, |d| {
-                        d.child(warn(format!("混入候補のある人 {n_odd} 人")))
-                    })
                     .when_some(stale, |d, t| d.child(warn(t))),
             )
             .when_some(error, |d, e| {
@@ -914,8 +906,8 @@ impl Render for PeopleScreen {
                 ("↑↓ PageUp PageDown", "人物"),
                 ("/", "名前で絞る"),
                 ("Esc", "絞るのをやめる"),
-                ("F2", "名前"),
-                ("G", "分類"),
+                ("F2", "名前を変える"),
+                ("G", "分類を変える"),
                 ("M", "同じ人と統合"),
                 ("X", "選んだファイルを外へ"),
                 ("Enter", "エクスプローラーで開く"),

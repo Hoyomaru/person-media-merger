@@ -1880,7 +1880,7 @@ fn merge(
         on: true,
     });
     let batch = m.batch.filter(|_| !alone);
-    Ok(((t, batch, m.waits && m.moved == 0), d))
+    Ok(((t, batch, m.waits), d))
 }
 
 /// What the owner does to a person.
@@ -1983,7 +1983,7 @@ fn make_person(
     Ok(())
 }
 
-/// The line under a move: (text, the operation to undo, whether it went wrong).
+/// The line under a move: (text, the operation to undo, whether it, or a part of it, went wrong).
 fn move_note(name: &str, m: &Moved) -> (String, Option<i64>, bool) {
     match m {
         Moved::Planned { files, refused } => {
@@ -2026,7 +2026,8 @@ fn move_note(name: &str, m: &Moved) -> (String, Option<i64>, bool) {
             let batch = report
                 .batch
                 .filter(|_| *moved > 0 || report.removed_dirs > 0);
-            (t, batch, n_failed > 0 && *moved == 0)
+            let wrong = n_failed > 0 || matches!(after, Some(Err(_)));
+            (t, batch, wrong)
         }
     }
 }

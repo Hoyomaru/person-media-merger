@@ -21,7 +21,7 @@ use crate::theme;
 
 /// How many operations are listed.
 pub const LIMIT: usize = 500;
-const ROW: f32 = 40.;
+const ROW: f32 = 46.;
 
 /// The words of `move_log.reason` (design doc 2.3).
 pub fn reason_label(reason: &str) -> &str {
@@ -64,6 +64,30 @@ fn state_label(state: &str) -> &str {
 /// Steps still in effect (done, or an undo that failed).
 pub fn in_effect(b: &Batch) -> bool {
     b.n_done + b.n_undo_failed > 0
+}
+
+/// What an operation is, in short: how many steps, and how many of them did not end like the rest. `true`: something
+/// went wrong or was left half way.
+pub fn counts_line(b: &Batch) -> (String, bool) {
+    let mut out = vec![format!("{} 件", b.n_steps)];
+    let mut wrong = false;
+    for (n, word, bad) in [
+        (b.n_undone, "戻した", false),
+        (b.n_failed, "失敗", true),
+        (b.n_undo_failed, "戻せなかった", true),
+        (b.n_planned, "途中", true),
+    ] {
+        if n > 0 {
+            wrong |= bad;
+            // all of them: the word alone
+            out.push(if n == b.n_steps {
+                word.to_owned()
+            } else {
+                format!("{word} {n}")
+            });
+        }
+    }
+    (out.join("・"), wrong)
 }
 
 pub struct RecordScreen {
@@ -332,18 +356,7 @@ impl RecordScreen {
         range
             .map(|i| {
                 let b = &self.batches[i];
-                let mut counts = vec![format!("{} 件", b.n_steps)];
-                for (n, word) in [
-                    (b.n_done, "済"),
-                    (b.n_failed, "失敗"),
-                    (b.n_undone, "戻した"),
-                    (b.n_undo_failed, "戻せなかった"),
-                    (b.n_planned, "途中"),
-                ] {
-                    if n > 0 {
-                        counts.push(format!("{word} {n}"));
-                    }
-                }
+                let (counts, wrong) = counts_line(b);
                 div()
                     .id(("batch", i))
                     .w_full()
@@ -352,25 +365,40 @@ impl RecordScreen {
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .when(i == self.selected, |d| d.bg(theme::selected()))
                     .cursor_pointer()
+                    .map(|d| {
+                        if i == self.selected {
+                            d.bg(theme::selected())
+                        } else {
+                            d.hover(|h| h.bg(theme::line()))
+                        }
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.select(i, cx)))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .gap_2()
+                            .text_sm()
+                            // taken back: nothing of it is left
+                            .when(!in_effect(b), |d| d.text_color(theme::dim()))
                             .child(format!("操作 {}", b.batch))
-                            .child(reason_label(&b.reason).to_owned())
-                            .when(!in_effect(b), |d| {
-                                d.child(div().text_color(theme::dim()).child("（戻した）"))
-                            }),
+                            .child(reason_label(&b.reason).to_owned()),
                     )
-                    .child(div().text_xs().text_color(theme::dim()).child(format!(
-                        "{}　{}",
-                        short_time(&b.created_at),
-                        counts.join("・")
-                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(short_time(&b.created_at))
+                            .child(
+                                div()
+                                    .when(wrong, |d| d.text_color(theme::warn()))
+                                    .child(counts),
+                            ),
+                    )
                     .into_any_element()
             })
             .collect()
@@ -378,7 +406,7 @@ impl RecordScreen {
 }
 
 /// `2026-12-16T10:20:30.123` as `12-16 10:20`.
-fn short_time(t: &str) -> String {
+pub(crate) fn short_time(t: &str) -> String {
     match (t.get(5..10), t.get(11..16)) {
         (Some(d), Some(h)) => format!("{d} {h}"),
         _ => t.to_owned(),
@@ -395,6 +423,11 @@ impl Render for RecordScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can = self.can_undo(cx);
         let unsure = self.session.read(cx).unsure;
+        // how the steps of the chosen operation are, as its row says already
+        let usual = match self.selected_batch() {
+            Some(b) if !in_effect(b) && b.n_undone > 0 => "undone",
+            _ => "done",
+        };
         let detail = div()
             .id("record-steps")
             .flex_1()
@@ -411,35 +444,43 @@ impl Render for RecordScreen {
                     "undone" => theme::dim(),
                     _ => theme::text(),
                 };
+                let (odd, plain) = (s.state != usual, s.action == "move");
                 div()
                     .flex()
                     .flex_col()
                     .pb_1()
                     .border_b_1()
                     .border_color(theme::line())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(action_label(&s.action).to_owned())
-                            .child(
-                                div()
-                                    .text_color(state_color)
-                                    .child(state_label(&s.state).to_owned()),
-                            ),
-                    )
+                    // a file moved, like the rest: the two paths say it
+                    .when(odd || !plain, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(action_label(&s.action).to_owned())
+                                .when(odd, |d| {
+                                    d.child(
+                                        div()
+                                            .text_color(state_color)
+                                            .child(state_label(&s.state).to_owned()),
+                                    )
+                                }),
+                        )
+                    })
                     .child(div().text_color(theme::dim()).child(s.src.clone()))
                     .when(!s.dst.is_empty() && s.dst != s.src, |d| {
-                        d.child(div().text_color(theme::dim()).child(format!("→ {}", s.dst)))
+                        d.child(format!("→ {}", s.dst))
                     })
                     .when_some(s.error.clone(), |d, e| {
                         d.child(div().text_color(theme::bad()).child(e))
                     })
             }));
+        // why an operation still in effect cannot be undone; of one taken back there is nothing to say
+        let stands = self.ready && self.selected_batch().is_some_and(in_effect);
         let undo_line = match &can {
-            Ok(_) => div(),
-            Err(why) => div().text_xs().text_color(theme::warn()).child(why.clone()),
+            Err(why) if stands => div().text_xs().text_color(theme::warn()).child(why.clone()),
+            _ => div(),
         };
         div()
             .id("record")
@@ -498,7 +539,7 @@ impl Render for RecordScreen {
                                     .p_2()
                                     .child(theme::button(
                                         "undo-batch",
-                                        "元に戻す (U)",
+                                        "元に戻す",
                                         can.is_ok(),
                                         cx.listener(|this, _, _, cx| this.undo_selected(cx)),
                                     ))
@@ -512,5 +553,35 @@ impl Render for RecordScreen {
                 ("U", "選んだ操作を戻す"),
                 ("Ctrl+Z", "最後の操作を戻す"),
             ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_counts_name_only_what_did_not_go_like_the_rest() {
+        let batch = |n_done, n_failed, n_undone, n_undo_failed| Batch {
+            batch: 1,
+            reason: "sort".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            n_steps: n_done + n_failed + n_undone + n_undo_failed,
+            n_planned: 0,
+            n_done,
+            n_failed,
+            n_undone,
+            n_undo_failed,
+        };
+        let line = |b| counts_line(&b);
+        assert_eq!(line(batch(20, 0, 0, 0)), ("20 件".into(), false));
+        assert_eq!(line(batch(0, 0, 20, 0)), ("20 件・戻した".into(), false));
+        assert_eq!(
+            line(batch(17, 1, 0, 2)),
+            ("20 件・失敗 1・戻せなかった 2".into(), true)
+        );
+        // nothing was done, so nothing was taken back either
+        assert_eq!(line(batch(0, 3, 0, 0)), ("3 件・失敗".into(), true));
     }
 }

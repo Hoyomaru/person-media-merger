@@ -3,7 +3,7 @@
 
 use gpui::{
     AppContext, ClipboardItem, Entity, ExternalPaths, FileDropEvent, Focusable, Image, ImageFormat,
-    KeyDownEvent, Keystroke, TestApp, TestAppWindow, point, px,
+    KeyDownEvent, Keystroke, MouseButton, TestApp, TestAppWindow, point, px,
 };
 use pmm_shell::{Reading, Unsure};
 
@@ -17,6 +17,7 @@ use crate::session::{ChainState, JobKind, Session, WorkerCommand};
 use crate::sort::SortScreen;
 use crate::test_support::{self, Temp};
 use crate::text_input::bind_keys;
+use crate::thumb_grid::GridEvent;
 use crate::watch::WatchWindow;
 
 fn session(app: &mut TestApp, name: &str) -> (Temp, Entity<Session>) {
@@ -475,6 +476,23 @@ fn outside_the_sorting_places_nothing_moves() {
     win.simulate_keystrokes("n");
     let shoot = t.nas().join("Pre").join("撮影").display().to_string();
     win.read(|w, _| assert_eq!(w.navigated.as_deref(), Some(shoot.as_str())));
+}
+
+#[test]
+fn a_move_that_left_a_file_behind_is_not_told_as_a_success() {
+    let mut app = TestApp::new();
+    let (t, s) = session(&mut app, "part-failed");
+    let mut win = watch(&mut app, &s, &t);
+    std::fs::remove_file(t.nas().join("Pre").join("撮影").join("b.jpg")).unwrap();
+    win.simulate_keystrokes("1");
+    app.run_until_parked();
+    assert!(t.nas().join("人物別").join("山田").join("a.jpg").is_file());
+    app.read(|cx| {
+        let n = s.read(cx).note.clone().unwrap();
+        assert!(n.text.contains("1 件は動かせませんでした"), "{}", n.text);
+        assert!(n.error, "in the colour of what went wrong");
+        assert!(n.batch.is_some(), "what did move can be taken back");
+    });
 }
 
 #[test]
@@ -1413,7 +1431,18 @@ fn b_moves_the_marked_folders_of_one_person_at_once() {
     win.draw();
     let got = seen(&win).unwrap();
     assert_eq!((got.1.as_deref(), got.2.len()), (Some("混在"), 3));
-    win.simulate_keystrokes("space enter");
+    // a click on a folder's title goes there and takes its mark off, and another puts it on again
+    let title = |win: &mut TestAppWindow<SortScreen>, n: usize| {
+        win.update(|w, _, cx| {
+            let grid = w.by_person().unwrap().read(cx).grid.clone();
+            grid.update(cx, |_, cx| cx.emit(GridEvent::TitleClicked(n)));
+        });
+        let got = seen(win).unwrap();
+        (got.1, got.2.len())
+    };
+    assert_eq!(title(&mut win, 0), (Some("別".into()), 2));
+    assert_eq!(title(&mut win, 0), (Some("別".into()), 3));
+    win.simulate_keystrokes("down down space enter");
     app.run_until_parked();
     assert_eq!(
         names_in(&t, "人物別\\山田"),
@@ -1443,6 +1472,23 @@ fn b_moves_the_marked_folders_of_one_person_at_once() {
     assert!(seen(&win).is_none());
     win.simulate_keystrokes("j");
     assert_eq!(sort_folder(&win).as_deref(), Some("混在"));
+}
+
+#[test]
+fn a_click_on_a_folder_of_the_tree_shows_its_files() {
+    let mut app = TestApp::new();
+    let (_t, _s, mut win) = mixed_folder(&mut app, "sort-click");
+    win.draw();
+    let (at, name) = win.read(|w, cx| {
+        let t = w.tree.read(cx);
+        // 混在 is the one shown; the row above it is another folder of Pre
+        let row = t.selected_row() - 1;
+        (t.row_at(row), t.node(t.visible()[row]).name.to_string())
+    });
+    assert_ne!(sort_folder(&win), Some(name.clone()));
+    win.simulate_click(at, MouseButton::Left);
+    app.run_until_parked();
+    assert_eq!(sort_folder(&win), Some(name));
 }
 
 #[test]
@@ -2224,10 +2270,8 @@ fn the_people_screen_lists_persons_and_cuts_their_files_into_folders() {
     );
     let all = ["Sato", "山田", "鈴木"].map(String::from).to_vec();
     assert_eq!(listed(&win), (all.clone(), Some("Sato".into())));
-    assert_eq!(
-        people_rows(&win),
-        [(Some("フォルダの直下".into()), vec![]), (None, vec![13])]
-    );
+    // no subfolder: no title either
+    assert_eq!(people_rows(&win), [(None, vec![13])]);
 
     win.simulate_keystrokes("down");
     win.draw();

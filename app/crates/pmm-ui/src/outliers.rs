@@ -275,10 +275,7 @@ impl OutliersScreen {
                             ))
                         },
                     );
-                    sections.push(Section {
-                        title,
-                        start: ids.len(),
-                    });
+                    sections.push(Section::new(title, ids.len()));
                 }
                 ids.push(f.id as u32);
                 badges.push(self.badge(f, o));
@@ -301,7 +298,7 @@ impl OutliersScreen {
         let (text, color) = if self.passed.contains(&f.id) {
             ("見送り".into(), theme::dim())
         } else {
-            (format!("{:.2}", o.other?.1).into(), theme::warn())
+            (format!("{:.2}", o.other?.1).into(), theme::text())
         };
         Some(Badge {
             text,
@@ -543,13 +540,11 @@ impl OutliersScreen {
         rows.into_iter()
             .map(|(row, p, n)| {
                 let face = p.face.and_then(|id| self.faces.read(cx).get(id));
-                let right = div()
-                    .child(div().text_color(theme::warn()).child(format!("{n} 件")))
-                    .child(
-                        div()
-                            .text_color(theme::dim())
-                            .child(format!("全 {} 件", p.files.len())),
-                    );
+                let right = div().child(format!("{n} 件")).child(
+                    div()
+                        .text_color(theme::dim())
+                        .child(format!("全 {} 件", p.files.len())),
+                );
                 person_row(row, p, face, self.selected == Some(p.id), right)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.focus, cx);
@@ -581,11 +576,11 @@ impl OutliersScreen {
                 )
         };
         let own = o.own_score.map_or("比べられません".to_owned(), |s| {
-            format!("このファイルと {s:.2}")
+            format!("似ている度合い {s:.2}")
         });
         let p = self.person();
         let other = o.other.map(|(id, s)| {
-            let line = format!("このファイルと {s:.2}（もっと似ている）");
+            let line = format!("似ている度合い {s:.2}");
             one(find(&self.roster, id), called(&self.roster, id), line)
         });
         div()
@@ -600,11 +595,7 @@ impl OutliersScreen {
                     .flex()
                     .flex_row()
                     .gap_2()
-                    .child(one(
-                        p,
-                        format!("今の人物: {}", p.map_or("", |p| p.name.as_str())),
-                        own,
-                    ))
+                    .child(one(p, p.map_or(String::new(), |p| p.name.clone()), own))
                     .child(other.unwrap_or_else(|| {
                         one(
                             None,
@@ -685,17 +676,17 @@ impl Render for OutliersScreen {
         } else if n_passed > 0 {
             Some("残りはありません。見送ったものは V で出せます")
         } else {
-            Some("混入候補はありません。候補は「処理」の「候補作り」で探します")
+            Some("混入候補はありません。候補は「処理」の「候補を作る」で探します")
         };
         let stale = self.session.read(cx).stale_candidates();
         let free = self.session.read(cx).moves_blocked().is_none();
         let chosen = self.chosen(cx);
         let n = chosen.len();
         let all_passed = n > 0 && chosen.iter().all(|f| self.passed.contains(f));
-        let what = if self.large {
-            "この 1 件".to_owned()
-        } else {
-            format!("選んだ {n} 件")
+        let what = match n {
+            _ if self.large => "この 1 件".to_owned(),
+            0 => "選んだファイル".to_owned(),
+            n => format!("選んだ {n} 件"),
         };
         let buttons = div()
             .flex()
@@ -706,29 +697,29 @@ impl Render for OutliersScreen {
             .pb_1()
             .child(theme::button(
                 "odd-out",
-                format!("{what}を外へ (X)"),
+                format!("{what}を外へ"),
                 free && n > 0,
                 cx.listener(|p, _, window, cx| p.take_out(window, cx)),
             ))
             .child(theme::button(
                 "odd-keep",
-                "この人で合っている (K)",
+                "この人で合っている",
                 free && n > 0,
                 cx.listener(|p, _, _, cx| p.keep(cx)),
             ))
             .child(theme::button(
                 "odd-pass",
                 if all_passed {
-                    "見送りを戻す (S)"
+                    "見送りを戻す"
                 } else {
-                    "見送り (S)"
+                    "見送る"
                 },
                 n > 0,
                 cx.listener(|p, _, _, cx| p.pass(cx)),
             ))
             .child(theme::button(
                 "odd-undo",
-                "元に戻す (Ctrl+Z)",
+                "元に戻す",
                 free,
                 cx.listener(|p, _, _, cx| p.undo_last(cx)),
             ));
@@ -824,13 +815,10 @@ impl Render for OutliersScreen {
                             .child(format!("{} 人　{n_files} 件", self.listed.len())),
                     )
                     .when(n_passed > 0, |d| {
-                        d.child(theme::button(
+                        d.child(theme::checkbox(
                             "odd-passed",
-                            if self.with_passed {
-                                format!("見送った {n_passed} 件を隠す (V)")
-                            } else {
-                                format!("見送った {n_passed} 件も出す (V)")
-                            },
+                            format!("見送った {n_passed} 件も出す"),
+                            self.with_passed,
                             true,
                             cx.listener(|p, _, _, cx| p.toggle_passed(cx)),
                         ))
@@ -856,7 +844,7 @@ impl Render for OutliersScreen {
                 ("Space", "大きく見る"),
                 ("X", "外へ"),
                 ("K", "この人で合っている"),
-                ("S", "見送り"),
+                ("S", "見送る"),
                 ("V", "見送ったものも出す"),
                 ("Enter", "エクスプローラーで開く"),
                 ("Ctrl+Z", "元に戻す"),

@@ -1,6 +1,6 @@
 //! The 「切り抜き」 screen (design doc 6.3; M4 plan 4.6): an image that may be only a frame cut out of a video, a
-//! match at a time. The image is at the left, the video's frame it matched at the right, and between them how well
-//! they match, with a warning when the image is larger than the frame (probably not a frame grab).
+//! match at a time. The image is at the left, the video's frame it matched at the right, and above them how well they
+//! match, with a warning when the image is larger than the frame (probably not a frame grab).
 //!
 //! The matches come grouped by video and in the video's order (`pmm_db::framegrab::open`). One decided about
 //! leaves, and the next one takes its place.
@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Subscription, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
 
 use pmm_core::paths::join;
@@ -28,11 +28,8 @@ use pmm_db::framegrab::{Match, Side};
 use crate::keys::repeats;
 use crate::large::{Ask, LargePictures, around, picture};
 use crate::session::{Session, Written};
-use crate::theme;
+use crate::theme::{self, Icon};
 use crate::thumb_grid::{Badge, ThumbGrid};
-
-/// The width of the numbers between the two pictures.
-const MIDDLE: f32 = 200.;
 
 pub struct GrabsScreen {
     session: Entity<Session>,
@@ -374,43 +371,16 @@ impl GrabsScreen {
             .children(lines.map(|l| div().text_xs().truncate().text_color(theme::dim()).child(l)))
     }
 
-    fn numbers(m: &Match) -> gpui::Div {
-        let f = |v: Option<f64>, d: usize| v.map_or("–".to_owned(), |v| format!("{v:.d$}"));
-        let rows = [
-            ("NCC", f(m.ncc, 3)),
-            (
-                "一致点",
-                m.inliers.map_or("–".to_owned(), |n| format!("{n} 個")),
-            ),
-            ("倍率", f(m.scale, 2)),
-            ("粗い似ている度合い", f(m.coarse_sim, 2)),
-        ];
-        div()
-            .w(px(MIDDLE))
-            .flex_none()
-            .h_full()
-            .p_2()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap_2()
-            .border_x_1()
-            .border_color(theme::line())
-            .children(rows.map(|(k, v)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_xs().text_color(theme::dim()).child(k))
-                    .child(div().text_sm().child(v))
-            }))
-            .when(m.not_grab, |d| {
-                d.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme::warn())
-                        .child("切り抜きではなさそう（画像のほうがコマより大きい）"),
-                )
-            })
+    /// How well the two match.
+    fn likeness(m: &Match) -> String {
+        let mut out = Vec::new();
+        if let Some(ncc) = m.ncc {
+            out.push(format!("似ている度合い {ncc:.2}"));
+        }
+        if let Some(n) = m.inliers {
+            out.push(format!("一致点 {n} 個"));
+        }
+        out.join("　")
     }
 }
 
@@ -444,7 +414,8 @@ impl Render for GrabsScreen {
             format!("{} / {} 組", at + 1, self.matches.len())
         });
         let nobody = (self.matches.is_empty() && self.error.is_none())
-            .then_some("切り抜きの候補はありません。候補は「処理」の「切り抜き探し」で探します");
+            .then_some("切り抜きの候補はありません。候補は「処理」の「切り抜きを探す」で探します");
+        let line = self.shown().map(|m| (Self::likeness(m), m.not_grab));
         let body = self.shown().map(|m| {
             let at = m.pts.map_or("–".to_owned(), clock);
             let length = m
@@ -471,8 +442,7 @@ impl Render for GrabsScreen {
                 .flex()
                 .flex_row()
                 .child(image)
-                .child(Self::numbers(m))
-                .child(frame)
+                .child(frame.border_l_1().border_color(theme::line()))
         });
         let buttons = div()
             .flex()
@@ -483,34 +453,37 @@ impl Render for GrabsScreen {
             .pb_1()
             .child(theme::button(
                 "grab-retreat",
-                "画像を退避 (R)",
+                "画像を退避",
                 free && on,
                 cx.listener(|g, _, _, cx| g.retreat(cx)),
             ))
             .child(theme::button(
                 "grab-dismiss",
-                "違う (D)",
+                "違う",
                 free && on,
                 cx.listener(|g, _, _, cx| g.dismiss(cx)),
             ))
             .child(theme::button(
-                "grab-together",
-                format!("この動画の {same_video} 件をまとめて (A)"),
-                same_video > 1,
-                cx.listener(|g, _, _, cx| g.toggle_together(cx)),
-            ))
-            .child(theme::button(
                 "grab-open",
-                "動画を開く (O)",
+                "動画を開く",
                 on,
                 cx.listener(|g, _, _, cx| g.open_video(cx)),
             ))
             .child(theme::button(
                 "grab-undo",
-                "元に戻す (Ctrl+Z)",
+                "元に戻す",
                 free,
                 cx.listener(|g, _, _, cx| g.undo_last(cx)),
-            ));
+            ))
+            // last: it comes and goes from pair to pair, and the others stay in their places
+            .when(same_video > 1, |d| {
+                d.child(theme::button(
+                    "grab-together",
+                    format!("この動画の {same_video} 件をまとめて"),
+                    true,
+                    cx.listener(|g, _, _, cx| g.toggle_together(cx)),
+                ))
+            });
         div()
             .id("grabs")
             .track_focus(&self.focus)
@@ -526,22 +499,41 @@ impl Render for GrabsScreen {
                     .gap_2()
                     .p_2()
                     .text_sm()
-                    .child(theme::button(
+                    .child(theme::icon_button(
                         "grab-before",
-                        "←",
+                        Icon::ChevronLeft,
                         self.at().is_some_and(|at| at > 0),
                         cx.listener(|g, _, _, cx| g.step(-1, cx)),
                     ))
                     .child(place)
-                    .child(theme::button(
+                    .child(theme::icon_button(
                         "grab-after",
-                        "→",
+                        Icon::ChevronRight,
                         self.at().is_some_and(|at| at + 1 < self.matches.len()),
                         cx.listener(|g, _, _, cx| g.step(1, cx)),
                     )),
             )
             .when_some(self.error.clone(), |d, e| {
                 d.child(div().p_2().text_sm().text_color(theme::bad()).child(e))
+            })
+            .when_some(line, |d, (likeness, not_grab)| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_3()
+                        .px_2()
+                        .pb_1()
+                        .text_sm()
+                        .child(likeness)
+                        .when(not_grab, |d| {
+                            d.child(
+                                div()
+                                    .text_color(theme::warn())
+                                    .child("切り抜きではなさそう（画像のほうがコマより大きい）"),
+                            )
+                        }),
+                )
             })
             .when(on, |d| d.child(buttons))
             .when_some(nobody, |d, t| {
@@ -588,25 +580,25 @@ impl GrabsScreen {
                     .pb_1()
                     .child(theme::button(
                         "together-retreat",
-                        format!("選んだ {n} 件を退避 (R)"),
+                        format!("選んだ {n} 件を退避"),
                         free && n > 0,
                         cx.listener(|g, _, _, cx| g.retreat(cx)),
                     ))
                     .child(theme::button(
                         "together-all",
-                        "全部選ぶ・外す (A)",
+                        "全部選ぶ・外す",
                         true,
                         cx.listener(|g, _, _, cx| g.grid.update(cx, |g, cx| g.select_all(cx))),
                     ))
                     .child(theme::button(
                         "together-back",
-                        "1 組ずつ見る (Esc)",
+                        "1 組ずつ見る",
                         true,
                         cx.listener(|g, _, _, cx| g.toggle_together(cx)),
                     ))
                     .child(theme::button(
                         "together-undo",
-                        "元に戻す (Ctrl+Z)",
+                        "元に戻す",
                         free,
                         cx.listener(|g, _, _, cx| g.undo_last(cx)),
                     )),

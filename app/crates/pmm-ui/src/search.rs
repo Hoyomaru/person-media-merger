@@ -260,6 +260,7 @@ impl SearchScreen {
             cx.observe(&grid, |_, _, cx| cx.notify()),
             cx.subscribe(&grid, |this: &mut Self, _, ev: &GridEvent, cx| match ev {
                 GridEvent::Missing(files) => this.thumbs_missing(files, cx),
+                GridEvent::TitleClicked(_) => {}
             }),
         ];
         SearchScreen {
@@ -592,17 +593,10 @@ impl SearchScreen {
         let same = self.same.iter().filter(|f| self.places.contains_key(f));
         for f in same {
             items.push(*f as u32);
-            badges.push(Some(Badge {
-                text: "同じ中身".into(),
-                color: theme::good(),
-                framed: true,
-            }));
+            badges.push(None); // the title says it
         }
         if !items.is_empty() {
-            sections.push(Section {
-                title: "同じ中身のファイル".into(),
-                start: 0,
-            });
+            sections.push(Section::new("同じ中身のファイル", 0));
         }
         let start = items.len();
         for f in alike {
@@ -616,10 +610,7 @@ impl SearchScreen {
             }
         }
         if items.len() > start {
-            sections.push(Section {
-                title: "似ている顔のあるファイル".into(),
-                start,
-            });
+            sections.push(Section::new("似ている顔のあるファイル", start));
         }
         self.grid.update(cx, |g, cx| {
             if again {
@@ -747,7 +738,7 @@ impl SearchScreen {
         let n = match self.faces() {
             (None, _) => {
                 return (
-                    "画像か動画をここに落とすか、Ctrl+V で貼り付けてください".into(),
+                    "画像か動画をここに落とすか、貼り付けてください".into(),
                     theme::dim(),
                 );
             }
@@ -793,6 +784,8 @@ impl Render for SearchScreen {
             .file(cx)
             .map(|f| pmm_core::paths::join(&f.root, &f.rel_path));
         let strip = self.face_strip(cx);
+        // nothing was given yet: no empty lists, and no buttons for what is in them
+        let begun = self.name.is_some();
         let buttons = div()
             .flex()
             .flex_row()
@@ -802,22 +795,24 @@ impl Render for SearchScreen {
             .pb_1()
             .child(theme::button(
                 "search-paste",
-                "貼り付けて探す (Ctrl+V)",
+                "貼り付けて探す",
                 true,
                 cx.listener(|s, _, _, cx| s.paste(cx)),
             ))
-            .child(theme::button(
-                "search-person",
-                "人物を開く (Enter)",
-                someone,
-                cx.listener(|s, _, _, cx| s.open_person(cx)),
-            ))
-            .child(theme::button(
-                "search-file",
-                "ファイルをエクスプローラーで開く (O)",
-                file.is_some(),
-                cx.listener(|s, _, _, cx| s.open_file(cx)),
-            ));
+            .when(begun, |d| {
+                d.child(theme::button(
+                    "search-person",
+                    "人物を開く",
+                    someone,
+                    cx.listener(|s, _, _, cx| s.open_person(cx)),
+                ))
+                .child(theme::button(
+                    "search-file",
+                    "ファイルをエクスプローラーで開く",
+                    file.is_some(),
+                    cx.listener(|s, _, _, cx| s.open_file(cx)),
+                ))
+            });
         let list = div()
             .w(px(340.))
             .h_full()
@@ -875,36 +870,39 @@ impl Render for SearchScreen {
             )
             .child(buttons)
             .children(strip)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_row()
-                    .border_t_1()
-                    .border_color(theme::line())
-                    .child(list)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(div().flex_1().min_h_0().child(self.grid.clone()))
-                            .when_some(file, |d, path| {
-                                d.child(
-                                    div()
-                                        .p_1()
-                                        .border_t_1()
-                                        .border_color(theme::line())
-                                        .text_xs()
-                                        .truncate()
-                                        .child(path),
-                                )
-                            }),
-                    ),
-            )
+            .when(!begun, |d| d.child(div().flex_1()))
+            .when(begun, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_row()
+                        .border_t_1()
+                        .border_color(theme::line())
+                        .child(list)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .child(div().flex_1().min_h_0().child(self.grid.clone()))
+                                .when_some(file, |d, path| {
+                                    d.child(
+                                        div()
+                                            .p_1()
+                                            .border_t_1()
+                                            .border_color(theme::line())
+                                            .text_xs()
+                                            .truncate()
+                                            .child(path),
+                                    )
+                                }),
+                        ),
+                )
+            })
             .child(theme::key_hints(&[
                 ("Ctrl+V", "貼り付けた画像で探す"),
                 ("←→", "顔"),

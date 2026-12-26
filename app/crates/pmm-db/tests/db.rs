@@ -224,6 +224,7 @@ fn runs_and_how_stale_the_candidates_are() {
     add_run(&rw, "scan", "done", None);
     let used = add_run(&rw, "match-people", "done", Some(0));
     add_run(&rw, "match-people", "failed", Some(1));
+    add_run(&rw, "crops", "done", None); // the screens' own work
     for _ in 0..3 {
         pmm_db::bump_data_version(&rw).unwrap();
     }

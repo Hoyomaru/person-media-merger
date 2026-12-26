@@ -33,10 +33,13 @@ fn run(r: &Row<'_>) -> rusqlite::Result<Run> {
     })
 }
 
-/// The latest `limit` runs, newest first (「処理」's history).
+/// The latest `limit` runs, newest first (「処理」's history). Those of `thumbs` and `crops`, which the screens ask for by
+/// themselves again and again, only when they went wrong.
 pub fn runs(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<Run>> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {RUN_COLUMNS} FROM worker_runs ORDER BY id DESC LIMIT ?1"
+        "SELECT {RUN_COLUMNS} FROM worker_runs \
+         WHERE command NOT IN ('thumbs', 'crops') OR status IN ('failed', 'aborted') \
+         ORDER BY id DESC LIMIT ?1"
     ))?;
     stmt.query_map([limit as i64], run)?.collect()
 }

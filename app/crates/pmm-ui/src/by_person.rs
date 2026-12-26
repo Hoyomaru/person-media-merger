@@ -5,7 +5,7 @@
 //! Nothing is marked at first: what is moved is what the owner looked at. All marked folders go in one operation, so
 //! one `Ctrl+Z` brings them back.
 //!
-//! Keys: `←` `→` the person, `↑` `↓` the folder, `Space` marks it, `A` marks every folder without a file that looks like
+//! Keys: `←` `→` the person, `↑` `↓` the folder, `Space` (or a click on its title) marks it, `A` marks every folder without a file that looks like
 //! someone else (or none), `Enter` moves the marked ones, `F` and `T` as on the screen, `Ctrl+Z` takes the last move
 //! back, `Esc` closes.
 
@@ -25,7 +25,7 @@ use crate::faces::{FaceCache, face_box};
 use crate::keys::repeats;
 use crate::session::Session;
 use crate::theme;
-use crate::thumb_grid::{Badge, Section, ThumbGrid};
+use crate::thumb_grid::{Badge, GridEvent, Mark, Section, ThumbGrid};
 
 type Key = (String, String);
 
@@ -94,6 +94,12 @@ impl ByPerson {
                 cx.notify();
             }),
             cx.observe(&faces, |_, _, cx| cx.notify()),
+            cx.subscribe(&grid, |this: &mut Self, _, ev: &GridEvent, cx| {
+                if let GridEvent::TitleClicked(n) = ev {
+                    this.folder = *n;
+                    this.toggle_mark(cx);
+                }
+            }),
         ];
         let mut b = ByPerson {
             generation: session.read(cx).generation,
@@ -183,30 +189,36 @@ impl ByPerson {
         )
     }
 
-    fn title(&self, at: usize, f: &FolderOf, index: &SortIndex) -> SharedString {
+    /// A folder's title: how sure its candidate is, and what a move takes when that is not simply all of it.
+    fn title(&self, f: &FolderOf, index: &SortIndex) -> SharedString {
         let files = self.takes(f, index);
         let (others, rest) = index.not_theirs(&files, f.cand.person);
         let how = match f.cand.level.label() {
             "" => "同じファイルあり".to_owned(),
             level => format!("似ている度合い {level}"),
         };
-        let mut t = format!(
-            "{}{} {}　{how}　移すのは {} 件",
-            if at == self.folder { "▶ " } else { "　 " },
-            if self.is_marked(f) { "☑" } else { "☐" },
-            f.title,
-            files.len(),
-        );
+        let mut t = format!("{}　{how}", f.title);
+        if files.len() < f.files.len() {
+            t.push_str(&format!("　移すのは {} 件", files.len()));
+        }
         if let Some(why) = why_mixed(others, rest) {
             t.push_str(&format!("（{why}）"));
         }
         t.into()
     }
 
-    fn titles(&self, cx: &App) -> Vec<SharedString> {
+    fn titles(&self, cx: &App) -> Vec<(SharedString, Mark)> {
         let index = self.index(cx);
         let folders = self.folders().iter().enumerate();
-        folders.map(|(i, f)| self.title(i, f, &index)).collect()
+        folders
+            .map(|(i, f)| {
+                let mark = Mark {
+                    on: self.is_marked(f),
+                    current: i == self.folder,
+                };
+                (self.title(f, &index), mark)
+            })
+            .collect()
     }
 
     /// Puts the person's folders in the grid, those that stay behind told apart.
@@ -214,10 +226,11 @@ impl ByPerson {
         let index = self.index(cx);
         let titles = self.titles(cx);
         let (mut ids, mut badges, mut sections) = (Vec::new(), Vec::new(), Vec::new());
-        for (f, title) in self.folders().iter().zip(titles) {
+        for (f, (title, mark)) in self.folders().iter().zip(titles) {
             sections.push(Section {
                 title,
                 start: ids.len(),
+                mark: Some(mark),
             });
             let goes: HashSet<i64> = self.takes(f, &index).into_iter().collect();
             for &file in &f.files {
@@ -457,7 +470,6 @@ impl Render for ByPerson {
             .and_then(|p| index.person(p))
             .map(|p| p.name.clone());
         let (n_marked, n_files) = (self.marked.len(), self.files_to_move(cx).len());
-        let on = |on: bool| if on { " ✓" } else { "" };
         let buttons = div()
             .flex()
             .flex_row()
@@ -468,37 +480,33 @@ impl Render for ByPerson {
                 "by-person-move",
                 match &name {
                     Some(name) if n_marked > 0 => {
-                        format!("印を付けた {n_marked} か所の {n_files} 件を {name} へ移す (Enter)")
+                        format!("印を付けた {n_marked} か所の {n_files} 件を {name} へ移す")
                     }
-                    _ => "印を付けたフォルダを移す (Enter)".to_owned(),
+                    _ => "印を付けたフォルダを移す".to_owned(),
                 },
                 free && n_files > 0,
                 cx.listener(|b, _, _, cx| b.move_marked(cx)),
             ))
             .child(theme::button(
-                "by-person-mark",
-                "印 (Space)",
-                self.current().is_some(),
-                cx.listener(|b, _, _, cx| b.toggle_mark(cx)),
-            ))
-            .child(theme::button(
                 "by-person-all",
-                "別の人のいないものに全部印 (A)",
+                "別の人のいないものに全部印",
                 self.current().is_some(),
                 cx.listener(|b, _, _, cx| b.mark_clear_ones(cx)),
             ))
-            .child(theme::button(
+            .child(theme::checkbox(
                 "by-person-only",
-                format!("その人の分だけ移す{} (T)", on(self.only_theirs)),
+                "その人の分だけ移す",
+                self.only_theirs,
                 true,
                 cx.listener(|b, _, _, cx| {
                     b.only_theirs = !b.only_theirs;
                     b.put_files(cx);
                 }),
             ))
-            .child(theme::button(
+            .child(theme::checkbox(
                 "by-person-faceless",
-                format!("顔のないファイルも移す{} (F)", on(self.with_faceless)),
+                "顔のないファイルも移す",
+                self.with_faceless,
                 true,
                 cx.listener(|b, _, _, cx| {
                     b.with_faceless = !b.with_faceless;
@@ -507,7 +515,7 @@ impl Render for ByPerson {
             ))
             .child(theme::button(
                 "by-person-close",
-                "閉じる (Esc)",
+                "閉じる",
                 true,
                 cx.listener(|_, _, _, cx| cx.emit(Closed)),
             ));

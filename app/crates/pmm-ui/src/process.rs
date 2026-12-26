@@ -1,17 +1,18 @@
 //! The 「処理」 screen (design doc 6.3, M1 plan 1.16, M2 plan 2.9): runs pmm-worker, shows how far it got and
 //! can stop it, and lists the past runs. It queues the scan, analyze, folder-stats and match-people, and
-//! 「全部まとめて」 (all of them in turn, with the person sync before match-people; a step that does not end
-//! well stops the rest). The waiting jobs can be raised or taken off, and the running ones stopped, one by
+//! 「全部まとめて」 (all of them and the frame-grab search in turn, with the person sync before match-people; a step that
+//! does not end well stops the rest). The waiting jobs can be raised or taken off, and the running ones stopped, one by
 //! one.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Rgba, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use pmm_db::reads::Run;
-use pmm_worker_client::{State, Status};
+use pmm_worker_client::{Outcome, Slot, State, Status};
 
+use crate::record::short_time;
 use crate::session::{Chain, ChainState, Job, JobKind, Session};
 use crate::theme;
 use pmm_worker_client::JobId;
@@ -82,11 +83,12 @@ impl ProcessScreen {
 }
 
 /// The jobs the screen runs one by one, with their buttons.
-const RUNNABLE: [(JobKind, &str); 4] = [
-    (JobKind::Scan, "走査する (S)"),
+const RUNNABLE: [(JobKind, &str); 5] = [
+    (JobKind::Scan, "走査する"),
     (JobKind::Analyze, "解析する"),
     (JobKind::FolderStats, "推定する"),
     (JobKind::MatchPeople, "候補を作る"),
+    (JobKind::Framegrab, "切り抜きを探す"),
 ];
 
 /// A length of time, roughly.
@@ -143,18 +145,21 @@ pub fn job_lines(job: &Job) -> Vec<String> {
         Status::NotStarted(e) => out.push(format!("pmm-worker を起動できません: {e}")),
         Status::Running | Status::Ended(_) => {}
     }
-    if let Some(p) = &s.phase {
+    // of one that ended well, what came out of it says enough
+    let well = s.exit.is_some() && s.error.is_none() && s.result.is_some();
+    if let Some(p) = s.phase.as_ref().filter(|_| !well) {
         out.push(p.label.clone());
     }
-    if let Some(p) = &s.progress {
+    if let Some(p) = s.progress.as_ref().filter(|_| !well) {
         let mut t = match p.total {
             Some(total) => format!("{} / {}", p.done, total),
             None => format!("{} 件", p.done),
         };
-        let mut counts: Vec<_> = p.counts.iter().filter(|(_, n)| **n > 0).collect();
-        counts.sort();
-        for (k, n) in counts {
-            t.push_str(&format!("　{k} {n}"));
+        let counts = COUNTS
+            .iter()
+            .filter_map(|(key, word)| Some((word, *p.counts.get(*key)?)));
+        for (word, n) in counts.filter(|(_, n)| *n > 0) {
+            t.push_str(&format!("　{word} {n}"));
         }
         if let Some(eta) = p.eta_s.filter(|e| *e > 0. && s.exit.is_none()) {
             t.push_str(&format!("　あと {}", about(eta)));
@@ -178,9 +183,9 @@ pub fn job_lines(job: &Job) -> Vec<String> {
                 n("left")
             ));
         } else {
-            let parts = result_numbers(r);
-            if !parts.is_empty() {
-                out.push(parts.join("・"));
+            let line = result_line(r);
+            if !line.is_empty() {
+                out.push(line);
             }
         }
     }
@@ -197,31 +202,79 @@ pub fn job_lines(job: &Job) -> Vec<String> {
     out
 }
 
-/// A result's numbers, and the numbers one level down (`timings`) as `outer.inner`.
-fn result_numbers(r: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
-    let mut parts = Vec::new();
-    for (k, v) in r {
-        if v.is_number() {
-            parts.push(format!("{k} {v}"));
-        } else if let Some(inner) = v.as_object() {
-            for (ik, iv) in inner.iter().filter(|(_, iv)| iv.is_number()) {
-                parts.push(format!("{k}.{ik} {iv}"));
-            }
-        }
-    }
-    parts.sort();
-    parts
+/// The numbers of pmm-worker worth telling the owner, in its words and theirs. The others (how many are as they were,
+/// how long each part took) stay in `worker_runs`.
+const COUNTS: [(&str, &str); 15] = [
+    ("new", "新しい"),
+    ("changed", "変わった"),
+    ("moved", "移っていた"),
+    ("renamed", "名前が変わった"),
+    ("missing", "なくなった"),
+    ("made", "作った"),
+    ("match", "見つかった"),
+    ("matched", "見つかった"),
+    ("needs_check", "役割を確かめる"),
+    ("retry", "次に持ち越し"),
+    ("retried", "次に持ち越し"),
+    ("error", "失敗"),
+    ("errors", "失敗"),
+    ("failed", "失敗"),
+    ("found", "見つかった"),
+];
+
+/// What came out of a job, in words: 「新しい 12・失敗 1」.
+fn result_line(r: &serde_json::Map<String, serde_json::Value>) -> String {
+    let said = COUNTS.iter().filter_map(|(key, word)| {
+        let n = r.get(*key)?.as_u64().filter(|n| *n > 0)?;
+        Some(format!("{word} {n}"))
+    });
+    said.collect::<Vec<_>>().join("・")
 }
 
-fn status_label(status: &str) -> &str {
-    match status {
-        "running" => "実行中",
-        "done" => "終わった",
-        "failed" => "失敗",
-        "cancelled" => "取り消した",
-        "aborted" => "止まった",
-        other => other,
-    }
+/// The screens' own work (thumbnails, crops), when it ended as it should: nothing to tell of.
+fn unasked(j: &Job) -> bool {
+    let fine = match &j.status {
+        Status::Withdrawn => true,
+        Status::Ended(exit) => matches!(exit.outcome, Outcome::Done | Outcome::Cancelled),
+        _ => false,
+    };
+    fine && j.kind.slot() == Slot::Cpu
+}
+
+/// A pmm-worker command as the screens call it.
+fn command_label(command: &str) -> &str {
+    let all = [
+        JobKind::Scan,
+        JobKind::Analyze,
+        JobKind::FolderStats,
+        JobKind::MatchPeople,
+        JobKind::Framegrab,
+        JobKind::Thumbs,
+        JobKind::Crops,
+    ];
+    all.into_iter()
+        .find(|k| k.command() == command)
+        .map_or(command, |k| k.label())
+}
+
+/// How the past run at `at` ended, for what is worth a word: nothing of one that is done. `running`: the commands that
+/// run now. A worker that was killed leaves its run at `running` for good, so only the newest one of a command that
+/// does run is said to.
+pub fn run_state(runs: &[Run], at: usize, running: &[&str]) -> Option<(String, Rgba)> {
+    let r = &runs[at];
+    let newest = || runs[..at].iter().all(|n| n.command != r.command);
+    let (word, color) = match r.status.as_str() {
+        "done" => return None,
+        "running" if running.contains(&r.command.as_str()) && newest() => {
+            ("実行中", theme::accent())
+        }
+        "running" => ("終わりの記録なし", theme::warn()),
+        "failed" => ("失敗", theme::bad()),
+        "cancelled" => ("取り消した", theme::dim()),
+        "aborted" => ("止まった", theme::warn()),
+        other => (other, theme::dim()),
+    };
+    Some((word.to_owned(), color))
 }
 
 impl Focusable for ProcessScreen {
@@ -233,7 +286,6 @@ impl Focusable for ProcessScreen {
 impl Render for ProcessScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
-        let can_search = !s.queued(JobKind::Framegrab) && s.worker.is_some();
         // something to stop: a job running or waiting
         let running =
             s.jobs.iter().any(|j| !j.over()) || s.chain.as_ref().is_some_and(Chain::running);
@@ -244,7 +296,7 @@ impl Render for ProcessScreen {
         // the running and waiting jobs, or else the last one that ended
         let mut shown: Vec<&Job> = s.jobs.iter().filter(|j| !j.over()).collect();
         if shown.is_empty() {
-            shown.extend(s.shown_job());
+            shown.extend(s.jobs.iter().find(|j| j.over() && !unasked(j)));
         }
         let cards: Vec<(JobId, bool, bool, Vec<String>)> = shown
             .into_iter()
@@ -261,13 +313,10 @@ impl Render for ProcessScreen {
         let error = s.error.clone();
         let nightly = s.nightly.as_ref().map(|n| (n.line(), n.went_well()));
         let stale = s.stale_candidates();
-        let section = |title: &'static str| {
-            div()
-                .pt_2()
-                .text_sm()
-                .text_color(theme::accent())
-                .child(SharedString::from(title))
-        };
+        let commands: Vec<&str> = s.running_jobs().map(|j| j.kind.command()).collect();
+        let runs: Vec<_> = (0..self.runs.len())
+            .map(|at| (&self.runs[at], run_state(&self.runs, at, &commands)))
+            .collect();
         div()
             .id("process")
             .track_focus(&self.focus)
@@ -291,13 +340,41 @@ impl Render for ProcessScreen {
                         ))
                     })
                     .when_some(error, |d, e| d.child(div().text_sm().text_color(theme::bad()).child(e)))
-                    .child(section("走査・解析・推定・候補作り"))
-                    .child(div().text_xs().text_color(theme::dim()).child(
-                        "走査は最上位フォルダを歩いて DB をフォルダに合わせます（読むだけ）。解析・推定・候補作りは GPU の枠で 1 つずつ、走査はファイルの枠で、並んで動きます",
-                    ))
                     .when_some(stale, |d, t| {
                         d.child(div().text_sm().text_color(theme::warn()).child(t))
                     })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(theme::button(
+                                "all",
+                                "全部まとめて",
+                                !all_running && !no_worker,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session.update(cx, |s, cx| s.start_all(cx))
+                                }),
+                            ))
+                            .child(theme::button(
+                                "cancel",
+                                "全部止める",
+                                running,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session.update(cx, |s, cx| s.cancel_job(cx))
+                                }),
+                            ))
+                            .child(theme::button(
+                                "log",
+                                "ログを開く",
+                                has_log,
+                                cx.listener(|this, _, _, cx| {
+                                    let path = this.session.read(cx).log_path();
+                                    cx.open_with_system(&path);
+                                }),
+                            )),
+                    )
+                    .child(theme::heading("1 つずつ"))
                     .child(
                         div().flex().flex_row().flex_wrap().gap_2().children(
                             runnable.into_iter().zip(RUNNABLE).map(|((kind, free), (_, label))| {
@@ -319,8 +396,8 @@ impl Render for ProcessScreen {
                                 .flex_row()
                                 .items_center()
                                 .gap_2()
-                                .child(div().text_xs().text_color(theme::warn()).child(format!(
-                                    "解析できないファイルが {failed_files} 件あります（壊れているなど。ふだんの解析では読み直しません）"
+                                .child(div().text_sm().text_color(theme::warn()).child(format!(
+                                    "解析できないファイルが {failed_files} 件あります"
                                 )))
                                 .child(theme::button(
                                     "retry-errors",
@@ -331,45 +408,6 @@ impl Render for ProcessScreen {
                                             .update(cx, |s, cx| s.start(JobKind::RetryErrors, cx))
                                     }),
                                 )),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(theme::button(
-                                "all",
-                                "全部まとめて (A)",
-                                !all_running && !no_worker,
-                                cx.listener(|this, _, _, cx| {
-                                    this.session.update(cx, |s, cx| s.start_all(cx))
-                                }),
-                            ))
-                            .child(theme::button(
-                                "cancel",
-                                "全部止める (Esc)",
-                                running,
-                                cx.listener(|this, _, _, cx| {
-                                    this.session.update(cx, |s, cx| s.cancel_job(cx))
-                                }),
-                            ))
-                            .child(theme::button(
-                                "log",
-                                "ログを開く",
-                                has_log,
-                                cx.listener(|this, _, _, cx| {
-                                    let path = this.session.read(cx).log_path();
-                                    cx.open_with_system(&path);
-                                }),
-                            )),
-                    )
-                    .when_some(nightly, |d, (line, well)| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(if well { theme::dim() } else { theme::warn() })
-                                .child(line),
                         )
                     })
                     .when_some(chain, |d, (line, bad)| {
@@ -426,35 +464,34 @@ impl Render for ProcessScreen {
                                 .child(div().h_full().w(gpui::relative(f.clamp(0., 1.))).bg(theme::accent())),
                         )
                     })
-                    .child(section("切り抜き探し"))
-                    .child(div().text_xs().text_color(theme::dim()).child(
-                        "まだ調べていない画像を、似ている順に全部精査します（NAS から読みます。途中で止めても、次は続きから。「全部まとめて」と毎晩の取り込みでも、候補作りのあとに流れます）",
-                    ))
-                    .child(
-                        div().flex().flex_row().child(theme::button(
-                            "framegrab",
-                            "残り全部を探す",
-                            can_search,
-                            cx.listener(|this, _, _, cx| {
-                                this.session
-                                    .update(cx, |s, cx| s.start(JobKind::Framegrab, cx))
-                            }),
-                        )),
-                    )
-                    .child(section("履歴"))
+                    .child(theme::heading("履歴"))
+                    .when_some(nightly, |d, (line, well)| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(if well { theme::dim() } else { theme::warn() })
+                                .child(line),
+                        )
+                    })
                     .when(self.runs.is_empty(), |d| {
                         d.child(div().text_xs().text_color(theme::dim()).child("まだありません"))
                     })
-                    .children(self.runs.iter().map(|r| {
+                    .children(runs.into_iter().map(|(r, state)| {
                         div()
                             .flex()
                             .flex_row()
                             .gap_2()
                             .text_xs()
-                            .child(div().w(px(36.)).text_color(theme::dim()).child(r.id.to_string()))
-                            .child(div().w(px(110.)).child(r.command.clone()))
-                            .child(div().w(px(150.)).text_color(theme::dim()).child(r.started_at.clone()))
-                            .child(status_label(&r.status).to_owned())
+                            .child(
+                                div()
+                                    .w(px(80.))
+                                    .text_color(theme::dim())
+                                    .child(short_time(&r.started_at)),
+                            )
+                            .child(div().w(px(110.)).child(command_label(&r.command).to_owned()))
+                            .when_some(state, |d, (word, color)| {
+                                d.child(div().text_color(color).child(word))
+                            })
                     })),
             )
             .child(theme::key_hints(&[
@@ -467,7 +504,9 @@ impl Render for ProcessScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::{about, result_numbers};
+    use pmm_db::reads::Run;
+
+    use super::{about, result_line, run_state};
 
     #[test]
     fn a_length_of_time_in_words() {
@@ -477,23 +516,46 @@ mod tests {
     }
 
     #[test]
-    fn result_numbers_take_one_level_down() {
-        let r = serde_json::json!({
-            "dry_run": false,
-            "free_bytes": 5,
-            "counts": {"files": 3, "faces": 2},
-            "thumbs": {"linked": 4, "copied": 0},
-            "unknown_roots": ["x"],
-        });
+    fn a_run_is_running_only_while_its_worker_is() {
+        let run = |command: &str, status: &str| Run {
+            id: 0,
+            command: command.into(),
+            args_json: "{}".into(),
+            started_at: "2026-12-25T03:00:09.603".into(),
+            finished_at: None,
+            status: status.into(),
+            data_version: None,
+            summary_json: None,
+        };
+        // newest first; the older search was killed days ago
+        let runs = [
+            run("framegrab", "running"),
+            run("scan", "done"),
+            run("framegrab", "running"),
+            run("analyze", "failed"),
+        ];
+        let words = |running: &[&str]| -> Vec<Option<String>> {
+            (0..runs.len())
+                .map(|at| run_state(&runs, at, running).map(|(word, _)| word))
+                .collect()
+        };
+        let (dead, failed) = (Some("終わりの記録なし".into()), Some("失敗".into()));
         assert_eq!(
-            result_numbers(r.as_object().unwrap()),
-            [
-                "counts.faces 2",
-                "counts.files 3",
-                "free_bytes 5",
-                "thumbs.copied 0",
-                "thumbs.linked 4"
-            ]
+            words(&["framegrab"]),
+            [Some("実行中".into()), None, dead.clone(), failed.clone()]
         );
+        assert_eq!(words(&["scan"]), [dead.clone(), None, dead, failed]);
+    }
+
+    #[test]
+    fn a_result_says_what_changed_and_what_failed() {
+        let line = |r: serde_json::Value| result_line(r.as_object().unwrap());
+        let scan = serde_json::json!({
+            "new": 12, "changed": 0, "unchanged": 90_000, "errors": 1,
+            "folders": {"new": 3, "gone": 0}, "unreachable": [],
+        });
+        assert_eq!(line(scan), "新しい 12・失敗 1");
+        let crops = serde_json::json!({"made": 0, "skipped": 4, "failed": 0});
+        assert_eq!(line(crops), "");
     }
 }
