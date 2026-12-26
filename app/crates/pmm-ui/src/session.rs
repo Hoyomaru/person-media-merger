@@ -510,6 +510,8 @@ pub enum SessionEvent {
     OpenInMain((String, String)),
     /// 「人物を開く」 on 検索: show the person on the main window's 人物 screen
     OpenPerson(i64),
+    /// 「小窓」: open the watch window, or close it when it is open (pmm-app has it)
+    ToggleWatch,
 }
 
 /// How to reach the resident `serve` from a background thread ([`Session::serve`]).
@@ -597,6 +599,11 @@ impl Session {
     /// Asks the main window to show folder `key` on its 振り分け screen.
     pub fn open_in_main(&mut self, key: (String, String), cx: &mut Context<Self>) {
         cx.emit(SessionEvent::OpenInMain(key));
+    }
+
+    /// Asks for the watch window, or to close it when it is open.
+    pub fn toggle_watch(&mut self, cx: &mut Context<Self>) {
+        cx.emit(SessionEvent::ToggleWatch);
     }
 
     /// Asks the main window to show `person` on its 人物 screen.

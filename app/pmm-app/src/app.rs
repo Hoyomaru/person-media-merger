@@ -1,5 +1,5 @@
 //! `pmm --data-dir DIR`: the app itself (M1 plan 1.15, 1.16). The main window and the watch window share one
-//! session (design doc 6.3); closing the main window ends the app.
+//! session (design doc 6.3); closing the main window ends the app. The watch window opens only when asked for.
 //!
 //! `--dry-moves` plans moves without moving anything. `--worker EXE`
 //! names pmm-worker; without it `worker\.venv\Scripts\pmm-worker.exe` is looked for above the executable and the
@@ -8,12 +8,12 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*,
-    px, size,
+    App, Bounds, Context, Entity, Task, TitlebarOptions, Window, WindowBounds, WindowHandle,
+    WindowOptions, div, prelude::*, px, size,
 };
 use pmm_ui::explorer_feed::ExplorerFeed;
 use pmm_ui::main_window::{self, MainWindow};
-use pmm_ui::session::{self, Session, WorkerCommand};
+use pmm_ui::session::{self, Session, SessionEvent, WorkerCommand};
 use pmm_ui::watch::{self, WatchWindow};
 use pmm_ui::window::{WindowStore, restore_and_remember};
 use pmm_ui::{text_input, theme};
@@ -135,6 +135,39 @@ fn titled(title: &'static str, bounds: Bounds<gpui::Pixels>, focus: bool) -> Win
     }
 }
 
+type Opening = Task<gpui::Result<WindowHandle<WatchWindow>>>;
+
+/// Closes the watch window, or opens it when there is none. Keep what comes back: dropping it before the window
+/// is there cancels it.
+fn toggle_watch(
+    session: Entity<Session>,
+    store: Option<WindowStore>,
+    cx: &mut App,
+) -> Option<Opening> {
+    let open = cx
+        .windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<WatchWindow>());
+    if let Some(w) = open {
+        let _ = w.update(cx, |_, window, _| window.remove_window());
+        return None;
+    }
+    let bounds = Bounds::centered(None, size(px(watch::SIZE.0), px(watch::SIZE.1)), cx);
+    Some(
+        cx.open_window(titled(watch::TITLE, bounds, false), move |window, cx| {
+            cx.new(|cx| {
+                let mut w = WatchWindow::new(session, Some(ExplorerFeed::start()), cx);
+                w.focus_when_active(window, cx);
+                if let Some(store) = store {
+                    let (_, sub) = restore_and_remember(store, watch::STORE_NAME, true, window, cx);
+                    w.keep(sub);
+                }
+                w
+            })
+        }),
+    )
+}
+
 pub fn run(opts: Options) {
     let worker = find_worker(opts.worker);
     let parts = session::open(&opts.data_dir, opts.dry_moves, worker);
@@ -180,20 +213,15 @@ pub fn run(opts: Options) {
         );
         main.detach_and_log_err(cx);
 
-        let bounds = Bounds::centered(None, size(px(watch::SIZE.0), px(watch::SIZE.1)), cx);
-        let s = session.clone();
-        let mini = cx.open_window(titled(watch::TITLE, bounds, false), move |window, cx| {
-            cx.new(|cx| {
-                let mut w = WatchWindow::new(s, Some(ExplorerFeed::start()), cx);
-                w.focus_when_active(window, cx);
-                if let Some(store) = store {
-                    let (_, sub) = restore_and_remember(store, watch::STORE_NAME, true, window, cx);
-                    w.keep(sub);
-                }
-                w
-            })
-        });
-        mini.detach_and_log_err(cx);
+        let mut mini: Option<Opening> = None;
+        cx.subscribe(&session, move |session, ev: &SessionEvent, cx| {
+            // pressed again before the window is there: it is coming
+            let coming = mini.as_ref().is_some_and(|m| !m.is_ready());
+            if *ev == SessionEvent::ToggleWatch && !coming {
+                mini = toggle_watch(session, store.clone(), cx);
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }
