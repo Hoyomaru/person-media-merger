@@ -3733,6 +3733,7 @@ dependencies = [
 name = "pmm-app"
 version = "0.0.0"
 dependencies = [
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "pmm-ui",

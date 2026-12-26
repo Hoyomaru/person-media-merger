@@ -1,0 +1,2 @@
+// 1: the number GPUI loads the windows' icon by, and the first icon, which Explorer shows
+1 ICON "pmm.ico"

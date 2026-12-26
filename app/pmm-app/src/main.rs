@@ -2,6 +2,9 @@
 //!
 //!   pmm --data-dir DIR [--dry-moves] [--worker EXE] [--window-store FILE]
 //!       the app: the main window and the watch window, on DIR's pmm.toml and database
+//!   pmm
+//!       opened by itself (a double click): the app on the `data` folder next to the executable, as an install
+//!       has it (design doc 6.6)
 //!   pmm --data-dir DIR --run-all [--worker EXE]
 //!       no window: 「全部まとめて」 (scan → analysis → roles → persons → candidates → frame grabs), logged to
 //!       DIR\logs\run-all.log; exit code 0 done, 1 a step stopped, 2 could not start, 3 the NAS did not
@@ -30,6 +33,8 @@ fn main() {
             worker: value("--worker"),
             window_store: value("--window-store"),
         });
+    } else if args.is_empty() {
+        app::run_beside_exe();
     } else {
         println!("pmm {}", env!("CARGO_PKG_VERSION"));
     }

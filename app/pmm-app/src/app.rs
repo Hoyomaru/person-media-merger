@@ -66,6 +66,34 @@ fn find_worker(given: Option<PathBuf>) -> Option<WorkerCommand> {
     })
 }
 
+/// The data_dir of an install: `data` next to the executable, when there is a database in it.
+fn data_beside(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?.join("data");
+    dir.join("pmm.sqlite").is_file().then_some(dir)
+}
+
+/// `pmm` without arguments, as a double click starts it: the app on the install's own data_dir, or a window that
+/// says why there is nothing to open.
+pub fn run_beside_exe() {
+    let exe = std::env::current_exe().unwrap_or_default();
+    match data_beside(&exe) {
+        Some(data_dir) => run(Options {
+            data_dir,
+            dry_moves: false,
+            worker: None,
+            window_store: None,
+        }),
+        None => {
+            let looked = exe.with_file_name("data");
+            let message = format!(
+                "開くデータがありません: {}\n別の場所のデータを開くときは、pmm.exe --data-dir <data_dir> で起動してください",
+                looked.display()
+            );
+            gpui_platform::application().run(move |cx: &mut App| open_failed(message, cx));
+        }
+    }
+}
+
 /// Shown instead of the app when the data_dir cannot be opened.
 struct Failed {
     message: String,
@@ -80,6 +108,19 @@ impl Render for Failed {
             .text_color(theme::bad())
             .child(self.message.clone())
     }
+}
+
+fn open_failed(message: String, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(640.), px(200.)), cx);
+    let w = cx.open_window(titled(main_window::TITLE, bounds, true), |window, cx| {
+        window.on_window_should_close(cx, |_, cx| {
+            cx.quit();
+            true
+        });
+        cx.new(|_| Failed { message })
+    });
+    w.detach_and_log_err(cx);
+    cx.activate(true);
 }
 
 fn titled(title: &'static str, bounds: Bounds<gpui::Pixels>, focus: bool) -> WindowOptions {
@@ -106,16 +147,7 @@ pub fn run(opts: Options) {
         let parts = match parts {
             Ok(p) => p,
             Err(message) => {
-                let bounds = Bounds::centered(None, size(px(640.), px(200.)), cx);
-                let w = cx.open_window(titled(main_window::TITLE, bounds, true), |window, cx| {
-                    window.on_window_should_close(cx, |_, cx| {
-                        cx.quit();
-                        true
-                    });
-                    cx.new(|_| Failed { message })
-                });
-                w.detach_and_log_err(cx);
-                cx.activate(true);
+                open_failed(message, cx);
                 return;
             }
         };
@@ -164,4 +196,21 @@ pub fn run(opts: Options) {
         mini.detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_beside_needs_a_database() {
+        let root = std::env::temp_dir().join(format!("pmm-beside-{}", std::process::id()));
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let exe = root.join("pmm.exe");
+        assert_eq!(data_beside(&exe), None);
+        std::fs::write(data.join("pmm.sqlite"), b"").unwrap();
+        assert_eq!(data_beside(&exe), Some(data));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
