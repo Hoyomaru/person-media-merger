@@ -2,7 +2,8 @@
 //! `spikes/m0-gpui/src/tree.rs` (in git history) that the main window's lists (1.16) start from.
 //!
 //! Keys: `↑` `↓` `Home` `End` move, `→` opens (or goes into an open folder), `←` closes (or goes to the
-//! parent), `*` opens everything, `-` closes everything but the root, `F2` renames the selected row.
+//! parent), `*` opens everything, `-` closes everything but the root, `F2` renames the selected row. A click on a row
+//! selects it, one on its arrow opens or closes it.
 //! The tree never renames anything itself: `Enter` in the name input emits
 //! [`TreeEvent::RenameRequested`], and the owner calls [`Tree::set_name`] once the folder really has
 //! the new name.
@@ -11,14 +12,16 @@ use std::ops::Range;
 
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy,
-    SharedString, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, rgb,
-    uniform_list,
+    SharedString, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::text_input::{InputEvent, TextInput};
+use crate::theme::{self, Icon};
 
 pub const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 18.0;
+/// The room of the arrow before a name.
+const ARROW: f32 = 18.0;
 
 /// One folder. Build a tree from a list where each node comes after its parent and node 0 is the root.
 #[derive(Clone, Debug)]
@@ -155,6 +158,13 @@ impl Tree {
         self.visible[self.selected]
     }
 
+    /// Where row `i` is on the window (the list not scrolled).
+    #[cfg(test)]
+    pub(crate) fn row_at(&self, i: usize) -> gpui::Point<gpui::Pixels> {
+        let list = self.scroll.0.borrow().base_handle.bounds();
+        list.origin + gpui::point(px(120.), px((i as f32 + 0.5) * ROW_HEIGHT))
+    }
+
     pub fn is_editing(&self) -> bool {
         self.editing.is_some()
     }
@@ -238,6 +248,24 @@ impl Tree {
         self.select_node(node);
     }
 
+    /// A click on `node`: it is selected, and with `arrow` (on its arrow) opened or closed instead.
+    fn click(&mut self, node: u32, arrow: bool, cx: &mut Context<Self>) {
+        if self.editing.as_ref().is_some_and(|e| e.node == node) {
+            return; // in the name input
+        }
+        self.editing = None;
+        if arrow {
+            let cur = self.selected_node();
+            let open = !self.nodes[node as usize].expanded;
+            self.set_expanded(node, open);
+            // the selected row stays so, unless it is hidden now
+            self.select_node(cur);
+        } else {
+            self.select_node(node);
+        }
+        cx.notify();
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.is_some() {
             // Keys typed into the name input bubble up here: leave them alone.
@@ -316,16 +344,20 @@ impl Tree {
         cx.notify();
     }
 
-    fn render_rows(&mut self, range: Range<usize>) -> Vec<gpui::AnyElement> {
+    fn render_rows(
+        &mut self,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         range
             .map(|i| {
                 let id = self.visible[i];
                 let n = &self.nodes[id as usize];
-                let arrow = match (n.children.is_empty(), n.expanded) {
-                    (true, _) => "",
-                    (false, true) => "▼",
-                    (false, false) => "▶",
-                };
+                let arrow = (!n.children.is_empty()).then_some(if n.expanded {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                });
                 div()
                     .id(("row", i))
                     // Fill the whole width, so the selected row's background is not cut at the end of
@@ -335,19 +367,53 @@ impl Tree {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_2()
-                    .pl(px(8.0 + n.depth as f32 * INDENT))
-                    .when(i == self.selected, |d| d.bg(rgb(0x264f78)))
-                    .child(div().w(px(14.0)).flex_none().child(arrow))
+                    .gap_1()
+                    .pl(px(4.0 + n.depth as f32 * INDENT))
+                    .pr_2()
+                    .cursor_pointer()
+                    .map(|d| {
+                        if i == self.selected {
+                            d.bg(theme::selected())
+                        } else {
+                            d.hover(|h| h.bg(theme::line()))
+                        }
+                    })
+                    .on_click(cx.listener(move |t, _, _, cx| t.click(id, false, cx)))
+                    .child(
+                        div()
+                            .id(("arrow", i))
+                            .w(px(ARROW))
+                            .h_full()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when_some(arrow, |d, arrow| {
+                                d.child(theme::icon(arrow, 16., theme::dim())).on_click(
+                                    cx.listener(move |t, _, _, cx| {
+                                        t.click(id, true, cx);
+                                        // not the row's click too
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                            }),
+                    )
                     .map(|d| match &self.editing {
                         Some(e) if e.node == id => {
                             d.child(div().w(px(360.0)).child(e.input.clone()))
                         }
-                        _ => d.child(n.name.clone()),
+                        _ => d.child(div().min_w_0().truncate().child(n.name.clone())),
                     })
                     .when_some(n.detail.clone(), |d, detail| {
-                        let color = if n.warn { rgb(0xffb74d) } else { rgb(0x9e9e9e) };
-                        d.child(div().text_xs().text_color(color).child(detail))
+                        let color = if n.warn { theme::warn() } else { theme::dim() };
+                        d.child(
+                            div()
+                                .flex_none()
+                                .pl_1()
+                                .text_xs()
+                                .text_color(color)
+                                .child(detail),
+                        )
                     })
                     .into_any_element()
             })
@@ -367,14 +433,14 @@ impl Render for Tree {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
-            .bg(rgb(0x1e1e1e))
-            .text_color(rgb(0xe0e0e0))
+            .bg(theme::bg())
+            .text_color(theme::text())
             .text_sm()
             .child(
                 uniform_list(
                     "tree",
                     self.visible.len(),
-                    cx.processor(|this, range: Range<usize>, _w, _cx| this.render_rows(range)),
+                    cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
                 )
                 .track_scroll(&self.scroll)
                 .size_full(),
@@ -386,8 +452,8 @@ impl Render for Tree {
 #[cfg(test)]
 mod ui_tests {
     use gpui::{
-        Background, Context, Entity, EntityInputHandler, Hsla, IntoElement, Render, Subscription,
-        TestApp, TestAppWindow, Window, div, prelude::*, px, rgb,
+        Background, Context, Entity, EntityInputHandler, Hsla, IntoElement, MouseButton, Render,
+        Subscription, TestApp, TestAppWindow, Window, div, point, prelude::*, px, rgb,
     };
 
     use super::{ROW_HEIGHT, Tree, TreeEvent, TreeNode};
@@ -498,6 +564,28 @@ mod ui_tests {
         assert_eq!(state(&win), (7, 1, "人物別".into()));
         win.simulate_keystrokes("left");
         assert_eq!(state(&win), (4, 1, "人物別".into()));
+    }
+
+    #[test]
+    fn a_click_selects_the_row_and_one_on_the_arrow_opens_it() {
+        let (_app, mut win) = open();
+        let mut click = |x: f32, row: usize| {
+            let y = (row as f32 + 0.5) * ROW_HEIGHT;
+            win.simulate_click(point(px(x), px(y)), MouseButton::Left);
+            win.draw();
+            state(&win)
+        };
+        // anywhere on the row, also far right of its name
+        assert_eq!(click(WIDTH - 10., 2), (4, 2, "退避".into()));
+        // the arrow of 人物別 (one step in): opened, and 退避 is still the selected one
+        let arrow = 4. + super::INDENT + super::ARROW / 2.;
+        assert_eq!(click(arrow, 1), (7, 5, "退避".into()));
+        assert_eq!(click(120., 3), (7, 3, "佐藤 太郎".into()));
+        // closed over the selected row: the folder itself is selected
+        assert_eq!(click(arrow, 1), (4, 1, "人物別".into()));
+        // the keys go on from there
+        win.simulate_keystrokes("down");
+        assert_eq!(state(&win).2, "退避");
     }
 
     #[test]

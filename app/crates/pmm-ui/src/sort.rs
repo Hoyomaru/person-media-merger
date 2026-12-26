@@ -51,6 +51,44 @@ const FACE_SHOWN: f32 = 64.;
 const FACES_KEPT: usize = 200;
 const TICK: Duration = Duration::from_millis(100);
 
+const KEYS: [(&str, &str); 16] = [
+    ("↑↓←→", "木"),
+    ("1 2 3", "候補へ移す"),
+    ("D 1 2 3", "この人ではない"),
+    ("J K", "次・前の候補ありフォルダ"),
+    ("S", "見送る"),
+    ("F", "顔のないファイルも"),
+    ("T", "その人の分だけ"),
+    ("E", "ファイルを選ぶ"),
+    ("B", "人物ごとにまとめて"),
+    ("L", "残りだけ"),
+    ("/", "名前で探す"),
+    ("N", "新しい人物"),
+    ("A", "全部選ぶ"),
+    ("Space", "大きく見る"),
+    ("R", "候補を作り直す"),
+    ("Ctrl+Z", "元に戻す"),
+];
+/// After `E`: the arrows are the files'.
+const CHOOSING_KEYS: [(&str, &str); 16] = [
+    ("↑↓←→", "ファイル"),
+    ("Enter", "選ぶ・外す"),
+    ("Esc", "木へ戻る"),
+    ("1 2 3", "候補へ移す"),
+    ("D 1 2 3", "この人ではない"),
+    ("J K", "次・前の候補ありフォルダ"),
+    ("S", "見送る"),
+    ("F", "顔のないファイルも"),
+    ("T", "その人の分だけ"),
+    ("B", "人物ごとにまとめて"),
+    ("/", "名前で探す"),
+    ("N", "新しい人物"),
+    ("A", "全部選ぶ"),
+    ("Space", "大きく見る"),
+    ("R", "候補を作り直す"),
+    ("Ctrl+Z", "元に戻す"),
+];
+
 /// What the picker over the screen is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -159,6 +197,25 @@ pub fn why_failed(reason: &str) -> String {
     }
 }
 
+/// 「7 件（顔なし 2・未解析 1）」: how many files `v` shows, and how many of them are not simply files with a face.
+pub fn counts(v: &View) -> String {
+    let odd: Vec<String> = [
+        ("顔なし", v.n_faceless),
+        ("未解析", v.n_unanalysed),
+        ("解析できない", v.n_failed),
+    ]
+    .into_iter()
+    .filter(|(_, n)| *n > 0)
+    .map(|(word, n)| format!("{word} {n}"))
+    .collect();
+    let n = v.files.len();
+    if odd.is_empty() {
+        format!("{n} 件")
+    } else {
+        format!("{n} 件（{}）", odd.join("・"))
+    }
+}
+
 /// How many files the right side says the reason of.
 const FAILED_SHOWN: usize = 3;
 
@@ -232,6 +289,7 @@ impl SortScreen {
             cx.observe(&pictures, |_, _, cx| cx.notify()),
             cx.subscribe(&grid, |this: &mut Self, _, ev: &GridEvent, cx| match ev {
                 GridEvent::Missing(files) => this.thumbs_missing(files, cx),
+                GridEvent::TitleClicked(_) => {}
             }),
         ];
         cx.spawn(async move |this, cx| {
@@ -393,6 +451,7 @@ impl SortScreen {
             .shown
             .iter()
             .map(|&f| {
+                // a file with a face is as it should be: nothing is said of it
                 let (text, color) = if index.is_skipped(f) {
                     ("見送り", theme::warn())
                 } else if index.failure(f).is_some() {
@@ -400,7 +459,7 @@ impl SortScreen {
                 } else if !index.analysed(f) {
                     ("未解析", theme::dim())
                 } else if index.has_face(f) {
-                    ("顔", theme::accent())
+                    return None;
                 } else if index.has_scene(f) {
                     ("顔なし・場面", theme::dim())
                 } else {
@@ -884,7 +943,7 @@ impl SortScreen {
         let mut detail = vec![format!("{} 件", c.n_files)];
         match c.level {
             Level::High | Level::Mid => {
-                detail.insert(0, format!("似ている度合い {}", c.level.label()));
+                detail.insert(0, c.level.label().to_owned());
             }
             Level::Scene => detail.insert(0, "場面（参考）".to_owned()),
             Level::None => {}
@@ -1000,7 +1059,7 @@ impl SortScreen {
             caption.push_str(&format!("　解析できない: {}", why_failed(why)));
         }
         if self.grid.read(cx).is_selected(at) {
-            caption.push_str("　✓ 選んでいます");
+            caption.push_str("　選んでいます");
         }
         let got = self
             .picture_at(at, cx)
@@ -1047,16 +1106,13 @@ impl Render for SortScreen {
         let blocked = s.moves_blocked();
         let busy = blocked.is_some();
         let blocked = blocked.filter(|_| !s.settling());
-        let real = s.moves_for_real();
         let offer = s.undo_offer();
         let stale = s.stale_candidates();
         let making = s.queued(JobKind::MatchPeople);
         let can_make = s.worker.is_some() && !making;
         let v = &self.view;
         let summary = match (self.key.is_some(), v.kind) {
-            (false, _) => {
-                "左の木でフォルダを選んでください（J で次の候補ありのフォルダ）".to_owned()
-            }
+            (false, _) => "フォルダを選んでください".to_owned(),
             (true, ViewKind::Empty | ViewKind::Outside | ViewKind::Unchecked) => {
                 "ここに振り分けるファイルはありません".to_owned()
             }
@@ -1064,20 +1120,7 @@ impl Render for SortScreen {
                 format!("{} 件はまだ解析していません", v.n_unanalysed)
             }
             (true, ViewKind::Ready) => {
-                let mut t = format!(
-                    "{}　{} 件（顔あり {}・顔なし {}",
-                    v.title,
-                    v.files.len(),
-                    v.n_face,
-                    v.n_faceless
-                );
-                if v.n_unanalysed > 0 {
-                    t.push_str(&format!("・未解析 {}", v.n_unanalysed));
-                }
-                if v.n_failed > 0 {
-                    t.push_str(&format!("・解析できない {}", v.n_failed));
-                }
-                t.push('）');
+                let mut t = format!("{}　{}", v.title, counts(v));
                 if v.cands.is_empty() {
                     t.push_str(" 候補なし");
                 } else if v.cands.iter().all(|c| c.level == Level::Scene) {
@@ -1089,6 +1132,7 @@ impl Render for SortScreen {
             }
         };
         let n_faceless = v.files.len() - v.n_face;
+        let some = !v.files.is_empty();
         let cands: Vec<_> = v
             .cands
             .clone()
@@ -1121,19 +1165,16 @@ impl Render for SortScreen {
                     .items_center()
                     .gap_2()
                     .p_2()
-                    .child(theme::button(
+                    .child(theme::checkbox(
                         "rest",
-                        if rest {
-                            "すべて出す (L)"
-                        } else {
-                            "残りだけ (L)"
-                        },
+                        "残りだけ",
+                        rest,
                         true,
                         cx.listener(|this, _, _, cx| this.toggle_rest(cx)),
                     ))
                     .child(theme::button(
                         "by-person",
-                        "人物ごとにまとめて (B)",
+                        "人物ごとにまとめて",
                         can_batch,
                         cx.listener(|this, _, window, cx| this.open_by_person(window, cx)),
                     ))
@@ -1145,7 +1186,7 @@ impl Render for SortScreen {
                                 if making {
                                     "候補を作り直しています…"
                                 } else {
-                                    "候補を作り直す (R)"
+                                    "候補を作り直す"
                                 },
                                 can_make,
                                 cx.listener(|w, _, _, cx| w.remake_candidates(cx)),
@@ -1159,8 +1200,10 @@ impl Render for SortScreen {
                     .flex()
                     .flex_row()
                     .child(
+                        // in a narrow window the two sides give way to the pictures
                         div()
                             .w(px(280.))
+                            .min_w(px(200.))
                             .h_full()
                             .border_r_1()
                             .border_color(theme::line())
@@ -1169,62 +1212,14 @@ impl Render for SortScreen {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(290.))
                             .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(div().flex_1().min_h_0().child(self.grid.clone()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .p_1()
-                                    .border_t_1()
-                                    .border_color(theme::line())
-                                    .text_xs()
-                                    .child(theme::button(
-                                        "faceless",
-                                        if faceless {
-                                            format!("顔のない {n_faceless} 件も移す ✓ (F)")
-                                        } else {
-                                            format!("顔のない {n_faceless} 件は残す (F)")
-                                        },
-                                        n_faceless > 0 && chosen == 0,
-                                        cx.listener(|this, _, _, cx| this.toggle_faceless(cx)),
-                                    ))
-                                    .child(theme::button(
-                                        "only",
-                                        if only {
-                                            "その人の分だけ移す ✓ (T)"
-                                        } else {
-                                            "その人の分だけ移す (T)"
-                                        },
-                                        chosen == 0,
-                                        cx.listener(|this, _, _, cx| this.toggle_only_theirs(cx)),
-                                    ))
-                                    .when(choosing, |d| {
-                                        d.child(
-                                            div()
-                                                .text_color(theme::accent())
-                                                .child("矢印でファイル・Enter で選ぶ・Esc で木へ戻る"),
-                                        )
-                                    })
-                                    .when(chosen > 0, |d| {
-                                        d.child(
-                                            div()
-                                                .text_color(theme::accent())
-                                                .child(format!(
-                                                    "選んだ {chosen} 件を移します（A で全部・もう一度で解除）"
-                                                )),
-                                        )
-                                    }),
-                            ),
+                            .child(self.grid.clone()),
                     )
                     .child(
                         div()
                             .w(px(330.))
+                            .min_w(px(270.))
                             .h_full()
                             .border_l_1()
                             .border_color(theme::line())
@@ -1232,14 +1227,6 @@ impl Render for SortScreen {
                             .flex_col()
                             .gap_1()
                             .p_1()
-                            .when(!real, |d| {
-                                d.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme::warn())
-                                        .child("ファイルは動かしません（計画だけ）"),
-                                )
-                            })
                             .when_some(blocked, |d, why| {
                                 d.child(div().text_xs().text_color(theme::warn()).child(why))
                             })
@@ -1253,12 +1240,12 @@ impl Render for SortScreen {
                             })
                             .children(cands)
                             .when(has_cands, |d| {
-                                d.child(theme::button(
+                                d.child(div().flex().p_1().child(theme::button(
                                     "deny",
-                                    if denying { "やめる (Esc)" } else { "この人ではない (D)" },
+                                    if denying { "やめる" } else { "この人ではない" },
                                     true,
                                     cx.listener(|w, _, _, cx| w.toggle_deny(cx)),
-                                ))
+                                )))
                             })
                             .when(!failed.is_empty(), |d| {
                                 d.child(
@@ -1273,33 +1260,60 @@ impl Render for SortScreen {
                             })
                             .child(div().flex_1())
                             .when_some(offer, |d, _| {
-                                d.child(theme::button(
+                                d.child(div().flex().p_1().child(theme::button(
                                     "sort-undo",
-                                    "元に戻す (Ctrl+Z)",
+                                    "元に戻す",
                                     !busy,
                                     cx.listener(|w, _, _, cx| w.undo_last(cx)),
-                                ))
+                                )))
+                            })
+                            // what a move takes: at the bottom, so it stays in its place from folder to folder
+                            .when(some, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .pt_1()
+                                        .border_t_1()
+                                        .border_color(theme::line())
+                                        .when(chosen > 0, |d| {
+                                            d.child(
+                                                div()
+                                                    .px_1()
+                                                    .text_sm()
+                                                    .text_color(theme::accent())
+                                                    .child(format!("選んだ {chosen} 件だけを移します")),
+                                            )
+                                        })
+                                        .child(theme::checkbox(
+                                            "faceless",
+                                            if n_faceless > 0 {
+                                                format!("顔のない {n_faceless} 件も移す")
+                                            } else {
+                                                "顔のないファイルも移す".to_owned()
+                                            },
+                                            faceless,
+                                            n_faceless > 0 && chosen == 0,
+                                            cx.listener(|this, _, _, cx| this.toggle_faceless(cx)),
+                                        ))
+                                        .child(theme::checkbox(
+                                            "only",
+                                            "その人の分だけ移す",
+                                            only,
+                                            chosen == 0,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.toggle_only_theirs(cx)
+                                            }),
+                                        )),
+                                )
                             }),
                     ),
             )
-            .child(theme::key_hints(&[
-                ("↑↓←→", "木"),
-                ("1 2 3", "候補へ移す"),
-                ("D 1 2 3", "この人ではない"),
-                ("J K", "次・前の候補ありフォルダ"),
-                ("S", "見送る"),
-                ("F", "顔のないファイルも"),
-                ("T", "その人の分だけ"),
-                ("E", "ファイルを選ぶ"),
-                ("B", "人物ごとにまとめて"),
-                ("L", "残り"),
-                ("/", "名前で探す"),
-                ("N", "新しい人物"),
-                ("A", "全部選ぶ"),
-                ("Space", "大きく見る"),
-                ("R", "候補を作り直す"),
-                ("Ctrl+Z", "元に戻す"),
-            ]))
+            .child(theme::key_hints(if choosing {
+                &CHOOSING_KEYS
+            } else {
+                &KEYS
+            }))
             .children(large)
             .children(by_person)
             .children(picker)

@@ -217,7 +217,6 @@ impl Render for MainWindow {
         }
         let band = (!band.is_empty()).then(|| band.join(" ／ "));
         let note = s.note.clone();
-        let n_files = s.index.len();
         let strip = STRIP.iter().enumerate().map(|(i, (name, screen))| {
             let screen = *screen;
             let left = self.left(screen, cx);
@@ -307,21 +306,14 @@ impl Render for MainWindow {
                             .border_color(theme::line())
                             .children(strip)
                             .child(div().flex_1())
-                            .child(div().px_2().child(theme::button(
+                            .child(div().p_2().child(theme::button(
                                 "watch",
-                                "小窓（Ctrl+0）",
+                                "小窓",
                                 true,
                                 cx.listener(|this, _, _, cx| {
                                     this.session.update(cx, |s, cx| s.toggle_watch(cx))
                                 }),
-                            )))
-                            .child(
-                                div()
-                                    .p_2()
-                                    .text_xs()
-                                    .text_color(theme::dim())
-                                    .child(format!("振り分けるファイル {n_files} 件")),
-                            ),
+                            ))),
                     )
                     .child(div().flex_1().min_w_0().h_full().map(|d| match self.screen {
                         Screen::Sort => d.child(self.sort.clone()),

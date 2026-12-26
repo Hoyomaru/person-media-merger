@@ -392,12 +392,12 @@ impl RolesScreen {
             })
             .collect();
         let no_faces = faces.is_empty() && f.n_tree.is_some();
-        let buttons = ROLE_KEYS.iter().map(|(key, role, words)| {
+        let buttons = ROLE_KEYS.iter().map(|(_, role, words)| {
             let role: &'static str = role;
             let current = f.role == role;
             theme::button(
                 SharedString::from(format!("role-{role}")),
-                format!("{words} ({})", key.to_uppercase()),
+                *words,
                 !current || !f.by_owner,
                 cx.listener(move |this, _, _, cx| this.choose(role, cx)),
             )
@@ -412,9 +412,9 @@ impl RolesScreen {
             .when(f.needs_check, |d| {
                 d.child(div().text_sm().text_color(theme::warn()).child(
                     if f.role == "person" {
-                        "下のフォルダに別の人がいるようにも見えます。この人のフォルダなら P、分類にするなら C を選んでください"
+                        "下のフォルダに別の人がいるようにも見えます。この人のフォルダなら「人物」、分類にするなら「分類」を選んでください"
                     } else {
-                        "推定では決めきれませんでした。G（残す）か R（振り分ける）を選んでください"
+                        "推定では決めきれませんでした。「グループとして残す」か「振り分ける」を選んでください"
                     },
                 ))
             })
@@ -479,13 +479,10 @@ impl Render for RolesScreen {
                     .items_center()
                     .gap_2()
                     .p_2()
-                    .child(theme::button(
+                    .child(theme::checkbox(
                         "check-only",
-                        if checking {
-                            "すべて出す (T)".to_owned()
-                        } else {
-                            format!("確かめる {n_check} 個だけ (T)")
-                        },
+                        "確かめるものだけ",
+                        checking,
                         checking || n_check > 0,
                         cx.listener(|this, _, _, cx| this.toggle_check(cx)),
                     ))

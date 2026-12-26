@@ -3,14 +3,18 @@
 //! Take it again after a large change to the screens and compare by eye.
 //!
 //! Run with: cargo test -p pmm-ui --test snapshot -- --ignored --nocapture
-//! Writes %TEMP%\pmm-m1\snapshot-tree.png (a fake tree only), and snapshot-sort.png, snapshot-large.png (a file of it
-//! shown large), snapshot-by-person.png (its folders person by person), snapshot-grabs.png, snapshot-grabs-together.png and
-//! snapshot-search.png: 振り分け, 切り抜き and 検索 on a demo made in a temporary folder (it needs worker\.venv). The README's picture
-//! (docs/images/sort.png) is snapshot-sort.png.
+//! Writes %TEMP%\pmm-m1\snapshot-tree.png (a fake tree only), and one picture of every screen on a demo made in a
+//! temporary folder (it needs worker\.venv): snapshot-sort.png, those of [`SCREENS`], and snapshot-search.png. The
+//! README's picture (docs/images/sort.png) is snapshot-sort.png.
+//!
+//! `PMM_SNAPSHOT_SIZE=935x756` draws the screens in a window of that size, `PMM_SNAPSHOT_DIR` writes them elsewhere.
 
 use std::time::Duration;
 
-use gpui::{Bounds, WindowBounds, WindowOptions, point, prelude::*, px, size};
+use gpui::{
+    AsyncApp, Bounds, Context, Keystroke, Window, WindowBounds, WindowOptions, point, prelude::*,
+    px, size,
+};
 use pmm_ui::main_window::{MainWindow, Screen};
 use pmm_ui::session::{self, Session, WorkerCommand};
 use pmm_ui::tree::{Tree, TreeNode};
@@ -79,6 +83,73 @@ fn snapshot_tree_with_the_real_renderer() {
     assert!(out.exists(), "no snapshot was written");
 }
 
+/// The pictures after snapshot-sort.png, in the order they are taken.
+const SCREENS: [&str; 13] = [
+    "chosen",
+    "large",
+    "by-person",
+    "top",
+    "people",
+    "roles",
+    "pairs",
+    "outliers",
+    "grabs",
+    "grabs-together",
+    "search-empty",
+    "record",
+    "process",
+];
+
+/// Brings the main window to what the picture `name` shows.
+fn go_to(name: &str, m: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>) {
+    match name {
+        "chosen" => m.sort.update(cx, |s, cx| s.select_all(cx)),
+        "large" => m.sort.update(cx, |s, cx| {
+            s.select_all(cx);
+            s.toggle_large(cx)
+        }),
+        "by-person" => m.sort.update(cx, |s, cx| s.open_by_person(window, cx)),
+        // no folder is chosen, as when the app has just been opened
+        "top" => {
+            m.sort
+                .update(cx, |s, cx| s.tree.update(cx, |t, cx| t.reveal(0, cx)));
+            // `Esc` closes by-person, once the main window is no longer borrowed
+            window.defer(cx, |window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+            });
+        }
+        "people" => {
+            m.show(Screen::People, window, cx);
+            m.people.update(cx, |p, cx| p.select(1, cx));
+        }
+        "roles" => {
+            m.show(Screen::Roles, window, cx);
+            m.roles
+                .update(cx, |r, cx| r.tree.update(cx, |t, cx| t.open_all(cx)));
+        }
+        "pairs" => m.show(Screen::Pairs, window, cx),
+        "outliers" => {
+            m.show(Screen::Outliers, window, cx);
+            m.outliers.update(cx, |o, cx| o.step_file(1, cx));
+        }
+        "grabs" => m.show(Screen::Grabs, window, cx),
+        "grabs-together" => m.grabs.update(cx, |g, cx| g.toggle_together(cx)),
+        "search-empty" => m.show(Screen::Search, window, cx),
+        "record" => m.show(Screen::Record, window, cx),
+        "process" => m.show(Screen::Process, window, cx),
+        _ => unreachable!("{name}"),
+    }
+}
+
+/// `PMM_SNAPSHOT_SIZE`, or the size the README's picture has.
+fn window_size() -> (f32, f32) {
+    let given = std::env::var("PMM_SNAPSHOT_SIZE").ok();
+    let given = given.as_deref().and_then(|s| s.split_once('x'));
+    given.map_or((1120., 680.), |(w, h)| {
+        (w.parse().unwrap(), h.parse().unwrap())
+    })
+}
+
 #[test]
 #[ignore = "opens a real window off screen; run on demand"]
 fn snapshot_screens_on_a_demo() {
@@ -92,26 +163,28 @@ fn snapshot_screens_on_a_demo() {
         .output()
         .unwrap();
     assert!(made.status.success());
-    let dir = std::env::temp_dir().join("pmm-m1");
+    let dir = std::env::var_os("PMM_SNAPSHOT_DIR").map_or_else(
+        || std::env::temp_dir().join("pmm-m1"),
+        std::path::PathBuf::from,
+    );
     std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join("snapshot-search.png");
-    let out_sort = dir.join("snapshot-sort.png");
-    let _ = std::fs::remove_file(&out);
-    let _ = std::fs::remove_file(&out_sort);
-    let (out2, sort2, demo2) = (out.clone(), out_sort.clone(), demo.clone());
+    let last = dir.join("snapshot-search.png");
+    let _ = std::fs::remove_file(&last);
+    let demo2 = demo.clone();
     gpui_platform::application().run(move |cx| {
         pmm_ui::text_input::bind_keys(cx);
         let worker = WorkerCommand {
             program: exe.clone(),
             args: Vec::new(),
         };
-        // not --dry-moves, so its band is not in the picture; nothing here moves a file
+        // not --dry-moves, so its band is not in the picture; only the demo's files move
         let parts = session::open(&demo2.join("data"), false, Some(worker)).unwrap();
         let session = cx.new(|cx| Session::new(parts, cx));
+        let (w, h) = window_size();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(40.), px(40.)),
-                size: size(px(1120.), px(680.)),
+                size: size(px(w), px(h)),
             })),
             focus: false,
             ..Default::default()
@@ -120,41 +193,54 @@ fn snapshot_screens_on_a_demo() {
             pmm_ui::window::move_off_screen(window);
             cx.new(|cx| MainWindow::new(session, window, cx))
         });
-        let (out, out_sort, demo) = (out2.clone(), sort2.clone(), demo2.clone());
+        let (dir, demo) = (dir.clone(), demo2.clone());
         cx.spawn(async move |cx| {
             let handle = task.await.expect("open window");
             let timer = cx.background_executor().clone();
             let wait = |s| timer.timer(Duration::from_secs(s));
-            handle
-                .update(cx, |m, window, cx| {
-                    m.show(Screen::Sort, window, cx);
-                    m.sort.update(cx, |s, cx| s.step(true, cx));
-                })
-                .unwrap();
-            wait(5).await;
-            let img = handle
-                .update(cx, |_, window, _| window.render_to_image())
-                .unwrap()
-                .unwrap();
-            img.save(&out_sort).expect("save png");
-            eprintln!("saved {}", out_sort.display());
-            for name in ["large", "by-person", "grabs", "grabs-together"] {
-                handle
-                    .update(cx, |m, window, cx| match name {
-                        "large" => m.sort.update(cx, |s, cx| s.toggle_large(cx)),
-                        "by-person" => m.sort.update(cx, |s, cx| s.open_by_person(window, cx)),
-                        "grabs" => m.show(Screen::Grabs, window, cx),
-                        _ => m.grabs.update(cx, |g, cx| g.toggle_together(cx)),
-                    })
-                    .unwrap();
-                wait(2).await;
+            let save = |name: &str, cx: &mut AsyncApp| {
                 let img = handle
                     .update(cx, |_, window, _| window.render_to_image())
                     .unwrap()
                     .unwrap();
-                let path = out_sort.with_file_name(format!("snapshot-{name}.png"));
+                let path = dir.join(format!("snapshot-{name}.png"));
                 img.save(&path).expect("save png");
                 eprintln!("saved {}", path.display());
+            };
+            let next_folder = |cx: &mut AsyncApp| {
+                handle
+                    .update(cx, |m, window, cx| {
+                        m.show(Screen::Sort, window, cx);
+                        m.sort.update(cx, |s, cx| s.step(true, cx));
+                    })
+                    .unwrap();
+            };
+            next_folder(cx);
+            wait(5).await;
+            save("sort", cx);
+            for name in SCREENS {
+                if name == "record" {
+                    // an operation taken back, and one still in effect
+                    for undo in [true, false] {
+                        next_folder(cx);
+                        wait(2).await;
+                        handle
+                            .update(cx, |m, _, cx| m.sort.update(cx, |s, cx| s.move_to(0, cx)))
+                            .unwrap();
+                        wait(2).await;
+                        if undo {
+                            handle
+                                .update(cx, |m, _, cx| m.sort.update(cx, |s, cx| s.undo_last(cx)))
+                                .unwrap();
+                            wait(2).await;
+                        }
+                    }
+                }
+                handle
+                    .update(cx, |m, window, cx| go_to(name, m, window, cx))
+                    .unwrap();
+                wait(2).await;
+                save(name, cx);
             }
             let given = demo.join("nas\\人物別\\集合写真\\集合_0001.jpg");
             handle
@@ -168,16 +254,11 @@ fn snapshot_screens_on_a_demo() {
                 .update(cx, |m, _, cx| m.search.update(cx, |s, cx| s.choose(0, cx)))
                 .unwrap();
             wait(8).await;
-            let img = handle
-                .update(cx, |_, window, _| window.render_to_image())
-                .unwrap()
-                .unwrap();
-            img.save(&out).expect("save png");
-            eprintln!("saved {}", out.display());
+            save("search", cx);
             cx.update(|cx| cx.quit());
         })
         .detach();
     });
     let _ = std::fs::remove_dir_all(&demo);
-    assert!(out.exists() && out_sort.exists(), "no snapshot was written");
+    assert!(last.exists(), "no snapshot was written");
 }

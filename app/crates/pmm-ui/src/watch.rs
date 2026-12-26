@@ -370,19 +370,7 @@ impl Render for WatchWindow {
             ViewKind::Empty => "ここに振り分けるファイルはありません".to_owned(),
             ViewKind::NotAnalysed => format!("{} 件はまだ解析していません", v.n_unanalysed),
             ViewKind::Ready => {
-                let mut t = format!(
-                    "{} 件（顔あり {}・顔なし {}",
-                    v.files.len(),
-                    v.n_face,
-                    v.n_faceless
-                );
-                if v.n_unanalysed > 0 {
-                    t.push_str(&format!("・未解析 {}", v.n_unanalysed));
-                }
-                if v.n_failed > 0 {
-                    t.push_str(&format!("・解析できない {}", v.n_failed));
-                }
-                t.push('）');
+                let mut t = crate::sort::counts(v);
                 if v.n_below > 0 {
                     t.push_str(&format!(" うち下のフォルダ {} 件", v.n_below));
                 }

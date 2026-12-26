@@ -206,13 +206,13 @@ impl Render for MergeBox {
                             .gap_2()
                             .child(theme::button(
                                 "merge-do",
-                                "統合する (Enter)",
+                                "統合する",
                                 true,
                                 cx.listener(|b, _, _, cx| b.merge(cx)),
                             ))
                             .child(theme::button(
                                 "merge-no",
-                                "やめる (Esc)",
+                                "やめる",
                                 true,
                                 cx.listener(|_, _, _, cx| cx.emit(MergeEvent::Cancel)),
                             )),
