@@ -77,8 +77,10 @@ app\target\release\pmm.exe --data-dir <空のフォルダ>\data
 
 ```powershell
 pwsh -File scripts\install_app.ps1 -To <入れる先>
-<入れる先>\pmm.exe --data-dir <入れる先>\data
+<入れる先>\pmm.exe
 ```
+
+`pmm.exe` は、ダブルクリックでも開けます。引数なしのときは、隣の `data` を開きます。data_dir を別の場所に置いたときは、`--data-dir <data_dir>` を付けてください。
 
 ### ショートカットと毎晩の取り込み（任意）
 

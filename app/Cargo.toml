@@ -37,6 +37,8 @@ pmm-worker-client = { path = "crates/pmm-worker-client" }
 caseless = "0.2"
 # the faces `serve` sends (the version GPUI brings)
 base64 = "0.23"
+# the icon of pmm.exe (the version GPUI brings for its manifest)
+embed-resource = "3.0"
 gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { version = "0.3.0", default-features = false }
 gpui_platform_windows = { version = "0.3.0", default-features = false }

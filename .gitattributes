@@ -3,3 +3,4 @@
 # sh does not run a hook with CRLF.
 .githooks/* text eol=lf
 *.png binary
+*.ico binary

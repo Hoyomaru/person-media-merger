@@ -19,6 +19,9 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+[build-dependencies]
+embed-resource.workspace = true
+
 # tests/deps.rs reads cargo metadata
 [dev-dependencies]
 serde_json.workspace = true
