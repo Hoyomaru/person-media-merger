@@ -1,7 +1,7 @@
 //! The main window's frame (design doc 6.3, M1 plan 1.16): the screens on a narrow strip at the left, the
 //! chosen screen on the right, and a thin band at the bottom with the worker's progress and the last move.
 //!
-//! Keys: `Ctrl+1` … `Ctrl+9` choose a screen (in the strip's order).
+//! Keys: `Ctrl+1` … `Ctrl+9` choose a screen (in the strip's order), `Ctrl+0` opens and closes the watch window.
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div, prelude::*, px,
@@ -9,6 +9,7 @@ use gpui::{
 
 use crate::everyone::Everyone;
 use crate::grabs::GrabsScreen;
+use crate::keys::repeats;
 use crate::outliers::OutliersScreen;
 use crate::pairs::PairsScreen;
 use crate::people::PeopleScreen;
@@ -94,6 +95,7 @@ impl MainWindow {
                     this.show(Screen::People, window, cx);
                     this.people.update(cx, |p, cx| p.show_person(*id, cx));
                 }
+                SessionEvent::ToggleWatch => {}
             },
         );
         let mut m = MainWindow {
@@ -180,7 +182,13 @@ impl MainWindow {
         let Ok(n) = k.key.parse::<usize>() else {
             return;
         };
-        if let Some((_, screen)) = n.checked_sub(1).and_then(|i| STRIP.get(i)) {
+        if n == 0 {
+            // held down, it would open and close the window again and again
+            if !repeats(ev) {
+                self.session.update(cx, |s, cx| s.toggle_watch(cx));
+            }
+            cx.stop_propagation();
+        } else if let Some((_, screen)) = n.checked_sub(1).and_then(|i| STRIP.get(i)) {
             self.show(*screen, window, cx);
             cx.stop_propagation();
         }
@@ -299,6 +307,14 @@ impl Render for MainWindow {
                             .border_color(theme::line())
                             .children(strip)
                             .child(div().flex_1())
+                            .child(div().px_2().child(theme::button(
+                                "watch",
+                                "小窓（Ctrl+0）",
+                                true,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session.update(cx, |s, cx| s.toggle_watch(cx))
+                                }),
+                            )))
                             .child(
                                 div()
                                     .p_2()
@@ -331,7 +347,7 @@ impl Render for MainWindow {
                     .border_color(theme::line())
                     .text_xs()
                     .text_color(theme::dim())
-                    .child("Ctrl+1〜9 画面")
+                    .child("Ctrl+1〜9 画面　Ctrl+0 小窓")
                     .when_some(band, |d, b| d.child(div().text_color(theme::accent()).child(b)))
                     .when_some(note, |d, n| {
                         d.child(

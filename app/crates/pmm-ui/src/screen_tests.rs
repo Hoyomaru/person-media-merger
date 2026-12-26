@@ -2145,6 +2145,28 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.read(|m, _| assert_eq!(m.screen, Screen::Outliers));
 }
 
+#[test]
+fn ctrl_0_asks_for_the_watch_window_and_keeps_the_screen() {
+    let mut app = TestApp::new();
+    let (_t, s) = session(&mut app, "toggle-watch");
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let n = asked.clone();
+    app.update(|cx| {
+        cx.subscribe(&s, move |_, ev: &crate::session::SessionEvent, _| {
+            if *ev == crate::session::SessionEvent::ToggleWatch {
+                n.set(n.get() + 1);
+            }
+        })
+        .detach()
+    });
+    let mut win = app.open_window(move |window, cx| MainWindow::new(s, window, cx));
+    win.draw();
+    win.simulate_keystrokes("ctrl-0");
+    app.run_until_parked();
+    assert_eq!(asked.get(), 1);
+    win.read(|m, _| assert_eq!(m.screen, Screen::Process));
+}
+
 /// The main window on its 人物 screen (`ctrl-2`), on a database that got `sql` first.
 fn people(
     app: &mut TestApp,
