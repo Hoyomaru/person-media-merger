@@ -21,6 +21,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, Subscription,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 
 use pmm_domain::persons::person_name;
 use pmm_domain::roster::{Entry, Held, Roster, keep_first};
@@ -101,7 +102,7 @@ impl PeopleScreen {
             g
         });
         let faces = everyone.read(cx).faces.clone();
-        let filter = cx.new(|cx| TextInput::new("", cx));
+        let filter = cx.new(|cx| TextInput::new("", window, cx));
         let mut pictures = session.read(cx).pictures;
         let subs = vec![
             cx.observe(&session, move |this: &mut Self, s, cx| {
@@ -128,7 +129,7 @@ impl PeopleScreen {
                 window,
                 |this, input, ev: &InputEvent, window, cx| {
                     if *ev == InputEvent::Cancel {
-                        input.update(cx, |i, cx| i.set_text("", cx));
+                        input.update(cx, |i, cx| i.set_text("", window, cx));
                     }
                     window.focus(&this.focus, cx);
                 },
@@ -253,10 +254,10 @@ impl PeopleScreen {
     }
 
     /// Chooses the person `id` (or the one they were merged into), listing everyone again if the box hid them.
-    pub fn show_person(&mut self, id: i64, cx: &mut Context<Self>) {
+    pub fn show_person(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let id = *self.roster.merged.get(&id).unwrap_or(&id);
         if !self.query.is_empty() {
-            self.filter.update(cx, |f, cx| f.set_text("", cx));
+            self.filter.update(cx, |f, cx| f.set_text("", window, cx));
             self.narrow(cx);
         }
         let row = self.listed().position(|p| p.id == id);
@@ -361,7 +362,8 @@ impl PeopleScreen {
         };
         let (person, now) = (p.id, person_name(root, rel));
         let title = format!("「{}」の新しい名前", p.name);
-        let picker = cx.new(|cx| Picker::name(title, &now, "フォルダの名前も同じに変わります", cx));
+        let picker =
+            cx.new(|cx| Picker::name(title, &now, "フォルダの名前も同じに変わります", window, cx));
         self.ask(Step::Name { person, now }, picker, window, cx);
     }
 
@@ -387,7 +389,7 @@ impl PeopleScreen {
         }
         let person = p.id;
         let title = format!("「{}」のフォルダを移す分類フォルダ", p.name);
-        let picker = cx.new(|cx| Picker::list(title, places, cx));
+        let picker = cx.new(|cx| Picker::list(title, places, window, cx));
         self.ask(Step::Category { person }, picker, window, cx);
     }
 
@@ -435,7 +437,7 @@ impl PeopleScreen {
             return;
         }
         let title = format!("「{}」と同じ人", p.name);
-        let picker = cx.new(|cx| Picker::list(title, all, cx));
+        let picker = cx.new(|cx| Picker::list(title, all, window, cx));
         self.ask(Step::Same { person }, picker, window, cx);
     }
 
@@ -487,7 +489,15 @@ impl PeopleScreen {
             return;
         }
         let settings = self.session.read(cx).settings.clone();
-        let picker = take_out::first(files.len(), person, &[], &self.roster, &settings, cx);
+        let picker = take_out::first(
+            files.len(),
+            person,
+            &[],
+            &self.roster,
+            &settings,
+            window,
+            cx,
+        );
         let step = OutStep::To;
         self.ask(Step::Out { files, step }, picker, window, cx);
     }
@@ -540,7 +550,7 @@ impl PeopleScreen {
             }
             (Step::Out { files, step }, ev) => {
                 let roster = self.roster.clone();
-                match take_out::next(step, ev, files.len(), &roster, &self.session, cx) {
+                match take_out::next(step, ev, files.len(), &roster, &self.session, window, cx) {
                     Next::Ask(step, picker) => {
                         self.ask(Step::Out { files, step }, picker, window, cx)
                     }
@@ -589,7 +599,7 @@ impl PeopleScreen {
             return;
         }
         let typing = self.filter.focus_handle(cx).is_focused(window);
-        if typing && self.filter.read(cx).is_composing() {
+        if typing && self.filter.read(cx).is_composing(cx) {
             return;
         }
         if !typing && repeats(ev) {
@@ -819,7 +829,9 @@ impl Render for PeopleScreen {
                     .track_scroll(&self.scroll)
                     .size_full(),
                 ),
-            });
+            })
+            .relative()
+            .vertical_scrollbar(&self.scroll);
         let content = div()
             .flex_1()
             .min_w_0()

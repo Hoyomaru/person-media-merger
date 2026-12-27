@@ -17,6 +17,7 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy,
     SharedString, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 
 use pmm_domain::sorting::{FolderOf, PersonFolders, SortIndex};
 
@@ -555,7 +556,9 @@ impl Render for ByPerson {
                                 )
                                 .track_scroll(&self.scroll)
                                 .size_full(),
-                            ),
+                            )
+                            .relative()
+                            .vertical_scrollbar(&self.scroll),
                     )
                     .child(div().flex_1().min_w_0().h_full().map(|d| {
                         if nobody {

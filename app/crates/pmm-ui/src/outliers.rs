@@ -21,6 +21,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, SharedString,
     Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 
 use pmm_core::paths::join;
 use pmm_db::people::Outlier;
@@ -393,7 +394,15 @@ impl OutliersScreen {
         count.sort_by_key(|(_, n)| Reverse(*n));
         let likely: Vec<i64> = count.into_iter().map(|(id, _)| id).collect();
         let settings = self.session.read(cx).settings.clone();
-        let picker = take_out::first(files.len(), p.id, &likely, &self.roster, &settings, cx);
+        let picker = take_out::first(
+            files.len(),
+            p.id,
+            &likely,
+            &self.roster,
+            &settings,
+            window,
+            cx,
+        );
         self.ask(OutStep::To, files, picker, window, cx);
     }
 
@@ -429,7 +438,7 @@ impl OutliersScreen {
         cx.notify();
         let roster = self.roster.clone();
         let n = files.len();
-        match take_out::next(step, ev.clone(), n, &roster, &self.session, cx) {
+        match take_out::next(step, ev.clone(), n, &roster, &self.session, window, cx) {
             Next::Ask(step, picker) => self.ask(step, files, picker, window, cx),
             Next::Run(to, who) => {
                 let op = PersonOp::TakeOut { files, to };
@@ -758,7 +767,9 @@ impl Render for OutliersScreen {
                     .track_scroll(&self.scroll)
                     .size_full(),
                 ),
-            });
+            })
+            .relative()
+            .vertical_scrollbar(&self.scroll);
         let content = div()
             .flex_1()
             .min_w_0()

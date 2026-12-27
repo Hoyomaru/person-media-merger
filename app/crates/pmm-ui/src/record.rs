@@ -12,6 +12,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, Subscription,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 
 use pmm_db::reads::{Batch, Step};
 
@@ -432,7 +433,6 @@ impl Render for RecordScreen {
             .id("record-steps")
             .flex_1()
             .min_w_0()
-            .overflow_y_scroll()
             .p_2()
             .flex()
             .flex_col()
@@ -475,7 +475,8 @@ impl Render for RecordScreen {
                     .when_some(s.error.clone(), |d, e| {
                         d.child(div().text_color(theme::bad()).child(e))
                     })
-            }));
+            }))
+            .overflow_y_scrollbar();
         // why an operation still in effect cannot be undone; of one taken back there is nothing to say
         let stands = self.ready && self.selected_batch().is_some_and(in_effect);
         let undo_line = match &can {
@@ -522,7 +523,9 @@ impl Render for RecordScreen {
                                 )
                                 .track_scroll(&self.scroll)
                                 .size_full(),
-                            ),
+                            )
+                            .relative()
+                            .vertical_scrollbar(&self.scroll),
                     )
                     .child(
                         div()

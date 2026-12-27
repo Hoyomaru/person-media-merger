@@ -20,9 +20,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use gpui::{
     App, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
-    Focusable, ImageFormat, KeyDownEvent, PlatformInput, RenderImage, ScrollStrategy, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    Focusable, ImageFormat, KeyDownEvent, PlatformInput, RenderImage, ScrollHandle, ScrollStrategy,
+    Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -203,6 +204,7 @@ pub struct SearchScreen {
     leaving: Vec<Arc<RenderImage>>,
     generation: u64,
     scroll: UniformListScrollHandle,
+    faces_scroll: ScrollHandle,
     focus: FocusHandle,
     /// what `O` asked Explorer to show last
     pub opened: Option<PathBuf>,
@@ -281,6 +283,7 @@ impl SearchScreen {
             row: 0,
             leaving: Vec::new(),
             scroll: UniformListScrollHandle::new(),
+            faces_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             opened: None,
             _subs: subs,
@@ -712,17 +715,24 @@ impl SearchScreen {
             .collect();
         Some(
             div()
-                .id("search-faces")
                 .flex_none()
-                .max_h(px(FACE_SHOWN * 2. + 24.))
-                .overflow_y_scroll()
-                .px_2()
-                .pb_2()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap_1()
-                .children(boxes)
+                .relative()
+                .child(
+                    div()
+                        .id("search-faces")
+                        .max_h(px(FACE_SHOWN * 2. + 24.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.faces_scroll)
+                        .pl_2()
+                        .pr(px(theme::SCROLLBAR))
+                        .pb_2()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(boxes),
+                )
+                .vertical_scrollbar(&self.faces_scroll)
                 .into_any_element(),
         )
     }
@@ -831,7 +841,9 @@ impl Render for SearchScreen {
                     .track_scroll(&self.scroll)
                     .size_full(),
                 )
-            });
+            })
+            .relative()
+            .vertical_scrollbar(&self.scroll);
         div()
             .id("search")
             .track_focus(&self.focus)

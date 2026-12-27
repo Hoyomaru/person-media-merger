@@ -17,7 +17,7 @@ use crate::record::in_effect;
 use crate::screen_tests::{click_files, listed, note, odd, press, two};
 use crate::session::{self, Session, WorkerCommand};
 use crate::test_support::Temp;
-use crate::text_input::bind_keys;
+use crate::theme;
 
 pub(crate) fn worker_exe() -> PathBuf {
     let exe = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -158,7 +158,7 @@ fn the_demo_is_decided_by_keys_and_undone_to_what_it_was() {
     };
 
     let mut app = TestApp::new();
-    app.update(bind_keys);
+    app.update(theme::init);
     let parts = session::open(&t.data(), false, None).unwrap();
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let s2 = s.clone();

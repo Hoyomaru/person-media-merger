@@ -8,6 +8,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Rgba, Subscription, Window, div,
     prelude::*, px,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 
 use pmm_db::reads::Run;
 use pmm_worker_client::{Outcome, Slot, State, Status};
@@ -329,7 +330,6 @@ impl Render for ProcessScreen {
                     .id("process-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .p_2()
                     .flex()
                     .flex_col()
@@ -492,7 +492,8 @@ impl Render for ProcessScreen {
                             .when_some(state, |d, (word, color)| {
                                 d.child(div().text_color(color).child(word))
                             })
-                    })),
+                    }))
+                    .overflow_y_scrollbar(),
             )
             .child(theme::key_hints(&[
                 ("S", "走査する"),

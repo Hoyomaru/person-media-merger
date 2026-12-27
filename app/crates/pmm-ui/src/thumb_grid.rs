@@ -22,6 +22,7 @@ use gpui::{
     SharedString, StyledImage, UniformListScrollHandle, Window, canvas, div, img, point,
     prelude::*, px, rgb, uniform_list,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 use pmm_media::cache::{ByteLru, CACHE_LIMIT_BYTES};
 use pmm_media::loader::{LOADER_THREADS, Loader};
 use pmm_media::release::{RELEASE_PER_FRAME, ReleaseQueue};
@@ -31,8 +32,6 @@ use pmm_media::thumb::decode_thumb;
 pub const LEVELS: [u32; 5] = [64, 96, 128, 192, 256];
 const GAP: f32 = 4.0;
 const PAD: f32 = 8.0;
-/// Room for the scroll bar.
-const SCROLLBAR: f32 = 14.0;
 /// The height of a section's title row.
 const TITLE: f32 = 28.0;
 /// How often finished decodes are taken in.
@@ -777,7 +776,7 @@ impl Render for ThumbGrid {
             .width
             .get()
             .unwrap_or_else(|| f32::from(window.viewport_size().width));
-        let width = laid_out - PAD * 2.0 - SCROLLBAR;
+        let width = laid_out - PAD * 2.0 - crate::theme::SCROLLBAR;
         self.cols = ((width + GAP) / (cell + GAP)).floor().max(1.0) as usize;
         let measured = self.width.clone();
         let entity = cx.entity().downgrade();
@@ -828,5 +827,12 @@ impl Render for ThumbGrid {
             .bg(crate::theme::bg())
             .child(measure)
             .child(rows)
+            .map(|d| {
+                if self.sections.is_empty() {
+                    d.vertical_scrollbar(&self.scroll)
+                } else {
+                    d.vertical_scrollbar(&self.area)
+                }
+            })
     }
 }

@@ -18,6 +18,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Subscription, Window, div,
     prelude::*,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 
 use pmm_domain::roster::{Pair, Roster, Side};
 
@@ -479,13 +480,13 @@ impl Render for PairsScreen {
                 .id("pair")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .child(self.side(&p.a, a, !waits, cx))
                 .child(
                     self.side(&p.b, b, !waits, cx)
                         .border_t_1()
                         .border_color(theme::line()),
                 )
+                .overflow_y_scrollbar()
         });
         div()
             .id("pairs")
