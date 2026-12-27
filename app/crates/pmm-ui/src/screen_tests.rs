@@ -16,13 +16,13 @@ use crate::roles::RolesScreen;
 use crate::session::{ChainState, JobKind, Session, WorkerCommand};
 use crate::sort::SortScreen;
 use crate::test_support::{self, Temp};
-use crate::text_input::bind_keys;
+use crate::theme;
 use crate::thumb_grid::GridEvent;
 use crate::watch::WatchWindow;
 
 fn session(app: &mut TestApp, name: &str) -> (Temp, Entity<Session>) {
     let (t, parts) = test_support::make(name);
-    app.update(bind_keys);
+    app.update(theme::init);
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     (t, s)
 }
@@ -341,7 +341,7 @@ fn nothing_moves_while_another_process_scans() {
     let mut app = TestApp::new();
     let (t, s) = session(&mut app, "other-scan");
     let shoot = t.nas().join("Pre").join("撮影");
-    app.update(bind_keys);
+    app.update(theme::init);
     let mut win = watch(&mut app, &s, &t);
     let other = pmm_worker_client::FileLock::take(&t.data())
         .unwrap()
@@ -392,7 +392,7 @@ fn nothing_moves_while_a_scan_runs_or_waits() {
         program: "cmd.exe".into(),
         args: vec!["/c".into(), "ping -n 30 127.0.0.1 >nul & rem".into()],
     });
-    app.update(bind_keys);
+    app.update(theme::init);
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let mut win = watch(&mut app, &s, &t);
     app.update(|cx| s.update(cx, |s, cx| s.start_scan(cx)));
@@ -522,6 +522,7 @@ fn dry_moves_only_plan() {
 #[test]
 fn a_database_the_migration_made_moves_files_as_any_other() {
     let mut app = TestApp::new();
+    app.update(theme::init);
     let (t, parts) = test_support::make("migrated");
     parts
         .db
@@ -722,7 +723,7 @@ fn process_on_fake(
             "INSERT INTO folders (root, rel_dir, role, present) VALUES ('人物別', '鈴木', 'person', 1);",
         )
         .unwrap();
-    app.update(bind_keys);
+    app.update(theme::init);
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let s2 = s.clone();
     let mut win = app.open_window(move |window, cx| {
@@ -983,7 +984,7 @@ fn open_roles(
     app: &mut TestApp,
     parts: crate::session::Parts,
 ) -> (Entity<Session>, TestAppWindow<RolesScreen>) {
-    app.update(bind_keys);
+    app.update(theme::init);
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let s2 = s.clone();
     let mut win = app.open_window(move |window, cx| {
@@ -1186,7 +1187,7 @@ fn sort_screen_with(
              INSERT INTO folders (root, rel_dir, role) VALUES ('人物別', '', 'category'), ('人物別', '女優', 'category');",
         )
         .unwrap();
-    app.update(bind_keys);
+    app.update(theme::init);
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let s2 = s.clone();
     let mut win = app.open_window(move |window, cx| {
@@ -2048,9 +2049,9 @@ fn the_sort_screen_finds_a_person_makes_a_new_one_chooses_all_and_shows_large() 
         assert_eq!(p.step, crate::sort::Step::Name);
         assert!(p.picker.read(cx).input.read(cx).error().is_some());
     });
-    win.update(|w, _, cx| {
+    win.update(|w, window, cx| {
         let input = w.picker().unwrap().picker.read(cx).input.clone();
-        input.update(cx, |i, cx| i.set_text("新人", cx));
+        input.update(cx, |i, cx| i.set_text("新人", window, cx));
     });
     win.simulate_keystrokes("enter");
     assert_eq!(
@@ -2221,7 +2222,7 @@ fn people(
 ) -> (Temp, Entity<Session>, TestAppWindow<MainWindow>) {
     let (t, parts) = test_support::make(name);
     parts.db.execute_batch(sql).unwrap();
-    app.update(bind_keys);
+    app.update(theme::init);
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let s2 = s.clone();
     let mut win = app.open_window(move |window, cx| MainWindow::new(s2, window, cx));
@@ -2988,7 +2989,7 @@ fn three_thousand_persons_do_not_hold_the_people_screen_up() {
     }
     tx.commit().unwrap();
     let mut app = TestApp::new();
-    app.update(bind_keys);
+    app.update(theme::init);
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let mut win = app.open_window(move |window, cx| MainWindow::new(s, window, cx));
     win.draw();
@@ -3080,7 +3081,7 @@ fn grabs(
         );
     std::fs::write(&toml, text).unwrap();
     let parts = crate::session::open(&t.data(), dry_moves, None).unwrap();
-    app.update(bind_keys);
+    app.update(theme::init);
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let s2 = s.clone();
     let mut win = app.open_window(move |window, cx| MainWindow::new(s2, window, cx));
@@ -3296,7 +3297,7 @@ fn m_in_the_watch_window_shows_the_same_folder_on_the_main_sort_screen() {
             "INSERT INTO folders (root, rel_dir, role, needs_check) VALUES ('人物別', '未定', 'sort', 1);",
         )
         .unwrap();
-    app.update(bind_keys);
+    app.update(theme::init);
     let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
     let s2 = s.clone();
     let mut main = app.open_window(move |window, cx| MainWindow::new(s2, window, cx));

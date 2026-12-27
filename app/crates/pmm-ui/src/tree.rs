@@ -14,6 +14,7 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy,
     SharedString, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, Icon};
@@ -317,7 +318,7 @@ impl Tree {
     fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let node = self.selected_node();
         let name = self.nodes[node as usize].name.clone();
-        let input = cx.new(|cx| TextInput::for_name(&name, cx));
+        let input = cx.new(|cx| TextInput::for_name(&name, window, cx));
         let sub = cx.subscribe_in(
             &input,
             window,
@@ -369,7 +370,7 @@ impl Tree {
                     .items_center()
                     .gap_1()
                     .pl(px(4.0 + n.depth as f32 * INDENT))
-                    .pr_2()
+                    .pr(px(theme::SCROLLBAR))
                     .cursor_pointer()
                     .map(|d| {
                         if i == self.selected {
@@ -445,6 +446,8 @@ impl Render for Tree {
                 .track_scroll(&self.scroll)
                 .size_full(),
             )
+            .relative()
+            .vertical_scrollbar(&self.scroll)
     }
 }
 
@@ -457,7 +460,7 @@ mod ui_tests {
     };
 
     use super::{ROW_HEIGHT, Tree, TreeEvent, TreeNode};
-    use crate::text_input::bind_keys;
+    use crate::theme;
 
     const WIDTH: f32 = 600.0;
 
@@ -495,7 +498,7 @@ mod ui_tests {
 
     fn open() -> (TestApp, TestAppWindow<Host>) {
         let mut app = TestApp::new();
-        app.update(bind_keys);
+        app.update(theme::init);
         let mut win = app.open_window(|window, cx| {
             let tree = cx.new(|cx| Tree::new(fake_nodes(), cx));
             let sub = cx.subscribe(&tree, |host: &mut Host, tree, ev: &TreeEvent, cx| {
@@ -643,7 +646,7 @@ mod ui_tests {
         // What the platform layer calls while the IME composes / commits.
         let edit = |win: &mut TestAppWindow<Host>, text: &'static str, mark: bool| {
             win.update(|h, window, cx| {
-                let input = h.tree.read(cx).editor().unwrap().clone();
+                let input = h.tree.read(cx).editor().unwrap().read(cx).state.clone();
                 input.update(cx, |i, cx| {
                     if mark {
                         i.replace_and_mark_text_in_range(None, text, None, window, cx)

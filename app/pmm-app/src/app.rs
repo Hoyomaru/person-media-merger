@@ -14,9 +14,9 @@ use gpui::{
 use pmm_ui::explorer_feed::ExplorerFeed;
 use pmm_ui::main_window::{self, MainWindow};
 use pmm_ui::session::{self, Session, SessionEvent, WorkerCommand};
+use pmm_ui::theme;
 use pmm_ui::watch::{self, WatchWindow};
 use pmm_ui::window::{WindowStore, restore_and_remember};
-use pmm_ui::{text_input, theme};
 
 pub struct Options {
     pub data_dir: PathBuf,
@@ -175,55 +175,62 @@ pub fn run(opts: Options) {
         .window_store
         .map(WindowStore::new)
         .or_else(WindowStore::in_app_data);
-    gpui_platform::application().run(move |cx: &mut App| {
-        text_input::bind_keys(cx);
-        let parts = match parts {
-            Ok(p) => p,
-            Err(message) => {
-                open_failed(message, cx);
-                return;
-            }
-        };
-        let session = cx.new(|cx| Session::new(parts, cx));
+    gpui_platform::application()
+        .with_assets(theme::Assets)
+        .run(move |cx: &mut App| {
+            theme::init(cx);
+            let parts = match parts {
+                Ok(p) => p,
+                Err(message) => {
+                    open_failed(message, cx);
+                    return;
+                }
+            };
+            let session = cx.new(|cx| Session::new(parts, cx));
 
-        let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
-        let store_main = store.clone();
-        let (s, closing) = (session.clone(), session.clone());
-        let main = cx.open_window(
-            titled(main_window::TITLE, bounds, true),
-            move |window, cx| {
-                let view = cx.new(|cx| {
-                    let mut m = MainWindow::new(s, window, cx);
-                    if let Some(store) = store_main {
-                        let (_, sub) =
-                            restore_and_remember(store, main_window::STORE_NAME, false, window, cx);
-                        m.keep(sub);
-                    }
-                    m
-                });
-                window.on_window_should_close(cx, move |_, cx| {
-                    let close = closing.update(cx, |s, cx| s.may_close(cx));
-                    if close {
-                        cx.quit();
-                    }
-                    close
-                });
-                view
-            },
-        );
-        main.detach_and_log_err(cx);
+            let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
+            let store_main = store.clone();
+            let (s, closing) = (session.clone(), session.clone());
+            let main = cx.open_window(
+                titled(main_window::TITLE, bounds, true),
+                move |window, cx| {
+                    let view = cx.new(|cx| {
+                        let mut m = MainWindow::new(s, window, cx);
+                        if let Some(store) = store_main {
+                            let (_, sub) = restore_and_remember(
+                                store,
+                                main_window::STORE_NAME,
+                                false,
+                                window,
+                                cx,
+                            );
+                            m.keep(sub);
+                        }
+                        m
+                    });
+                    window.on_window_should_close(cx, move |_, cx| {
+                        let close = closing.update(cx, |s, cx| s.may_close(cx));
+                        if close {
+                            cx.quit();
+                        }
+                        close
+                    });
+                    view
+                },
+            );
+            main.detach_and_log_err(cx);
 
-        let mut mini: Option<Opening> = None;
-        cx.subscribe(&session, move |session, ev: &SessionEvent, cx| {
-            // pressed again before the window is there: it is coming
-            let coming = mini.as_ref().is_some_and(|m| !m.is_ready());
-            if *ev == SessionEvent::ToggleWatch && !coming {
-                mini = toggle_watch(session, store.clone(), cx);
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
+            let mut mini: Option<Opening> = None;
+            cx.subscribe(&session, move |session, ev: &SessionEvent, cx| {
+                // pressed again before the window is there: it is coming
+                let coming = mini.as_ref().is_some_and(|m| !m.is_ready());
+                if *ev == SessionEvent::ToggleWatch && !coming {
+                    mini = toggle_watch(session, store.clone(), cx);
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
 }
 
 #[cfg(test)]

@@ -653,7 +653,7 @@ impl SortScreen {
             .collect();
         all.extend(groups(self.session.read(cx)));
         let title = format!("{} 件を移す人物かグループを名前で探す", files.len());
-        let p = cx.new(|cx| Picker::list(title, all, cx));
+        let p = cx.new(|cx| Picker::list(title, all, window, cx));
         self.open_picker(Step::Find, p, files, window, cx);
     }
 
@@ -664,7 +664,7 @@ impl SortScreen {
         };
         let title = format!("{} 件を移す新しい人物の名前", files.len());
         let below = "このあと、フォルダを作る分類フォルダを選びます";
-        let p = cx.new(|cx| Picker::name(title, "", below, cx));
+        let p = cx.new(|cx| Picker::name(title, "", below, window, cx));
         self.open_picker(Step::Name, p, files, window, cx);
     }
 
@@ -734,7 +734,7 @@ impl SortScreen {
                     return;
                 }
                 let title = format!("「{name}」のフォルダを作る分類フォルダ");
-                let p = cx.new(|cx| Picker::list(title, places, cx));
+                let p = cx.new(|cx| Picker::list(title, places, window, cx));
                 self.open_picker(Step::Place { name }, p, files, window, cx);
             }
             (Step::Find, PickerEvent::Chose(Choice::Person(person))) => {

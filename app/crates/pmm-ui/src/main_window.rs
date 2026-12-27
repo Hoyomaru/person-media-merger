@@ -93,7 +93,8 @@ impl MainWindow {
                 }
                 SessionEvent::OpenPerson(id) => {
                     this.show(Screen::People, window, cx);
-                    this.people.update(cx, |p, cx| p.show_person(*id, cx));
+                    this.people
+                        .update(cx, |p, cx| p.show_person(*id, window, cx));
                 }
                 SessionEvent::ToggleWatch => {}
             },

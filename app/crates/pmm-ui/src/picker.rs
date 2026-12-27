@@ -64,9 +64,10 @@ impl Picker {
     pub fn list(
         title: impl Into<SharedString>,
         all: Vec<(String, Choice)>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| TextInput::new("", cx));
+        let input = cx.new(|cx| TextInput::new("", window, cx));
         let shown = (0..all.len()).collect();
         Self::with(title.into(), input, Some(all), shown, "".into(), cx)
     }
@@ -76,9 +77,10 @@ impl Picker {
         title: impl Into<SharedString>,
         text: &str,
         below: impl Into<SharedString>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| TextInput::for_name(text, cx));
+        let input = cx.new(|cx| TextInput::for_name(text, window, cx));
         Self::with(title.into(), input, None, Vec::new(), below.into(), cx)
     }
 
@@ -150,7 +152,7 @@ impl Picker {
     /// `↑` `↓`, before the input sees them.
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if k.modifiers.control || k.modifiers.alt || self.input.read(cx).is_composing() {
+        if k.modifiers.control || k.modifiers.alt || self.input.read(cx).is_composing(cx) {
             return;
         }
         let by = match k.key.as_str() {
@@ -226,13 +228,7 @@ impl Render for Picker {
                     .border_color(theme::line())
                     .rounded_md()
                     .child(div().text_sm().child(self.title.clone()))
-                    .child(
-                        div()
-                            .px_1()
-                            .border_1()
-                            .border_color(theme::line())
-                            .child(self.input.clone()),
-                    )
+                    .child(self.input.clone())
                     .when_some(error, |d, e| {
                         d.child(div().text_xs().text_color(theme::warn()).child(e))
                     })

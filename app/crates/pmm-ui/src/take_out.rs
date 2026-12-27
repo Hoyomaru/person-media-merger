@@ -2,7 +2,7 @@
 //! 2.4): the folder for files whose person is not known, a new person (their name, then the category folder), or
 //! another person. The screen keeps the picker open and the files; this makes the pickers and reads the answers.
 
-use gpui::{App, Entity, prelude::*};
+use gpui::{App, Entity, Window, prelude::*};
 
 use pmm_core::config::{RootKind, Settings};
 use pmm_core::paths::join;
@@ -48,6 +48,7 @@ pub fn first(
     likely: &[i64],
     roster: &Roster,
     settings: &Settings,
+    window: &mut Window,
     cx: &mut App,
 ) -> Entity<Picker> {
     // two may have the same name, so the category is shown too
@@ -72,7 +73,7 @@ pub fn first(
             .map(|p| (line(p), Choice::Person(p.id))),
     );
     let title = format!("選んだ {n} 件を外へ出す先");
-    cx.new(|cx| Picker::list(title, all, cx))
+    cx.new(|cx| Picker::list(title, all, window, cx))
 }
 
 /// What the answer `ev` to `step` about `n` files leads to.
@@ -82,6 +83,7 @@ pub fn next(
     n: usize,
     roster: &Roster,
     session: &Entity<Session>,
+    window: &mut Window,
     cx: &mut App,
 ) -> Next {
     match (step, ev) {
@@ -97,7 +99,7 @@ pub fn next(
             let below = "このあと、フォルダを作る分類フォルダを選びます";
             Next::Ask(
                 OutStep::Name,
-                cx.new(|cx| Picker::name(title, "", below, cx)),
+                cx.new(|cx| Picker::name(title, "", below, window, cx)),
             )
         }
         (OutStep::Name, PickerEvent::Named(name)) => {
@@ -106,7 +108,7 @@ pub fn next(
                 return Next::Say(NO_PLACES);
             }
             let title = format!("「{name}」のフォルダを作る分類フォルダ");
-            let picker = cx.new(|cx| Picker::list(title, places, cx));
+            let picker = cx.new(|cx| Picker::list(title, places, window, cx));
             Next::Ask(OutStep::Place { name }, picker)
         }
         (OutStep::Place { name }, PickerEvent::Chose(Choice::Place(root, parent))) => {
