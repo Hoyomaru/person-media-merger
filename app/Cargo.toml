@@ -55,8 +55,9 @@ serde_json = "1"
 # pmm.toml (design doc 3)
 toml = "1"
 unicode-normalization = "0.1"
-# Each crate names the Win32 features it uses.
-windows = "0.62"
+# Each crate names the Win32 features it uses. Those only pmm-app uses are here: `-p pmm-ui` leaves pmm-app out, and with
+# one feature less, `windows`, GPUI and all on top of them would be compiled a second time (pmm-app's tests/deps.rs).
+windows = { version = "0.62", features = ["Win32_System_Console"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

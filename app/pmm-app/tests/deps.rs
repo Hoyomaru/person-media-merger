@@ -101,3 +101,31 @@ fn only_ui_and_app_use_gpui() {
         .collect();
     assert!(bad.is_empty(), "GPUI outside pmm-ui / pmm-app: {bad:?}");
 }
+
+/// The features `package` names for `windows` (those of [workspace.dependencies] among them).
+fn windows_features(package: &Value) -> BTreeSet<String> {
+    let deps = package["dependencies"].as_array().unwrap();
+    deps.iter()
+        .filter(|d| d["name"] == "windows")
+        .flat_map(|d| d["features"].as_array().unwrap())
+        .map(|f| f.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `cargo test -p pmm-ui` and `cargo test --workspace` use the same build of `windows`, and so of GPUI: a feature only
+/// pmm-app names would have them all compiled twice (about 5 minutes on every core).
+#[test]
+fn pmm_app_adds_no_windows_feature_of_its_own() {
+    let packages = workspace_packages();
+    let (app, others): (Vec<&Value>, Vec<&Value>) =
+        packages.iter().partition(|p| p["name"] == "pmm-app");
+    let known: BTreeSet<String> = others.into_iter().flat_map(windows_features).collect();
+    let own: Vec<String> = windows_features(app[0])
+        .difference(&known)
+        .cloned()
+        .collect();
+    assert!(
+        own.is_empty(),
+        "name these at `windows` in app/Cargo.toml: {own:?}"
+    );
+}
