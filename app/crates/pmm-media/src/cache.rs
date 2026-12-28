@@ -62,11 +62,23 @@ impl<K: Clone + Eq + Hash, V> ByteLru<K, V> {
         if self.bytes <= self.limit {
             return Vec::new();
         }
-        let target = self.limit / 10 * 8;
+        self.remove_oldest(self.limit / 10 * 8, |e| e.last_used + 1 < frame)
+    }
+
+    /// Removes the least recently used images until at most `bytes` are left, whatever the limit, and returns them:
+    /// for a cache nothing is drawn from now.
+    pub fn shrink(&mut self, bytes: usize) -> Vec<(K, V)> {
+        self.remove_oldest(bytes, |_| true)
+    }
+
+    fn remove_oldest(&mut self, target: usize, may_go: impl Fn(&Entry<V>) -> bool) -> Vec<(K, V)> {
+        if self.bytes <= target {
+            return Vec::new();
+        }
         let mut old: Vec<(u64, K)> = self
             .entries
             .iter()
-            .filter(|(_, e)| e.last_used + 1 < frame)
+            .filter(|(_, e)| may_go(e))
             .map(|(k, e)| (e.last_used, k.clone()))
             .collect();
         old.sort_unstable_by_key(|(t, _)| *t);
@@ -132,6 +144,18 @@ mod tests {
         assert_eq!(gone, vec![1, 2, 3]);
         assert_eq!(c.bytes(), 800);
         assert!(c.contains(&0));
+    }
+
+    #[test]
+    fn shrinking_keeps_the_ones_used_last_even_under_the_limit() {
+        let mut c = ByteLru::new(1000);
+        for i in 0..5u64 {
+            c.insert(i, i, 100, i);
+        }
+        let gone: Vec<u64> = c.shrink(200).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(gone, vec![0, 1, 2]);
+        assert_eq!(c.bytes(), 200);
+        assert!(c.shrink(200).is_empty());
     }
 
     #[test]

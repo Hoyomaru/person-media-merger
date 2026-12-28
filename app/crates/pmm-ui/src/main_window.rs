@@ -134,6 +134,18 @@ impl MainWindow {
         if screen != Screen::Record {
             self.record.update(cx, |r, _| r.hide());
         }
+        let grids = [
+            (Screen::Sort, self.sort.read(cx).grid.clone()),
+            (Screen::People, self.people.read(cx).grid.clone()),
+            (Screen::Outliers, self.outliers.read(cx).grid.clone()),
+            (Screen::Grabs, self.grabs.read(cx).grid.clone()),
+            (Screen::Search, self.search.read(cx).grid.clone()),
+        ];
+        for (of, grid) in grids {
+            if of != screen {
+                grid.update(cx, |g, cx| g.let_go(window, cx));
+            }
+        }
         let focus = match screen {
             Screen::Sort => self.sort.focus_handle(cx),
             Screen::People => self.people.focus_handle(cx),
