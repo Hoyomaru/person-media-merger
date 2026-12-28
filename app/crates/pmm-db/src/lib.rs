@@ -341,8 +341,16 @@ pub fn open_with(path: &Path, target: u32, steps: &[Upgrade]) -> Result<Connecti
     Ok(conn)
 }
 
+/// How much of the database file a read-only connection maps into memory: more than it is ever expected to be.
+const READ_MMAP_BYTES: i64 = 1 << 30;
+
 /// A read-only connection for the screens (design doc 5.1): it never writes, even by mistake. Open it after
 /// [`open`] has checked and upgraded the database; it only checks that the version is this app's.
+///
+/// It reads the file through a memory map: the screens go through whole tables again and again, far more than
+/// SQLite's own page cache (2 MB) holds, and this spares a system call and a copy per page. The pages are the
+/// system's file cache, not memory of the app's own. Only for reading: the file is on a local disk, and a connection
+/// that writes gains nothing from it.
 pub fn open_read_only(path: &Path) -> Result<Connection, DbError> {
     if !path.is_file() {
         return Err(DbError::Missing(path.to_owned()));
@@ -352,6 +360,10 @@ pub fn open_read_only(path: &Path) -> Result<Connection, DbError> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA query_only=ON;")?;
+    // answers with the size it took (0: this SQLite has no memory maps, and reads as usual)
+    let _mapped: i64 = conn.query_row(&format!("PRAGMA mmap_size={READ_MMAP_BYTES}"), [], |r| {
+        r.get(0)
+    })?;
     let v = version_of(&conn)?;
     if v != current() {
         return Err(DbError::Unsupported(v.to_string()));
