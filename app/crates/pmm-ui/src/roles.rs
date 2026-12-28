@@ -18,6 +18,7 @@ use gpui::{
 
 use pmm_db::folders::Folder;
 
+use crate::everyone::FACES_KEPT;
 use crate::faces::FaceCache;
 use crate::keys::repeats;
 use crate::session::{Session, role_label};
@@ -461,7 +462,11 @@ impl Focusable for RolesScreen {
 }
 
 impl Render for RolesScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.selected(cx).map(|f| f.top_face_ids.clone());
+        self.faces.update(cx, |f, _| {
+            f.trim(&shown.unwrap_or_default(), FACES_KEPT, window)
+        });
         let n_check = self.folders.iter().filter(|f| f.needs_check).count();
         let checking = self.checking();
         let empty = !self.loading && self.folders.is_empty() && self.error.is_none();

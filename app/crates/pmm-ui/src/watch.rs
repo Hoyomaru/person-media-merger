@@ -342,14 +342,9 @@ impl Focusable for WatchWindow {
 
 impl Render for WatchWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let faces = self
-            .view
-            .cands
-            .iter()
-            .flat_map(|c| [c.pre_face, c.ref_face]);
-        let faces: Vec<i64> = faces.flatten().collect();
+        let cands = &self.view.cands;
         self.faces
-            .update(cx, |f, _| f.trim(&faces, FACES_KEPT, window));
+            .update(cx, |f, _| f.trim_of(cands, FACES_KEPT, window));
         let s = self.session.read(cx);
         let blocked = s.moves_blocked();
         let busy = blocked.is_some();

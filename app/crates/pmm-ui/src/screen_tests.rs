@@ -2015,6 +2015,16 @@ fn a_scene_candidate_is_marked_shown_with_its_pictures_and_never_counted() {
         let faces = w.faces().read(cx);
         assert!(faces.frame(500).is_some() && faces.frame(800).is_some());
     });
+    // the pictures of what is shown stay in memory, the others only up to the limit
+    win.update(|w, window, cx| {
+        let cands = w.view().cands.clone();
+        w.faces().clone().update(cx, |f, _| {
+            f.trim_of(&cands, 0, window);
+            assert_eq!(f.frames_kept(), 2);
+            f.trim_of(&[], 1, window);
+            assert_eq!((f.frames_kept(), f.frame(500).is_some()), (1, false));
+        });
+    });
     // and it can be moved there by its number
     win.simulate_keystrokes("1");
     app.run_until_parked();

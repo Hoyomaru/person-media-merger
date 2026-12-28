@@ -100,6 +100,8 @@ pub struct FaceCache {
     cut: HashSet<i64>,
     /// the pictures and frames read (`None`: not yet, or no thumbnail)
     frames: HashMap<i64, Option<Arc<RenderImage>>>,
+    /// the same, in the order asked
+    frame_order: VecDeque<i64>,
     pictures: u64,
     _sub: Subscription,
 }
@@ -124,6 +126,7 @@ impl FaceCache {
             order: VecDeque::new(),
             cut: HashSet::new(),
             frames: HashMap::new(),
+            frame_order: VecDeque::new(),
             _sub: sub,
         }
     }
@@ -160,6 +163,7 @@ impl FaceCache {
                 continue;
             }
             self.frames.insert(id, None);
+            self.frame_order.push_back(id);
             let s = self.session.read(cx);
             let (ro, data_dir) = (s.ro(), s.data_dir.clone());
             let work = cx
@@ -168,8 +172,11 @@ impl FaceCache {
             cx.spawn(async move |this, cx| {
                 let got = work.await;
                 let _ = this.update(cx, |c, cx| {
-                    c.frames.insert(id, got);
-                    cx.notify();
+                    // (not when it was forgotten meanwhile)
+                    if let Some(f) = c.frames.get_mut(&id) {
+                        *f = got;
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -207,9 +214,43 @@ impl FaceCache {
         }
     }
 
+    /// [`FaceCache::trim`] for a screen that shows the candidates `cands`: the pictures and frames of the scene
+    /// candidates are forgotten in the same way, down to `limit` of them.
+    pub fn trim_of(&mut self, cands: &[Cand<i64>], limit: usize, window: &mut Window) {
+        let faces = cands.iter().flat_map(|c| [c.pre_face, c.ref_face]);
+        let faces: Vec<i64> = faces.flatten().collect();
+        self.trim(&faces, limit, window);
+        let shown = |id| {
+            let mut frames = cands.iter().filter_map(|c| c.frames);
+            frames.any(|(a, b)| a == id || b == id)
+        };
+        let mut left = RELEASE_PER_FRAME;
+        for _ in 0..self.frame_order.len().saturating_sub(limit) {
+            if left == 0 {
+                break;
+            }
+            let Some(id) = self.frame_order.pop_front() else {
+                break;
+            };
+            if shown(id) {
+                self.frame_order.push_back(id);
+                continue;
+            }
+            if let Some(Some(image)) = self.frames.remove(&id) {
+                left -= 1;
+                let _ = window.drop_image(image);
+            }
+        }
+    }
+
     /// How many faces are kept.
     pub fn kept(&self) -> usize {
         self.images.len()
+    }
+
+    /// How many pictures and frames of the scene candidates are kept.
+    pub fn frames_kept(&self) -> usize {
+        self.frames.len()
     }
 
     fn load(&mut self, ids: Vec<i64>, cx: &mut Context<Self>) {
