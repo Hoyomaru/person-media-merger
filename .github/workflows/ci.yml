@@ -1,10 +1,13 @@
 # 手元の確かめ（scripts/check.ps1）と同じものを、きれいな Windows で回す。GPU とモデルの要るテストは入らない（手元だけ）。
 name: CI
 
+# 文章だけの変更では回さない（どのテストも読まない）。
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', LICENSE, '.github/ISSUE_TEMPLATE/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', LICENSE, '.github/ISSUE_TEMPLATE/**']
 
 permissions:
   contents: read
@@ -14,7 +17,46 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # main に入った中身が、マージした PR の中身とまったく同じで、その PR で通ったか回っている途中なら、main でもう一度は
+  # 回さない。違うとき（main が先に進んでいた、直接 push した）、部品を変えたとき（ほかの PR も使うキャッシュは main で
+  # しか作れない）、調べられなかったときは回す。
+  same:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      same: ${{ steps.look.outputs.same }}
+    steps:
+      - id: look
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: repos/${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          changed=$(gh api "$REPO/compare/$BEFORE...$SHA" --jq '.files[].filename')
+          if grep -qE '(^|/)(Cargo\.(toml|lock)|rust-toolchain\.toml|uv\.lock|ci\.yml)$' <<< "$changed"; then
+            echo "部品か CI が変わっている"; exit 0
+          fi
+          head=$(gh api "$REPO/commits/$SHA/pulls" --jq '.[0].head.sha // empty')
+          if [ -z "$head" ]; then echo "PR が見つからない"; exit 0; fi
+          tree() { gh api "$REPO/git/commits/$1" --jq .tree.sha; }
+          ours=$(tree "$SHA"); theirs=$(tree "$head")
+          run=$(gh api "$REPO/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head" \
+            --jq '.workflow_runs[0] | .conclusion // .status // empty')
+          echo "main $ours / PR $theirs（$run）"
+          if [ "$ours" = "$theirs" ] && [[ "$run" =~ ^(success|in_progress|queued)$ ]]; then
+            echo "same=true" >> "$GITHUB_OUTPUT"
+          fi
+
   check:
+    needs: same
+    if: ${{ !cancelled() && needs.same.outputs.same != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -23,6 +65,8 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: worker/uv.lock
+          # PR ごとのキャッシュ（1.3 GB）はその PR しか使えず、全部で 10 GB の枠から main のものを追い出す
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app
