@@ -59,27 +59,49 @@ jobs:
     if: ${{ !cancelled() && needs.same.outputs.same != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      # デバッグ情報は、ここではだれも見ない。付けると部品のキャッシュが 2 倍を超え、出し入れとリンクが遅くなる。
+      # （app/Cargo.toml に書くと手元まで変わる。ここに書けば、rust-cache のキーも変わる）
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: true
-          cache-dependency-glob: worker/uv.lock
-          # PR ごとのキャッシュ（1.3 GB）はその PR しか使えず、全部で 10 GB の枠から main のものを追い出す
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          # 1.3 GB のキャッシュを戻すより、PyPI から取り直すほうが速い（計 18〜20 秒と約 30 秒）
+          enable-cache: false
+      - name: cargo の置き場所を、作業フォルダと同じドライブにする（C ドライブより速い）
+        shell: pwsh
+        run: '"CARGO_HOME=$(Split-Path -Qualifier $env:GITHUB_WORKSPACE)\cargo" >> $env:GITHUB_ENV'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: ffmpeg を入れる（ワーカーのテストが作り物の動画を作る）
         shell: pwsh
+        # choco が入れるものと同じ配布物を、直接取る（choco は 26 秒のうち 20 秒あまりが取得と展開のほか）。
+        # 版を上げるときは、URL とハッシュ（gh release view <版> --repo GyanD/codexffmpeg --json assets）を直す
         run: |
-          choco install ffmpeg --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ffmpeg -hide_banner -version
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $file = "$env:RUNNER_TEMP\ffmpeg.7z"; $to = "$env:RUNNER_TEMP\ffmpeg"
+          curl.exe -fsSL --retry 3 -o $file https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z
+          $hash = '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c'
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $hash) { throw 'ffmpeg の中身が、確かめた版と違います' }
+          7z e $file "-o$to" ffmpeg.exe -r -y | Out-Null
+          $to >> $env:GITHUB_PATH
+          & "$to\ffmpeg.exe" -hide_banner -version
       - name: 環境を作る（scripts/setup_env.ps1）
         shell: pwsh
-        run: ./scripts/setup_env.ps1
+        # 並べて、Rust の部品のソースを取り出しておく（rust-cache は消してから保存するので、clippy の前に 50 秒かかっていた）
+        run: |
+          $fetch = Start-ThreadJob -ArgumentList "$PWD\app" {
+            param($app)
+            Set-Location $app
+            cargo fetch --locked --target x86_64-pc-windows-msvc 2>&1 | ForEach-Object { "$_" }
+            if ($LASTEXITCODE -ne 0) { throw "cargo fetch が失敗しました（$LASTEXITCODE）" }
+          }
+          ./scripts/setup_env.ps1
+          Receive-Job $fetch -Wait -ErrorAction Stop
       - name: 確かめる（scripts/check.ps1）
         shell: pwsh
         env:
