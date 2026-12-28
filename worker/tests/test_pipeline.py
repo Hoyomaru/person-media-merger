@@ -840,27 +840,63 @@ def test_worker_crash_marks_only_the_crashing_file(env, monkeypatch):
 
 
 def hanging_decode_task(job):
-    """Top-level (picklable) stand-in for decode_task: never comes back from one file."""
+    """Top-level (picklable) stand-in for decode_task: never comes back from one file, and says that it has begun."""
     if job.path.endswith("hang.jpg"):
+        _hanging(job.path).touch()
         time.sleep(600)
     return pipeline.decode_task(job)
+
+
+def _hanging(path) -> Path:
+    return Path(path).parents[1] / "hanging"
+
+
+class JumpingClock:
+    """pipeline's `time`: once `ready()`, each look at the clock is DECODE_TIMEOUT_S later than the one before. Waiting
+    for real seconds made this the slowest test, and a short limit also stopped the good files on a busy machine
+    (starting a process counts too)."""
+
+    def __init__(self, ready):
+        self.ready, self.ahead = ready, 0.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self):
+        if self.ready():
+            self.ahead += pipeline.DECODE_TIMEOUT_S + 1
+        return time.monotonic() + self.ahead
 
 
 def test_a_decode_that_hangs_is_stopped_and_given_up_on_the_third_run(env, monkeypatch):
     root, settings, conn = env
     make_image(root / "hang.jpg", (320, 240), seed=50)
     monkeypatch.setattr(pipeline, "_decode_fn", hanging_decode_task)
-    monkeypatch.setattr(pipeline, "DECODE_TIMEOUT_S", 6.0)
     s = with_analysis(settings, decode_workers=2, io_threads=2)
+    decoded = threading.Event()  # the good file of the run got to the models
+
+    class Seen(FakeFace):
+        def detect(self, rgb):
+            if rgb.shape[1] == 320:  # not the picture the models are tried on first
+                decoded.set()
+            return super().detect(rgb)
+
+    def analyze(others: bool):
+        _hanging(root / "hang.jpg").unlink(missing_ok=True)
+        decoded.clear()
+        clock = JumpingClock(lambda: _hanging(root / "hang.jpg").exists() and (decoded.is_set() or not others))
+        monkeypatch.setattr(pipeline, "time", clock)
+        return env.analyze(models=fakes(face=Seen()), settings=s)
+
     env.scan(s)
     # nothing else was decoded: it may be the disk, so the file is not blamed
-    rep = env.analyze(settings=s)
+    rep = analyze(others=False)
     assert (rep.done, rep.errors, rep.retried) == (0, 0, 1)
     assert frow(conn, "hang.jpg")["model_failures"] == 0
     for n in (1, 2, 3):
         make_image(root / f"ok{n}.jpg", (320, 240), seed=n)
         env.scan(s)
-        rep = env.analyze(settings=s)
+        rep = analyze(others=True)
         assert rep.done == 1, "the others go on"
         r = frow(conn, "hang.jpg")
         assert r["analysis_state"] == ("error" if n == 3 else "pending")
