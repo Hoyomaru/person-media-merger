@@ -9,12 +9,13 @@
 //!
 //! `PMM_SNAPSHOT_SIZE=935x756` draws the screens in a window of that size, `PMM_SNAPSHOT_DIR` writes them elsewhere.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AsyncApp, Bounds, Context, Keystroke, Window, WindowBounds, WindowOptions, point, prelude::*,
-    px, size,
+    App, AsyncApp, Bounds, Context, Keystroke, Window, WindowBounds, WindowHandle, WindowOptions,
+    point, prelude::*, px, size,
 };
+use image::RgbaImage;
 use pmm_ui::main_window::{MainWindow, Screen};
 use pmm_ui::session::{self, Session, WorkerCommand};
 use pmm_ui::theme::Assets;
@@ -104,6 +105,40 @@ const SCREENS: [&str; 15] = [
     "record",
     "process",
 ];
+
+/// A picture that stays the same this long is finished: what is read, loaded and moved for it has come.
+const STILL: Duration = Duration::from_secs(1);
+
+/// Waits until `ready` and the window has stayed the same for [`STILL`], but no longer than `most` seconds; gives what
+/// it shows then.
+async fn settled(
+    window: WindowHandle<MainWindow>,
+    most: u64,
+    ready: impl Fn(&MainWindow, &App) -> bool,
+    cx: &mut AsyncApp,
+) -> RgbaImage {
+    let timer = cx.background_executor().clone();
+    let end = Instant::now() + Duration::from_secs(most);
+    let mut last: Option<(RgbaImage, Instant)> = None;
+    loop {
+        timer.timer(Duration::from_millis(100)).await;
+        let (now, ready) = window
+            .update(cx, |m, w, cx| (w.render_to_image().unwrap(), ready(m, cx)))
+            .unwrap();
+        let since = match last {
+            Some((before, since)) if ready && before == now => since,
+            _ => Instant::now(),
+        };
+        if since.elapsed() >= STILL {
+            return now;
+        }
+        if Instant::now() >= end {
+            eprintln!("still changing after {most} s");
+            return now;
+        }
+        last = Some((now, since));
+    }
+}
 
 /// Presses a key once the main window is no longer borrowed. (The text an input has selected is only coloured in the
 /// window in front, so not in these pictures.)
@@ -215,13 +250,9 @@ fn snapshot_screens_on_a_demo() {
             let (dir, demo) = (dir.clone(), demo2.clone());
             cx.spawn(async move |cx| {
                 let handle = task.await.expect("open window");
-                let timer = cx.background_executor().clone();
-                let wait = |s| timer.timer(Duration::from_secs(s));
-                let save = |name: &str, cx: &mut AsyncApp| {
-                    let img = handle
-                        .update(cx, |_, window, _| window.render_to_image())
-                        .unwrap()
-                        .unwrap();
+                let any = |_: &MainWindow, _: &App| true;
+                let answered = |m: &MainWindow, cx: &App| m.search.read(cx).doing().is_none();
+                let save = |name: &str, img: RgbaImage| {
                     let path = dir.join(format!("snapshot-{name}.png"));
                     img.save(&path).expect("save png");
                     eprintln!("saved {}", path.display());
@@ -235,33 +266,31 @@ fn snapshot_screens_on_a_demo() {
                         .unwrap();
                 };
                 next_folder(cx);
-                wait(5).await;
-                save("sort", cx);
+                save("sort", settled(handle, 15, any, cx).await);
                 for name in SCREENS {
                     if name == "record" {
                         // an operation taken back, and one still in effect
                         for undo in [true, false] {
                             next_folder(cx);
-                            wait(2).await;
+                            settled(handle, 10, any, cx).await;
                             handle
                                 .update(cx, |m, _, cx| m.sort.update(cx, |s, cx| s.move_to(0, cx)))
                                 .unwrap();
-                            wait(2).await;
+                            settled(handle, 10, any, cx).await;
                             if undo {
                                 handle
                                     .update(cx, |m, _, cx| {
                                         m.sort.update(cx, |s, cx| s.undo_last(cx))
                                     })
                                     .unwrap();
-                                wait(2).await;
+                                settled(handle, 10, any, cx).await;
                             }
                         }
                     }
                     handle
                         .update(cx, |m, window, cx| go_to(name, m, window, cx))
                         .unwrap();
-                    wait(2).await;
-                    save(name, cx);
+                    save(name, settled(handle, 10, any, cx).await);
                 }
                 let given = demo.join("nas\\人物別\\集合写真\\集合_0001.jpg");
                 handle
@@ -270,12 +299,11 @@ fn snapshot_screens_on_a_demo() {
                         m.search.update(cx, |s, cx| s.give_files(&[given], cx));
                     })
                     .unwrap();
-                wait(8).await;
+                settled(handle, 60, answered, cx).await;
                 handle
                     .update(cx, |m, _, cx| m.search.update(cx, |s, cx| s.choose(0, cx)))
                     .unwrap();
-                wait(8).await;
-                save("search", cx);
+                save("search", settled(handle, 60, answered, cx).await);
                 cx.update(|cx| cx.quit());
             })
             .detach();
