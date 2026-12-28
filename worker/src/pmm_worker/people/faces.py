@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from pmm_worker import db
-from pmm_worker.analysis.store import FeatureStore
+from pmm_worker.analysis.store import BLOCK_ROWS, FeatureStore
 from pmm_worker.config import Faces
 from pmm_worker.dims import FACE_DIM, KIND_DIMS
 
@@ -51,10 +51,17 @@ def open_store(conn: sqlite3.Connection, data_dir: Path, kind: str) -> FeatureSt
 
 
 def unit_rows(vecs: np.ndarray) -> np.ndarray:
-    """The rows scaled to length 1, in place (a zero row stays zero)."""
-    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
-    vecs /= np.where(norms > 0, norms, 1.0)
+    """The rows scaled to length 1, in place (a zero row stays zero); a block at a time, as the norms need a copy."""
+    for i in range(0, len(vecs), BLOCK_ROWS):
+        block = vecs[i : i + BLOCK_ROWS]
+        norms = np.linalg.norm(block, axis=1, keepdims=True)
+        block /= np.where(norms > 0, norms, 1.0)
     return vecs
+
+
+def found_rows(vecs: np.ndarray, found: np.ndarray) -> np.ndarray:
+    """`vecs[found]` (what FeatureStore.gather gives), without a copy of them all when nothing is missing."""
+    return vecs if found.all() else vecs[found]
 
 
 def load_faces(conn: sqlite3.Connection, store: FeatureStore, floor: Faces, file_ids: Iterable[int]) -> FaceSet:
@@ -80,7 +87,7 @@ def load_faces(conn: sqlite3.Connection, store: FeatureStore, floor: Faces, file
     idx = np.flatnonzero(found)
     if not len(idx):
         return empty_faceset()
-    vecs = unit_rows(vecs[idx])
+    vecs = unit_rows(found_rows(vecs, found))
     keep = [keep[i] for i in idx]
     quality = np.array([r[2] * min(r[3], QUALITY_FULL_PX) / QUALITY_FULL_PX for r in keep], np.float32)
     return FaceSet(np.array([r[0] for r in keep], np.int64), np.array([r[1] for r in keep], np.int64), quality, vecs)

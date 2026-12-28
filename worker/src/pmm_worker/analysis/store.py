@@ -21,6 +21,7 @@ _SUFFIX = ".f16"
 KINDS = tuple(KIND_DIMS)  # as in feature_shards' CHECK
 _LOCK_TRIES, _LOCK_WAIT_S = 10, 0.05  # a writer waits up to about half a second for a brief lock
 _LOCK_NAME = ".writer.lock"
+BLOCK_ROWS = 8192  # vectors read, or scaled, at a time
 
 if sys.platform == "win32":
     import msvcrt
@@ -237,35 +238,29 @@ class FeatureStore:
     def rows(self, shard: int, rows) -> tuple[np.ndarray, np.ndarray]:
         """The given rows of one shard as float32 [len(rows), dim] and a mask of those that are committed (the
         others are zero), read through a memory map instead of loading the whole shard."""
-        if self._read_only:
-            self._refresh()
-        return self._rows(shard, rows)
+        return self.gather((shard, row) for row in rows)
 
     def gather(self, locs) -> tuple[np.ndarray, np.ndarray]:
         """The rows at these (shard, row) places as float32 [len(locs), dim] and a mask of those found (the others
-        are zero): one memory map per shard, only the wanted rows are read."""
+        are zero): one memory map per shard, only the wanted rows are read. They go straight into the result, a
+        block at a time: with every vector of the library asked for, a second copy would be gigabytes."""
         if self._read_only:
             self._refresh()
-        locs = list(locs)
-        out = np.zeros((len(locs), self._dim), np.float32)
-        found = np.zeros(len(locs), bool)
-        by_shard: dict[int, list[int]] = {}
-        for i, (shard, _) in enumerate(locs):
-            by_shard.setdefault(int(shard), []).append(i)
-        for shard, at in by_shard.items():
-            vecs, ok = self._rows(shard, [locs[i][1] for i in at])
-            out[at], found[at] = vecs, ok
-        return out, found
-
-    def _rows(self, shard: int, rows) -> tuple[np.ndarray, np.ndarray]:
-        want = np.asarray(list(rows), np.int64)
-        n = self._committed.get(shard, 0)
-        out = np.zeros((len(want), self._dim), np.float32)
-        found = (want >= 0) & (want < n)
-        if found.any():
-            mm = np.memmap(self._file(shard), dtype=np.float16, mode="r", shape=(n, self._dim))
+        where = np.array([(shard, row) for shard, row in locs], np.int64).reshape(-1, 2)
+        shards, rows = where[:, 0], where[:, 1]
+        out = np.zeros((len(where), self._dim), np.float32)
+        found = np.zeros(len(where), bool)
+        for shard in np.unique(shards):
+            n = self._committed.get(int(shard), 0)
+            at = np.flatnonzero((shards == shard) & (rows >= 0) & (rows < n))
+            if not len(at):
+                continue
+            found[at] = True
+            mm = np.memmap(self._file(int(shard)), dtype=np.float16, mode="r", shape=(n, self._dim))
             try:
-                out[found] = mm[want[found]]
+                for i in range(0, len(at), BLOCK_ROWS):
+                    block = at[i : i + BLOCK_ROWS]
+                    out[block] = mm[rows[block]]
             finally:
                 del mm
         return out, found
