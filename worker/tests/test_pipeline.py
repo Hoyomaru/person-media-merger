@@ -448,6 +448,18 @@ def test_the_database_is_not_locked_while_the_share_is_asked(env, monkeypatch):
     assert asked == [False, False]
 
 
+def test_a_result_that_waits_for_the_writer_keeps_no_pictures(env, monkeypatch):
+    make_image(env.root / "a.jpg", (400, 300), seed=1)
+    env.scan()
+    kept = []
+    write = pipeline._Writer._write_ok
+    monkeypatch.setattr(
+        pipeline._Writer, "_write_ok", lambda w, r: (kept.append((r.decoded.width, r.decoded.frames)), write(w, r))[1]
+    )
+    assert env.analyze().done == 1
+    assert kept == [(400, [])]
+
+
 def test_scan_during_analysis_wins_over_the_old_result(env):
     root, _, conn = env
     make_image(root / "a.jpg", (800, 600), seed=1)
