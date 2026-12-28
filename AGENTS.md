@@ -12,7 +12,7 @@ pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、
 ```
 
 一部だけなら、`app\` で `cargo test -p pmm-ui --lib -- 名前`、ワーカーは `worker\.venv\Scripts\python -m pytest worker\tests\test_scan.py -q`。
-画面を大きく変えたときは、`app\` で `cargo test -p pmm-ui --test snapshot -- --ignored` で絵を撮って目で見る（窓は画面の外。作り物のデモだけ）。
+画面を大きく変えたときは、`app\` で `cargo test -p pmm-ui --test snapshot -- --ignored` で絵を撮って目で見る（窓は画面の外。作り物のデモだけ）。直した画面だけなら、`PMM_SNAPSHOT_ONLY=people,pairs` のように名前を渡すと 1 枚 5〜10 秒で済む（全部は 35 秒。名前は `app/crates/pmm-ui/tests/snapshot.rs` の `SCREENS` と `sort`・`search`）。
 
 ## 進め方
 
