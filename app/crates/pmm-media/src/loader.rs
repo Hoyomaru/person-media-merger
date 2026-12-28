@@ -79,6 +79,12 @@ where
         cv.notify_all();
     }
 
+    /// Whether a load is waiting or running, or has ended without [`Loader::finished`] having given it out yet.
+    pub fn busy(&self) -> bool {
+        let q = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        !q.items.is_empty() || !q.in_flight.is_empty()
+    }
+
     /// The loads finished since the last call.
     pub fn finished(&self) -> Vec<Loaded<K, V>> {
         let done: Vec<Loaded<K, V>> = self.rx.try_iter().collect();
@@ -144,7 +150,9 @@ mod tests {
     fn loads_everything_asked_for() {
         let loader = Loader::new(3, |k: &u32| (*k != 7).then(|| (k * 2, 4)));
         loader.set_wanted(0..10);
+        assert!(loader.busy());
         let mut done = wait_for(&loader, 10);
+        assert!(!loader.busy(), "all were given out");
         done.sort_by_key(|d| d.key);
         assert_eq!(done[3].value, Some((6, 4)));
         assert!(done[7].value.is_none());

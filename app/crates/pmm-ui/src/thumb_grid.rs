@@ -28,13 +28,16 @@ use pmm_media::loader::{LOADER_THREADS, Loader};
 use pmm_media::release::{RELEASE_PER_FRAME, ReleaseQueue};
 use pmm_media::thumb::decode_thumb;
 
+#[cfg(test)]
+mod poll_tests;
+
 /// The five cell sizes, in pixels.
 pub const LEVELS: [u32; 5] = [64, 96, 128, 192, 256];
 const GAP: f32 = 4.0;
 const PAD: f32 = 8.0;
 /// The height of a section's title row.
 const TITLE: f32 = 28.0;
-/// How often finished decodes are taken in.
+/// How often finished decodes are taken in, while there are any to come.
 const POLL: Duration = Duration::from_millis(8);
 /// What a grid keeps while its screen is not the one shown: at the usual sizes several screenfuls, so coming back
 /// shows the last one at once. (Each screen has a grid of its own, and each could else hold [`CACHE_LIMIT_BYTES`].)
@@ -184,7 +187,9 @@ pub struct ThumbGrid {
     /// gives images back while the grid is hidden
     _letting_go: gpui::Task<()>,
     focus: FocusHandle,
-    _poll: gpui::Task<()>,
+    /// takes finished decodes in; `None` while none is to come, so a grid at rest (each screen has one, shown or
+    /// not) does not wake the window up 60 times a second
+    poll: Option<gpui::Task<()>>,
 }
 
 impl ThumbGrid {
@@ -193,19 +198,6 @@ impl ThumbGrid {
         let loader = Loader::new(LOADER_THREADS, move |k: &Key| {
             let (frame, bytes) = decode_thumb(&path(k.id), k.px)?;
             Some((Arc::new(RenderImage::new(vec![frame])), bytes))
-        });
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(POLL).await;
-                let alive = this.update(cx, |g, cx| {
-                    if g.take_finished(cx) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
         });
         Self {
             count,
@@ -234,8 +226,33 @@ impl ThumbGrid {
             pending_scroll_item: None,
             _letting_go: gpui::Task::ready(()),
             focus: cx.focus_handle(),
-            _poll: poll,
+            poll: None,
         }
+    }
+
+    /// Takes finished decodes in from now on, until the last one asked for is there.
+    fn poll_while_loading(&mut self, cx: &mut Context<Self>) {
+        if self.poll.is_some() {
+            return;
+        }
+        self.poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let more = this.update(cx, |g, cx| {
+                    if g.take_finished(cx) {
+                        cx.notify();
+                    }
+                    let more = g.loader.busy();
+                    if !more {
+                        g.poll = None;
+                    }
+                    more
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// The index into [`LEVELS`] of the cell size shown.
@@ -601,6 +618,7 @@ impl ThumbGrid {
         let drawn: Vec<(usize, Vec<(usize, Key)>)> =
             range.map(|row| (row, keys_in(row..row + 1))).collect();
         let mut wanted = Vec::new();
+        let mut reclaimed = false;
         for (_, key) in near {
             if self.cache.contains(&key) || self.missing.contains(&key.id) {
                 continue;
@@ -608,11 +626,16 @@ impl ThumbGrid {
             // Still waiting to be released: take it back instead of decoding it again.
             if let Some((image, bytes)) = self.release.reclaim(&key) {
                 self.cache.insert(key, (image, bytes), bytes, frame);
+                reclaimed = true;
                 continue;
             }
             wanted.push(key);
         }
         self.loader.set_wanted(wanted);
+        // one taken back can put the cache over its limit, which is looked at there too
+        if reclaimed || self.loader.busy() {
+            self.poll_while_loading(cx);
+        }
 
         let (mut loaded, mut shown) = (0, 0);
         let mut rows = Vec::with_capacity(drawn.len());
