@@ -92,8 +92,10 @@ def with_analysis(settings: config.Settings, **kw: Any) -> config.Settings:
 
 
 @pytest.fixture(autouse=True)
-def reread_at_once(monkeypatch):
+def no_waiting(monkeypatch):
+    """Nor for the threads of a run to see that it is over: that was most of the time these tests took."""
     monkeypatch.setattr(pipeline, "REREAD_S", 0.0)
+    monkeypatch.setattr(pipeline, "POLL_S", 0.01)
 
 
 @pytest.fixture
