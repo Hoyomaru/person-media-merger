@@ -75,7 +75,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app
-          save-if: true # TEMP: measuring
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: ffmpeg を入れる（ワーカーのテストが作り物の動画を作る）
         shell: pwsh
         # choco が入れるものと同じ配布物を、直接取る（choco は 26 秒のうち 20 秒あまりが取得と展開のほか）。
