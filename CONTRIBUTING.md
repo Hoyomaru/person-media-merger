@@ -27,7 +27,7 @@
 pwsh -File scripts\check.ps1
 ```
 
-ruff、`app/` の `cargo fmt`・`clippy`・`test`、`worker/` の GPU の要らないテストをまとめて流します（ビルド済みなら 1 分弱。初回のビルドだけ長くかかります）。push のたびにも自動で走り、通らなければ push しません。PR と main では、CI（`.github/workflows/ci.yml`）も同じものを回します。
+ruff、`app/` の `cargo fmt`・`clippy`・`test`、`worker/` の GPU の要らないテストをまとめて流します（ビルド済みなら 1 分弱。初回のビルドだけ長くかかります）。push のたびにも自動で走り、通らなければ push しません。`app/` の分と `worker/` の分は、1 日以内に同じ中身で通っていれば飛ばします（全部回すには `-All`）。PR と main では、CI（`.github/workflows/ci.yml`）も同じものを回します。
 
 GPU とモデルの要るテスト：
 

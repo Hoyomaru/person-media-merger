@@ -5,7 +5,7 @@ NAS 上の人物別の写真・動画を、顔で人物ごとにまとめて 1 �
 
 ## 確かめるコマンド
 
-変えたら push の前にこれを通す。pre-push フック（`.githooks/pre-push`）も同じものを回し、通らなければ push しない。
+変えたら push の前にこれを通す。pre-push フック（`.githooks/pre-push`）も同じものを回し、通らなければ push しない。Rust とワーカーのそれぞれは、1 日以内に同じ中身で通っていれば飛ばす（リポジトリの外のもの、たとえば ffmpeg や `.venv` を変えたあとは `-All` で全部回す）。
 
 ```
 pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、worker/ の gpu 以外の pytest
