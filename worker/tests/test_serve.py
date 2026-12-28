@@ -282,6 +282,23 @@ def test_the_models_go_after_600_s_without_a_request(env):
     assert env.loader.loaded == [("face_kprpe", True), ("face_kprpe", True)]
 
 
+def test_the_index_goes_with_the_models_and_is_made_again(env):
+    build(env)
+    env.loader.faces_in = [FakeFace("A", (0.1, 0.1, 0.5, 0.6))]
+    handle = env.ok("extract_faces", path=str(picture(env)))["handle"]
+    found = env.ok("search", handle=handle, face_idx=0, top_k=10, floor=0.5)
+    env.clock.now += 600.0
+    env.server.tick()
+    assert env.ok("status") == {"model": "unloaded", "index_rows": 0, "index_data_version": None}
+    # the faces given before are still there to search with, and the answer is the same
+    assert env.ok("search", handle=handle, face_idx=0, top_k=10, floor=0.5) == found
+    # an index made without the models goes as well
+    assert env.server._models is None and env.ok("status")["index_rows"] == 5
+    env.clock.now += 600.0
+    env.server.tick()
+    assert env.ok("status")["index_rows"] == 0
+
+
 def test_the_index_is_made_again_when_the_data_version_moves(env):
     build(env)
     env.loader.faces_in = [FakeFace("A", (0.1, 0.1, 0.5, 0.6))]
