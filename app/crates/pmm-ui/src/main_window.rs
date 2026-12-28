@@ -131,13 +131,22 @@ impl MainWindow {
             Screen::People | Screen::Pairs | Screen::Outliers | Screen::Search
         );
         self.everyone.update(cx, |e, cx| e.set_shown(needed, cx));
+        if screen != Screen::Grabs {
+            self.grabs.update(cx, |g, _| g.hide());
+        }
+        if screen != Screen::Roles {
+            self.roles.update(cx, |r, _| r.hide());
+        }
         if screen != Screen::Record {
             self.record.update(cx, |r, _| r.hide());
         }
         let focus = match screen {
             Screen::Sort => self.sort.focus_handle(cx),
             Screen::People => self.people.focus_handle(cx),
-            Screen::Roles => self.roles.focus_handle(cx),
+            Screen::Roles => {
+                self.roles.update(cx, |r, cx| r.opened(cx));
+                self.roles.focus_handle(cx)
+            }
             Screen::Pairs => {
                 self.pairs.update(cx, |p, cx| p.opened(cx));
                 self.pairs.focus_handle(cx)

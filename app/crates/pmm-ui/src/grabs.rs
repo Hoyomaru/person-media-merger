@@ -38,6 +38,8 @@ pub struct GrabsScreen {
     selected: Option<i64>,
     error: Option<String>,
     generation: u64,
+    /// the screen is on the window (else it is read when it is shown)
+    shown: bool,
     focus: FocusHandle,
     pictures: Entity<LargePictures>,
     /// `A`: the video whose images are shown together, and those images
@@ -80,7 +82,9 @@ impl GrabsScreen {
             let g = s.read(cx).generation;
             if g != this.generation {
                 this.generation = g;
-                this.reload(cx);
+                if this.shown {
+                    this.reload(cx);
+                }
             }
             cx.notify();
         });
@@ -98,6 +102,7 @@ impl GrabsScreen {
         let clicked = cx.observe(&grid, |_, _, cx| cx.notify());
         let mut g = GrabsScreen {
             generation: session.read(cx).generation,
+            shown: true,
             session,
             matches: Vec::new(),
             selected: None,
@@ -204,8 +209,14 @@ impl GrabsScreen {
 
     /// The screen is shown again: read afresh.
     pub fn opened(&mut self, cx: &mut Context<Self>) {
+        self.shown = true;
         self.reload(cx);
         cx.notify();
+    }
+
+    /// Another screen is shown: nothing is read until this one is opened.
+    pub fn hide(&mut self) {
+        self.shown = false;
     }
 
     /// The matches to go through.

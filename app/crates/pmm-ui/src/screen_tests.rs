@@ -2192,6 +2192,38 @@ fn the_main_window_switches_screens_with_ctrl_and_a_number() {
     win.read(|m, _| assert_eq!(m.screen, Screen::Outliers));
 }
 
+/// The reads of 切り抜き and 役割 grow with the library, and every decision made elsewhere asked for them.
+#[test]
+fn a_hidden_screen_is_read_again_only_when_it_is_shown() {
+    let mut app = TestApp::new();
+    let (t, s, mut win) = grabs(&mut app, "hidden", false);
+    let read = |win: &TestAppWindow<MainWindow>| {
+        win.read(|m, cx| {
+            let folders = m.roles.read(cx).folders().len();
+            (m.grabs.read(cx).matches().len(), folders)
+        })
+    };
+    let (matches, folders) = read(&win);
+    assert_eq!(matches, 2);
+    assert!(folders > 0);
+    press(&mut app, &mut win, "ctrl-1");
+    let db = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+    db.execute_batch(
+        "DELETE FROM framegrab_matches WHERE id = (SELECT max(id) FROM framegrab_matches);
+         INSERT INTO folders (root, rel_dir, role) SELECT root, '新しい', 'unset' FROM folders LIMIT 1;",
+    )
+    .unwrap();
+    pmm_db::bump_data_version(&db).unwrap();
+    app.advance_clock(crate::session::DATA_POLL);
+    app.run_until_parked();
+    app.read(|cx| assert_eq!(s.read(cx).left.grabs, 1, "the change was seen"));
+    assert_eq!(read(&win), (matches, folders));
+    press(&mut app, &mut win, "ctrl-3");
+    assert_eq!(read(&win), (matches, folders + 1));
+    press(&mut app, &mut win, "ctrl-6");
+    assert_eq!(read(&win), (matches - 1, folders + 1));
+}
+
 #[test]
 fn ctrl_0_asks_for_the_watch_window_and_keeps_the_screen() {
     let mut app = TestApp::new();
