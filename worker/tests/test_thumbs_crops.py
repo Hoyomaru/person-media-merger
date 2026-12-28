@@ -94,6 +94,24 @@ def test_thumbs_for_files_not_analysed_look_like_the_analysis_ones(env):
     assert states == {"pending"}
 
 
+@pytest.mark.parametrize("orientation", [1, 6])
+def test_a_large_jpeg_is_decoded_small_and_looks_the_same(tmp_path, monkeypatch, orientation):
+    path = make_image(tmp_path / "a.jpg", (2400, 1600), seed=3)
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    with Image.open(path) as im:
+        im.save(path, exif=exif, quality=92)
+    decoded = []
+    small = thumbnails.image_thumb_jpeg
+    monkeypatch.setattr(thumbnails, "image_thumb_jpeg", lambda rgb: (decoded.append(rgb.shape), small(rgb))[1])
+    got = cv2.imdecode(np.frombuffer(thumbnails._image_jpeg(str(path)), np.uint8), cv2.IMREAD_COLOR)
+    assert decoded == [(400, 600, 3) if orientation == 1 else (600, 400, 3)]
+    out = pipeline.decode_image(pipeline.DecodeJob("image", str(path), path.read_bytes(), 0.0, 0))
+    want = cv2.imdecode(np.frombuffer(small(out.frames[0].rgb), np.uint8), cv2.IMREAD_COLOR)
+    assert got.shape == want.shape
+    assert np.abs(got.astype(int) - want).mean() < 5
+
+
 def test_thumbs_never_replace_one_that_is_there_nor_the_analysis_one(env):
     make_image(env.root / "done.jpg", (640, 480), seed=1)
     env.scan()

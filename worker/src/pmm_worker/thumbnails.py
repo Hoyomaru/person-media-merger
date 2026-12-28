@@ -11,6 +11,7 @@ taken (not os.replace), so an analysis finishing at the same moment still wins.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sqlite3
@@ -20,9 +21,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from PIL import Image, ImageOps
 
-from pmm_worker.analysis.pipeline import DecodeJob, decode_image, is_transient
-from pmm_worker.analysis.thumbs import GRID_CELLS, image_thumb_jpeg, thumb_path, video_grid_jpeg
+from pmm_worker.analysis.pipeline import IMAGE_FORMATS, is_transient
+from pmm_worker.analysis.thumbs import GRID_CELLS, IMAGE_LONG_SIDE, image_thumb_jpeg, thumb_path, video_grid_jpeg
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.config import Settings
 from pmm_worker.media.frames import iter_keyframes, probe_video, sample_times
@@ -45,12 +47,18 @@ class _Unreadable(Exception):
 
 
 def _image_jpeg(path: str) -> bytes:
+    """A JPEG is decoded at 1/2, 1/4 or 1/8 of its size (the decoder can, for a fraction of the work and memory), but
+    to no less than twice the thumbnail: what is seen is as sharp as the analysis' own thumbnail."""
     with open(path, "rb") as f:
         data = f.read()
-    out = decode_image(DecodeJob("image", path, data, 0.0, 0))
-    if out.status != "ok":
-        raise _Unreadable(f"画像を読めませんでした: {out.reason}")
-    return image_thumb_jpeg(out.frames[0].rgb)
+    try:
+        with Image.open(io.BytesIO(data), formats=IMAGE_FORMATS) as im:
+            f = 2 * IMAGE_LONG_SIDE / max(im.size)
+            im.draft("RGB", (round(im.width * f), round(im.height * f)))  # other formats: nothing happens
+            rgb = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+        return image_thumb_jpeg(rgb)
+    except Exception as e:  # decoded from memory: whatever fails is the content
+        raise _Unreadable(f"画像を読めませんでした: {type(e).__name__}: {e}"[:200]) from e
 
 
 def _video_jpeg(path: str, settings: Settings) -> bytes:
