@@ -162,6 +162,10 @@ pub struct RolesScreen {
     /// 「確かめる」: the folders shown, fixed when it was turned on (so a folder just decided stays in view)
     check_only: Option<HashSet<i64>>,
     generation: u64,
+    /// the screen is on the window (else the folders are read again when it is shown)
+    shown: bool,
+    /// the database may have changed since the folders were read
+    behind: bool,
     loading: bool,
     error: Option<String>,
     faces: Entity<FaceCache>,
@@ -177,7 +181,11 @@ impl RolesScreen {
                 let g = s.read(cx).generation;
                 if g != this.generation {
                     this.generation = g;
-                    this.reload(cx);
+                    if this.shown {
+                        this.reload(cx);
+                    } else {
+                        this.behind = true;
+                    }
                 }
                 cx.notify();
             }),
@@ -189,6 +197,8 @@ impl RolesScreen {
         ];
         let mut r = RolesScreen {
             generation: session.read(cx).generation,
+            shown: true,
+            behind: false,
             session,
             folders: Arc::new(Vec::new()),
             node_folder: vec![None],
@@ -201,6 +211,19 @@ impl RolesScreen {
         };
         r.reload(cx);
         r
+    }
+
+    /// The screen is shown again: the folders are read again if they may have changed. The old ones stay meanwhile.
+    pub fn opened(&mut self, cx: &mut Context<Self>) {
+        self.shown = true;
+        if self.behind {
+            self.reload(cx);
+        }
+    }
+
+    /// Another screen is shown: nothing is read until this one is opened.
+    pub fn hide(&mut self) {
+        self.shown = false;
     }
 
     pub fn folders(&self) -> &[Folder] {
@@ -228,6 +251,7 @@ impl RolesScreen {
     /// Reads the folders again on the background executor, and builds the tree there.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
+        self.behind = false;
         let ro = self.session.read(cx).ro_long();
         let only = self.check_only.clone();
         let work = cx.background_executor().spawn(async move {
