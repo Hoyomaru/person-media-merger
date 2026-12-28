@@ -9,10 +9,20 @@ of the loop, and only the last one survived a dead worker. pmm analyze has its o
 
 from __future__ import annotations
 
+import os
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from itertools import chain
 from collections.abc import Callable, Iterable, Iterator
+
+
+def new_pool(workers: int) -> ProcessPoolExecutor:
+    """A pool of processes that decode and compare pictures. They do no linear algebra of a size that needs threads,
+    but numpy's OpenBLAS would set memory aside in each of them for as many threads as the CPU has (about 0.7 GB per
+    process with 20). It reads the variable as numpy is imported: this process keeps the threads it has, and the
+    processes started from now on get one, unless the owner has set another number."""
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    return ProcessPoolExecutor(max_workers=workers)
 
 
 def run_jobs[J, R](
@@ -49,7 +59,7 @@ def run_jobs[J, R](
 def _round(fn, rest: Iterator, workers: int, handle, failed) -> tuple[list | None, Iterator]:
     """One pool, until the jobs run out (None) or a worker dies (the jobs that were in flight, and the jobs not
     started yet)."""
-    pool = ProcessPoolExecutor(max_workers=workers)
+    pool = new_pool(workers)
     pending: dict[Future, object] = {}
     close = "wait"  # "drop": the pool is dead; "cancel": something went up, stop what is queued
     try:
@@ -89,7 +99,7 @@ def _round(fn, rest: Iterator, workers: int, handle, failed) -> tuple[list | Non
 
 def _alone(fn, job, failed, crashed):
     """One job in a one-worker pool of its own: a job that kills the worker is only that job's problem."""
-    pool = ProcessPoolExecutor(max_workers=1)
+    pool = new_pool(1)
     try:
         return pool.submit(fn, job).result()
     except BrokenProcessPool:
