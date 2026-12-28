@@ -22,6 +22,15 @@ pwsh -File scripts\check.ps1      # ruff、app/ の cargo fmt・clippy・test、
 - squash でマージされ、PR のタイトルと本文がそのままコミットになる。タイトルは「何をするか（補足）」、本文は「## 内容」と「## 確かめたこと（手元）」。
 - コードのコメントと docstring は英語、README・docs・PR・画面の文言は日本語。
 
+## 待ち時間を作らない
+
+ここでの作業は、道具の時間の 8 割が「終わるのを待つ」時間だった（2026-12-25〜28 の履歴）。
+
+- 長い処理（`check.ps1`・push・ビルド・絵・CI）を待つ呼び出しを、ほかの呼び出しと同じ通で並べない。順番に実行され、0.01 秒の `tail` まで終わりを待つ（170 秒になった例がある）。先に読むものを読んでから待つ。同じ処理を待つ呼び出しを、1 通に 2 つ以上入れない。
+- 長い処理は裏で始め、終わりの知らせで続ける（Claude Code なら Bash の `run_in_background`）。その間は、次の調べものや PR の文章を進める。確かめている途中のファイルは直さない（`check.ps1` は、途中で変わった中身を通ったことにしない）。
+- CI の終わりは待たない。結果が要るときだけ、裏で `gh event listen --resource PR の URL --event com.github.pull_request.check_suite.status.changed.v1` を待つ（くり返し見に行かない）。
+- Rust の依存を作り直させない（約 5 分かかる）。`RUSTC_BOOTSTRAP`・`RUSTFLAGS` などの環境変数、別の `CARGO_TARGET_DIR`、`cargo build -p pmm-app` は使わない。アプリの exe は、`cargo test --workspace` が作る `app\target\debug\pmm.exe` で足りる。
+
 ## 気をつけること
 
 - 大原則は **消さない・全部記録・取り消せる**（PRODUCT.md）。写真・動画を消す・上書きする処理を足さない。動かすのは持ち主が確かめたものだけで、記録（`move_log`）を残し、取り消せるようにする。
