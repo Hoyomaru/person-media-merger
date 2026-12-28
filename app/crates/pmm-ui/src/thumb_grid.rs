@@ -36,6 +36,11 @@ const PAD: f32 = 8.0;
 const TITLE: f32 = 28.0;
 /// How often finished decodes are taken in.
 const POLL: Duration = Duration::from_millis(8);
+/// What a grid keeps while its screen is not the one shown: at the usual sizes several screenfuls, so coming back
+/// shows the last one at once. (Each screen has a grid of its own, and each could else hold [`CACHE_LIMIT_BYTES`].)
+const HIDDEN_BYTES: usize = 32 << 20;
+/// Between the shares of images a hidden grid gives back; it draws no frames to do it in.
+const RELEASE_EVERY: Duration = Duration::from_millis(16);
 
 /// Where the thumbnail of item `id` is.
 pub type ThumbPath = Arc<dyn Fn(u32) -> PathBuf + Send + Sync>;
@@ -176,6 +181,8 @@ pub struct ThumbGrid {
     visible_rows: Range<usize>,
     visible_loaded: (usize, usize),
     pending_scroll_item: Option<usize>,
+    /// gives images back while the grid is hidden
+    _letting_go: gpui::Task<()>,
     focus: FocusHandle,
     _poll: gpui::Task<()>,
 }
@@ -225,6 +232,7 @@ impl ThumbGrid {
             visible_rows: 0..0,
             visible_loaded: (0, 0),
             pending_scroll_item: None,
+            _letting_go: gpui::Task::ready(()),
             focus: cx.focus_handle(),
             _poll: poll,
         }
@@ -345,6 +353,33 @@ impl ThumbGrid {
             changed = true;
         }
         changed
+    }
+
+    /// The screen of this grid is no longer the one shown: loads nothing more, and gives the memory of all but the
+    /// images drawn last back, a frame's share at a time.
+    pub fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.loader.set_wanted([]);
+        for (key, image) in self.cache.shrink(HIDDEN_BYTES) {
+            if let Some((old, _)) = self.release.push(key, image) {
+                self.release_extra.push(old);
+            }
+        }
+        if self.waiting_release() == 0 {
+            return;
+        }
+        self._letting_go = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(true) = this.update_in(cx, |g, window, _| {
+                g.release_some(window);
+                g.waiting_release() > 0
+            }) {
+                cx.background_executor().timer(RELEASE_EVERY).await;
+            }
+        });
+    }
+
+    /// The size of the images kept, in bytes.
+    pub fn kept_bytes(&self) -> usize {
+        self.cache.bytes()
     }
 
     /// Hands this frame's share of the waiting images back to the renderer.
@@ -834,5 +869,54 @@ impl Render for ThumbGrid {
                     d.vertical_scrollbar(&self.area)
                 }
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestApp;
+    use pmm_media::thumb::Frame;
+
+    use super::*;
+
+    /// A grid with `n` images in its cache that say they are 256 KB each, the later ones drawn later.
+    fn grid_with(app: &mut TestApp, n: u32) -> gpui::TestAppWindow<ThumbGrid> {
+        app.update(crate::theme::init);
+        let mut win = app.open_window(|_, cx| {
+            ThumbGrid::new(0, Arc::new(|_| PathBuf::from("no-such-file.jpg")), cx)
+        });
+        win.update(|g, _, _| {
+            for id in 0..n {
+                let image = Arc::new(RenderImage::new(vec![Frame::new(image::RgbaImage::new(
+                    1, 1,
+                ))]));
+                let bytes = 256 << 10;
+                g.cache
+                    .insert(Key { id, px: 256 }, (image, bytes), bytes, u64::from(id));
+            }
+        });
+        win
+    }
+
+    #[test]
+    fn a_hidden_grid_gives_its_images_back_a_share_at_a_time_and_keeps_the_last_drawn() {
+        let mut app = TestApp::new();
+        let mut win = grid_with(&mut app, 1000);
+        win.update(|g, window, cx| g.let_go(window, cx));
+        win.read(|g, _| {
+            assert_eq!(g.kept_bytes(), HIDDEN_BYTES);
+            assert!(g.cache.contains(&Key { id: 999, px: 256 }));
+            assert!(!g.cache.contains(&Key { id: 0, px: 256 }));
+        });
+        let mut waiting = win.read(|g, _| g.waiting_release());
+        assert!(waiting > 0);
+        for _ in 0..20 {
+            app.advance_clock(RELEASE_EVERY);
+            app.run_until_parked();
+            let now = win.read(|g, _| g.waiting_release());
+            assert!(waiting - now <= RELEASE_PER_FRAME, "{waiting} -> {now}");
+            waiting = now;
+        }
+        assert_eq!(waiting, 0);
     }
 }
