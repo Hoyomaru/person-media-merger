@@ -7,7 +7,9 @@
 //! temporary folder (it needs worker\.venv): snapshot-sort.png, those of [`SCREENS`], and snapshot-search.png. The
 //! README's picture (docs/images/sort.png) is snapshot-sort.png.
 //!
-//! `PMM_SNAPSHOT_SIZE=935x756` draws the screens in a window of that size, `PMM_SNAPSHOT_DIR` writes them elsewhere.
+//! `PMM_SNAPSHOT_SIZE=935x756` draws the screens in a window of that size, `PMM_SNAPSHOT_DIR` writes them elsewhere,
+//! `PMM_SNAPSHOT_ONLY=people,pairs` takes only those (and goes through what they need first): 5 to 10 seconds for one
+//! instead of 35 for all. What the pictures before would have left is not there: the last message, a moved file.
 
 use std::time::{Duration, Instant};
 
@@ -106,6 +108,41 @@ const SCREENS: [&str; 15] = [
     "process",
 ];
 
+/// The pictures that show what the one before left there: the ones to go through first.
+fn needs(name: &str) -> &'static [&'static str] {
+    match name {
+        "top" => &["by-person"],
+        "rename" => &["people"],
+        "same" => &["people", "rename"],
+        "grabs-together" => &["grabs"],
+        _ => &[],
+    }
+}
+
+/// `PMM_SNAPSHOT_ONLY`: the pictures to take. All of them when it is not given.
+fn wanted() -> Vec<String> {
+    let all = || ["sort"].into_iter().chain(SCREENS).chain(["search"]);
+    let given = std::env::var("PMM_SNAPSHOT_ONLY").unwrap_or_default();
+    let names: Vec<String> = given
+        .split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for n in &names {
+        assert!(
+            all().any(|a| a == n),
+            "PMM_SNAPSHOT_ONLY: no picture is named {n}; there are {}",
+            all().collect::<Vec<_>>().join(", ")
+        );
+    }
+    if names.is_empty() {
+        all().map(str::to_owned).collect()
+    } else {
+        names
+    }
+}
+
 /// A picture that stays the same this long is finished: what is read, loaded and moved for it has come.
 const STILL: Duration = Duration::from_secs(1);
 
@@ -180,10 +217,8 @@ fn go_to(name: &str, m: &mut MainWindow, window: &mut Window, cx: &mut Context<M
                 .update(cx, |r, cx| r.tree.update(cx, |t, cx| t.open_all(cx)));
         }
         "pairs" => m.show(Screen::Pairs, window, cx),
-        "outliers" => {
-            m.show(Screen::Outliers, window, cx);
-            m.outliers.update(cx, |o, cx| o.step_file(1, cx));
-        }
+        // the screen is there already, with its files read (see the loop below)
+        "outliers" => m.outliers.update(cx, |o, cx| o.step_file(1, cx)),
         "grabs" => m.show(Screen::Grabs, window, cx),
         "grabs-together" => m.grabs.update(cx, |g, cx| g.toggle_together(cx)),
         "search-empty" => m.show(Screen::Search, window, cx),
@@ -220,8 +255,14 @@ fn snapshot_screens_on_a_demo() {
         std::path::PathBuf::from,
     );
     std::fs::create_dir_all(&dir).unwrap();
-    let last = dir.join("snapshot-search.png");
-    let _ = std::fs::remove_file(&last);
+    let wanted = wanted();
+    let files: Vec<_> = wanted
+        .iter()
+        .map(|n| dir.join(format!("snapshot-{n}.png")))
+        .collect();
+    for f in &files {
+        let _ = std::fs::remove_file(f);
+    }
     let demo2 = demo.clone();
     gpui_platform::application()
         .with_assets(Assets)
@@ -252,7 +293,11 @@ fn snapshot_screens_on_a_demo() {
                 let handle = task.await.expect("open window");
                 let any = |_: &MainWindow, _: &App| true;
                 let answered = |m: &MainWindow, cx: &App| m.search.read(cx).doing().is_none();
+                let take = |name: &str| wanted.iter().any(|w| w == name);
                 let save = |name: &str, img: RgbaImage| {
+                    if !take(name) {
+                        return;
+                    }
                     let path = dir.join(format!("snapshot-{name}.png"));
                     img.save(&path).expect("save png");
                     eprintln!("saved {}", path.display());
@@ -268,6 +313,16 @@ fn snapshot_screens_on_a_demo() {
                 next_folder(cx);
                 save("sort", settled(handle, 15, any, cx).await);
                 for name in SCREENS {
+                    if !take(name) && !wanted.iter().any(|w| needs(w).contains(&name)) {
+                        continue;
+                    }
+                    if name == "outliers" {
+                        // the key chooses a file only once they are read
+                        handle
+                            .update(cx, |m, window, cx| m.show(Screen::Outliers, window, cx))
+                            .unwrap();
+                        settled(handle, 10, any, cx).await;
+                    }
                     if name == "record" {
                         // an operation taken back, and one still in effect
                         for undo in [true, false] {
@@ -292,6 +347,9 @@ fn snapshot_screens_on_a_demo() {
                         .unwrap();
                     save(name, settled(handle, 10, any, cx).await);
                 }
+                if !take("search") {
+                    return cx.update(|cx| cx.quit());
+                }
                 let given = demo.join("nas\\人物別\\集合写真\\集合_0001.jpg");
                 handle
                     .update(cx, |m, window, cx| {
@@ -309,5 +367,7 @@ fn snapshot_screens_on_a_demo() {
             .detach();
         });
     let _ = std::fs::remove_dir_all(&demo);
-    assert!(last.exists(), "no snapshot was written");
+    for f in &files {
+        assert!(f.exists(), "{} was not written", f.display());
+    }
 }
