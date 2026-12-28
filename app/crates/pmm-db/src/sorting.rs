@@ -56,35 +56,73 @@ impl Owners {
         }
         false
     }
+
+    /// The `sort` folders that are in no other one, as (root, rel_dir): every file to sort is below one of them.
+    fn outermost_sort(&self) -> Vec<(&str, &str)> {
+        let mut out = Vec::new();
+        for (root, tree) in &self.0 {
+            let is_sort = |dir: &str| tree.get(dir) == Some(&true);
+            for dir in tree.iter().filter(|&(_, &sort)| sort).map(|(dir, _)| dir) {
+                let mut above = dir.as_str();
+                let inside = loop {
+                    if above.is_empty() {
+                        break false;
+                    }
+                    above = above.rfind('\\').map_or("", |i| &above[..i]);
+                    if is_sort(above) {
+                        break true;
+                    }
+                };
+                if !inside {
+                    out.push((root.as_str(), dir.as_str()));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The present photos and videos in the roots `unsorted_roots`, and those of `person_roots` that are a `sort`
-/// folder's, by id.
+/// folder's, by id. Read by where they are (the UNIQUE (root, rel_path) index), not by going through every file:
+/// most of the files are the persons', and this is read again after every decision.
 pub fn files_to_sort(
     conn: &Connection,
     unsorted_roots: &[String],
     person_roots: &[String],
 ) -> rusqlite::Result<Vec<SortFile>> {
     let owners = Owners::read(conn, person_roots)?;
+    // (root, the first path, the path after the last): `]` comes right after `\`
+    let whole = |root: &str| (root.to_owned(), String::new(), "\u{10ffff}".to_owned());
+    let mut ranges: Vec<_> = unsorted_roots.iter().map(|r| whole(r)).collect();
+    for (root, dir) in owners.outermost_sort() {
+        ranges.push(match dir {
+            "" => whole(root),
+            _ => (root.to_owned(), format!("{dir}\\"), format!("{dir}]")),
+        });
+    }
     let mut stmt = conn.prepare(
         "SELECT id, root, rel_path, analysis_state = 'done', \
          CASE WHEN analysis_state = 'error' THEN coalesce(analysis_error, '') END FROM files \
-         WHERE present = 1 AND kind IN ('image', 'video') ORDER BY id",
+         WHERE root = ?1 AND rel_path >= ?2 AND rel_path < ?3 AND present = 1 AND kind IN ('image', 'video')",
     )?;
-    let mut rows = stmt.query([])?;
     let mut out = Vec::new();
-    while let Some(r) = rows.next()? {
-        let (root, rel) = (r.get_ref(1)?.as_str()?, r.get_ref(2)?.as_str()?);
-        if unsorted_roots.iter().any(|u| u == root) || owners.to_sort(root, rel) {
-            out.push(SortFile {
-                id: r.get(0)?,
-                root: root.to_owned(),
-                rel_path: rel.to_owned(),
-                analysed: r.get(3)?,
-                failed: r.get(4)?,
-            });
+    for range in &ranges {
+        let mut rows = stmt.query((&range.0, &range.1, &range.2))?;
+        while let Some(r) = rows.next()? {
+            let (root, rel) = (r.get_ref(1)?.as_str()?, r.get_ref(2)?.as_str()?);
+            if unsorted_roots.iter().any(|u| u == root) || owners.to_sort(root, rel) {
+                out.push(SortFile {
+                    id: r.get(0)?,
+                    root: root.to_owned(),
+                    rel_path: rel.to_owned(),
+                    analysed: r.get(3)?,
+                    failed: r.get(4)?,
+                });
+            }
         }
     }
+    out.sort_unstable_by_key(|f| f.id);
+    out.dedup_by_key(|f| f.id);
     Ok(out)
 }
 
@@ -317,6 +355,10 @@ mod tests {
         assert_eq!(ids, [1, 3]);
         let only_folders = files_to_sort(&c, &[], &person).unwrap();
         assert_eq!(only_folders.iter().map(|f| f.id).collect::<Vec<_>>(), [3]);
+        // a root named twice gives its files once
+        let pre = ["Pre".to_owned(), "Pre".to_owned()];
+        let twice = files_to_sort(&c, &pre, &[]).unwrap();
+        assert_eq!(twice.iter().map(|f| f.id).collect::<Vec<_>>(), [1]);
         // a root no longer in the settings
         assert_eq!(files_to_sort(&c, &[], &[]).unwrap(), []);
         assert_eq!(

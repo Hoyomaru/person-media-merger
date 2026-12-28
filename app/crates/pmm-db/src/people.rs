@@ -132,12 +132,13 @@ pub struct OutlierPlace {
     pub outlier: Outlier,
 }
 
-/// The outliers whose file is still there.
+/// The outliers whose file is still there. `CROSS JOIN` makes SQLite start from the outliers: they are few, and
+/// it would go through every file otherwise.
 pub fn outlier_places(conn: &Connection) -> rusqlite::Result<Vec<OutlierPlace>> {
     let mut all = outliers(conn)?;
     let rows: Vec<(i64, String, String)> = conn
         .prepare_cached(
-            "SELECT f.id, f.root, f.rel_path FROM member_outliers o JOIN files f ON f.id = o.file_id
+            "SELECT f.id, f.root, f.rel_path FROM member_outliers o CROSS JOIN files f ON f.id = o.file_id
              WHERE f.present = 1 AND f.kind IN ('image', 'video')",
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
