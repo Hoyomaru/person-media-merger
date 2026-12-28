@@ -204,6 +204,46 @@ fn data_version_goes_up_and_the_reader_sees_it() {
     assert_eq!(pmm_db::data_version(&ro).unwrap(), 2);
 }
 
+/// The screens read the file through a memory map, while the app and the worker grow it, shrink it and put the
+/// write-ahead log back into it.
+#[test]
+fn the_reader_keeps_up_with_a_file_that_grows_and_shrinks() {
+    let dir = TempDir::new();
+    make_db(&dir.db());
+    let rw = pmm_db::open(&dir.db()).unwrap();
+    let ro = pmm_db::open_read_only(&dir.db()).unwrap();
+    let mapped: i64 = ro.query_row("PRAGMA mmap_size", [], |r| r.get(0)).unwrap();
+    assert!(mapped > 0, "not read through a memory map");
+    let seen = || -> (i64, i64) {
+        ro.query_row(
+            "SELECT count(*), coalesce(sum(length(rel_path)), 0) FROM files",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(seen(), (0, 0));
+    rw.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+         INSERT INTO files (id, root, rel_path, kind) SELECT i, 'P', printf('%0200d', i), 'image' FROM n",
+        [],
+    )
+    .unwrap();
+    assert_eq!(seen(), (5000, 5000 * 200));
+    let put_back = || {
+        rw.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(put_back(), 0);
+    assert_eq!(seen(), (5000, 5000 * 200));
+    rw.execute("DELETE FROM files WHERE id > 10", []).unwrap();
+    rw.execute_batch("VACUUM").unwrap();
+    assert_eq!(put_back(), 0);
+    assert_eq!(seen(), (10, 10 * 200));
+}
+
 fn add_run(conn: &Connection, command: &str, status: &str, data_version: Option<i64>) -> i64 {
     conn.execute(
         "INSERT INTO worker_runs (command, args_json, started_at, status, data_version) \
