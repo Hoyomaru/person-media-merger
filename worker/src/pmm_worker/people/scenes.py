@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from pmm_worker.people.faces import open_store, unit_rows
+from pmm_worker.people.faces import found_rows, open_store, unit_rows
 
 KIND = "siglip2"
 
@@ -39,5 +39,5 @@ def load_scenes(conn: sqlite3.Connection, data_dir: Path, file_ids: Collection[i
     return SceneSet(
         np.array([r[1] for r in keep], np.int64)[found],
         np.array([r[0] for r in keep], np.int64)[found],
-        unit_rows(vecs[found]),
+        unit_rows(found_rows(vecs, found)),
     )

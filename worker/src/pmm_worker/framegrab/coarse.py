@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from pmm_worker.knn import top_k
-from pmm_worker.people.faces import open_store, unit_rows
+from pmm_worker.people.faces import found_rows, open_store, unit_rows
 
 KIND = "dinov3"
 
@@ -48,7 +48,7 @@ def _load(conn: sqlite3.Connection, data_dir: Path, rows: list[tuple]) -> Frames
     return Frames(
         np.array([r[0] for r in rows], np.int64)[found],
         np.array([0.0 if r[1] is None else float(r[1]) for r in rows], np.float64)[found],
-        unit_rows(vecs[found]),
+        unit_rows(found_rows(vecs, found)),
     )
 
 
