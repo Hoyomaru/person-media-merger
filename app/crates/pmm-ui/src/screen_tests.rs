@@ -127,6 +127,45 @@ fn ctrl_z_takes_the_move_back_after_the_offer_is_gone() {
     });
 }
 
+/// Each whole read takes about a second on a large database, one after another: those nobody needs are not made.
+#[test]
+fn of_the_reads_that_wait_only_the_newest_is_made() {
+    let (t, parts) = test_support::make("reads");
+    let mut app = TestApp::new();
+    let s = app.update(|cx| cx.new(|cx| Session::new(parts, cx)));
+    let everyone = app.update(|cx| cx.new(|cx| crate::everyone::Everyone::new(s.clone(), cx)));
+    let taken = |app: &TestApp| app.read(|cx| (s.read(cx).generation, everyone.read(cx).version));
+    assert_eq!(taken(&app), (0, 0));
+
+    app.update(|cx| s.update(cx, |s, cx| (0..3).for_each(|_| s.reload(cx))));
+    app.run_until_parked();
+    assert_eq!(taken(&app), (1, 0));
+
+    // everyone: asked for when it is shown, and again by a change before the first was read
+    app.update(|cx| {
+        everyone.update(cx, |e, cx| e.set_shown(true, cx));
+        s.update(cx, |s, cx| {
+            s.generation += 1;
+            cx.notify();
+        });
+    });
+    app.run_until_parked();
+    assert_eq!(taken(&app), (2, 1));
+    app.read(|cx| {
+        let e = everyone.read(cx);
+        assert!(!e.loading && !e.roster.people.is_empty());
+    });
+
+    // a change by someone else is still seen, once
+    let c = rusqlite::Connection::open(t.data().join(pmm_db::DB_NAME)).unwrap();
+    pmm_db::bump_data_version(&c).unwrap();
+    for _ in 0..3 {
+        app.advance_clock(crate::session::DATA_POLL);
+        app.run_until_parked();
+    }
+    assert_eq!(taken(&app), (3, 2));
+}
+
 #[test]
 fn opening_backs_up_the_database_and_says_so_when_it_cannot() {
     let (t, parts) = test_support::make("backup");

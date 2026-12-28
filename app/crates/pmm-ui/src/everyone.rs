@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{App, Context, Div, Entity, RenderImage, Stateful, Subscription, div, prelude::*, px};
 
@@ -29,6 +30,8 @@ pub struct Everyone {
     shown: bool,
     /// the session's generation the roster was asked for at (`None`: never)
     read_at: Option<u64>,
+    /// raised by every read asked for: one that still waits for the connection is not made when a newer one is
+    asked: Arc<AtomicU64>,
     pub loading: bool,
     pub error: Option<String>,
     _sub: Subscription,
@@ -42,6 +45,7 @@ impl Everyone {
             faces: cx.new(|cx| FaceCache::new(session.clone(), cx)),
             shown: false,
             read_at: None,
+            asked: Arc::default(),
             loading: false,
             error: None,
             _sub: cx.observe(&session, |this: &mut Self, _, cx| this.read_if_behind(cx)),
@@ -64,13 +68,22 @@ impl Everyone {
         self.read_at = Some(now);
         self.loading = true;
         let (ro, settings) = (s.ro_long(), s.settings.clone());
+        let asked = self.asked.clone();
+        let nth = asked.fetch_add(1, Ordering::Relaxed) + 1;
         let work = cx.background_executor().spawn(async move {
-            let rows = pmm_domain::roster::read(&ro.lock().unwrap(), &settings);
+            let conn = ro.lock().unwrap();
+            if asked.load(Ordering::Relaxed) != nth {
+                return None;
+            }
+            let rows = pmm_domain::roster::read(&conn, &settings);
             // the connection is free again: the rest needs no database
-            rows.map(Roster::new)
+            drop(conn);
+            Some(rows.map(Roster::new))
         });
         cx.spawn(async move |this, cx| {
-            let got = work.await;
+            let Some(got) = work.await else {
+                return; // a later reading is on its way
+            };
             let _ = this.update(cx, |e, cx| {
                 if e.read_at != Some(now) {
                     return; // a later reading is on its way

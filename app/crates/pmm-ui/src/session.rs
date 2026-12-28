@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -564,7 +565,7 @@ pub struct Session {
     /// raised whenever the database may have changed: the screens read again when it moves
     pub generation: u64,
     /// the reads of the index asked for, the newest taken in, and the first that knows where the last move put files
-    reads_asked: u64,
+    reads_asked: Arc<AtomicU64>,
     reads_taken: u64,
     read_needed: u64,
     pub note: Option<Note>,
@@ -693,7 +694,7 @@ impl Session {
             nightly_closed: None,
             late_closed: None,
             generation: 0,
-            reads_asked: 0,
+            reads_asked: Arc::default(),
             reads_taken: 0,
             read_needed: 0,
             note: parts.backup_error.map(|text| Note {
@@ -1236,33 +1237,47 @@ impl Session {
     }
 
     fn check_data_version(&mut self, cx: &mut Context<Self>) {
+        // a read on its way brings the version it saw: whether that is behind is judged once it is here
+        if self.reads_taken < self.reads_asked.load(Ordering::Relaxed) {
+            return;
+        }
         let v = pmm_db::data_version(&self.ro.lock().unwrap()).unwrap_or(self.data_version);
         if v != self.data_version {
             self.reload(cx);
         }
     }
 
-    /// Reads the files to sort again, on the background executor.
+    /// Reads the files to sort again, on the background executor. Of the reads that wait for the connection only the
+    /// newest is made; one that has begun is finished and taken in, so changes that keep coming never leave the
+    /// screens without an answer.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let ro = self.ro_long.clone();
         let settings = self.settings.clone();
-        self.reads_asked += 1;
-        let nth = self.reads_asked;
+        let asked = self.reads_asked.clone();
+        let nth = asked.fetch_add(1, Ordering::Relaxed) + 1;
         // while an operation runs its steps are `planned` too; it reads again when it ends
         let count = !self.busy && !self.dry_moves;
         let read = cx.background_executor().spawn(async move {
             let conn = ro.lock().unwrap();
-            let unsure = count.then(|| pmm_fs::unsettled(&conn)).transpose()?;
-            let v = pmm_db::data_version(&conn)?;
-            let behind = pmm_db::reads::candidates_behind(&conn)?;
-            let scan = last_scan(&conn)?;
-            let hours = hours_since(&conn, scan.as_deref());
-            let index = SortIndex::load(&conn, &settings)?;
-            let left = Left::read(&conn, &settings)?;
-            Ok::<_, rusqlite::Error>((index, left, v, behind, unsure, (scan, hours)))
+            if asked.load(Ordering::Relaxed) != nth {
+                return None; // a newer one was asked for while this one waited
+            }
+            let read = || {
+                let unsure = count.then(|| pmm_fs::unsettled(&conn)).transpose()?;
+                let v = pmm_db::data_version(&conn)?;
+                let behind = pmm_db::reads::candidates_behind(&conn)?;
+                let scan = last_scan(&conn)?;
+                let hours = hours_since(&conn, scan.as_deref());
+                let index = SortIndex::load(&conn, &settings)?;
+                let left = Left::read(&conn, &settings)?;
+                Ok::<_, rusqlite::Error>((index, left, v, behind, unsure, (scan, hours)))
+            };
+            Some(read())
         });
         cx.spawn(async move |this, cx| {
-            let got = read.await;
+            let Some(got) = read.await else {
+                return;
+            };
             let _ = this.update(cx, |s, cx| {
                 if nth < s.reads_taken {
                     return; // a newer one was taken in already
@@ -1290,7 +1305,7 @@ impl Session {
     /// Reads again after a move or an undo: no other move starts until where the files are now is known.
     fn reload_moved(&mut self, cx: &mut Context<Self>) {
         self.reload(cx);
-        self.read_needed = self.reads_asked;
+        self.read_needed = self.reads_asked.load(Ordering::Relaxed);
     }
 
     /// Moves `files` into `person`'s folder (design doc 6.5), or, when moves are not for real, only plans it
