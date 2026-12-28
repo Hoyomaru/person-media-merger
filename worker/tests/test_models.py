@@ -2,6 +2,9 @@
 made-up sessions; and the real models (gpu) from PMM_MODELS_DIR on made-up pictures and InsightFace's own sample."""
 
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +13,16 @@ import numpy as np
 import pytest
 from insightface.utils import face_align
 from pmm_worker import probe
-from pmm_worker.analysis.models import KprpeModel, SceneModel, align_face, load_dinov3, load_kprpe, load_siglip2
+from pmm_worker.analysis.models import (
+    FACE_BATCH,
+    KprpeModel,
+    OneAtATime,
+    SceneModel,
+    align_face,
+    load_dinov3,
+    load_kprpe,
+    load_siglip2,
+)
 
 MEAN, STD = np.array([0.5, 0.25, 0.125], np.float32), np.array([0.5, 0.25, 0.5], np.float32)
 
@@ -47,14 +59,43 @@ def test_kprpe_gets_rgb_faces_and_their_points_in_batches():
     session = Session(512)
     rgb = np.full((300, 300, 3), (255, 0, 51), np.uint8)
     kps = face_align.arcface_dst + 60
-    got = KprpeModel(session).embed([(rgb, kps)] * 33)
-    assert got.shape == (33, 512) and got.dtype == np.float32
+    n = FACE_BATCH + 1
+    got = KprpeModel(session).embed([(rgb, kps)] * n)
+    assert got.shape == (n, 512) and got.dtype == np.float32
     np.testing.assert_allclose(np.linalg.norm(got, axis=1), 1, atol=1e-6)
-    assert [f["input"].shape for f in session.feeds] == [(32, 3, 112, 112), (1, 3, 112, 112)]
+    assert [f["input"].shape for f in session.feeds] == [(FACE_BATCH, 3, 112, 112), (1, 3, 112, 112)]
     first = session.feeds[0]
     np.testing.assert_allclose(first["input"][0, :, 56, 56], [1, -1, -0.6], atol=1e-6)
     np.testing.assert_allclose(first["keypoints"][0], face_align.arcface_dst / 112, atol=1e-4)
     assert KprpeModel(session).embed([]).shape == (0, 512)
+
+
+def test_only_one_model_runs_on_the_gpu_at_a_time():
+    running, most = [], []
+
+    class Slow(Session):
+        def run(self, names, feed):
+            running.append(1)
+            most.append(len(running))
+            time.sleep(0.01)
+            running.pop()
+            return super().run(names, feed)
+
+    models = [KprpeModel(OneAtATime(Slow(512))), SceneModel(OneAtATime(Slow(768)), MEAN, STD, 768)]
+    both = threading.Barrier(2)
+
+    def work(k: int) -> None:
+        both.wait()
+        for _ in range(5):
+            if k:
+                models[1].embed([np.zeros((9, 9, 3), np.uint8)])
+            else:
+                models[0].embed_aligned([np.zeros((112, 112, 3), np.uint8)], [np.zeros((5, 2), np.float32)])
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(work, range(2)))
+    assert most == [1] * 10
+    assert models[1].session.dim == 768  # the rest of the session is as it was
 
 
 def test_a_scene_model_gets_rgb_squares():

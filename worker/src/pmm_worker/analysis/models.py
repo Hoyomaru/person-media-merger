@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,7 +29,10 @@ _IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 _HALF = np.array([0.5, 0.5, 0.5], dtype=np.float32)
 FACE_SIDE = 112  # an aligned face
 SCENE_SIDE = 224
-FACE_BATCH = 32
+# KPRPE takes far more GPU memory per item than the others: 32 faces at once took 4.5 GB (8: 1.1 GB), and onnxruntime
+# keeps what the largest batch took. With all the models loaded that did not fit in 8 GB, and Windows then moved the
+# GPU's memory to and from RAM: a run came to a near standstill.
+FACE_BATCH = 8
 
 ort.disable_telemetry_events()  # the Windows builds have them on
 
@@ -55,13 +59,32 @@ def _check_session(session: ort.InferenceSession) -> None:
         raise RuntimeError("CUDA not available")
 
 
-def _make_session(path: Path, gpu: bool = True) -> ort.InferenceSession:
+_gpu_turn = threading.Lock()
+
+
+class OneAtATime:
+    """A session on the GPU that runs only while no other one of this process does. analyze has several GPU threads so
+    that one prepares its pictures while another's are on the GPU; two on the GPU at once are no faster, and each
+    needs its own working memory there."""
+
+    def __init__(self, session: ort.InferenceSession) -> None:
+        self._session = session
+
+    def run(self, *args, **kwargs):
+        with _gpu_turn:
+            return self._session.run(*args, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(self._session, name)
+
+
+def _make_session(path: Path, gpu: bool = True) -> ort.InferenceSession | OneAtATime:
     if not gpu:  # only the search's face models (serve), when the GPU cannot be used
         return ort.InferenceSession(str(path), providers=[CPU])
     _require_cuda_available()
     session = ort.InferenceSession(str(path), providers=[CUDA])
     _check_session(session)
-    return session
+    return OneAtATime(session)
 
 
 @dataclass(frozen=True)
@@ -117,6 +140,7 @@ def load_face_model(models_dir: Path, gpu: bool = True) -> FaceModel:
     if gpu:
         for model in app.models.values():
             _check_session(model.session)
+            model.session = OneAtATime(model.session)
     return FaceModel(app)
 
 
@@ -138,7 +162,7 @@ def align_face(rgb: np.ndarray, kps: np.ndarray) -> tuple[np.ndarray, np.ndarray
 class KprpeModel:
     """AdaFace ViT-B KPRPE (WebFace12M): a face's embedding from the aligned face and its 5 points."""
 
-    def __init__(self, session: ort.InferenceSession) -> None:
+    def __init__(self, session: ort.InferenceSession | OneAtATime) -> None:
         self.session = session
 
     def embed(self, faces: list[tuple[np.ndarray, np.ndarray]]) -> np.ndarray:
@@ -166,7 +190,9 @@ def load_kprpe(models_dir: Path, gpu: bool = True) -> KprpeModel:
 class SceneModel:
     """A picture's embedding from a vision transformer with a pooler_output: SigLIP2-base or DINOv3-base."""
 
-    def __init__(self, session: ort.InferenceSession, mean: np.ndarray, std: np.ndarray, dim: int) -> None:
+    def __init__(
+        self, session: ort.InferenceSession | OneAtATime, mean: np.ndarray, std: np.ndarray, dim: int
+    ) -> None:
         self.session = session
         self._input_name = session.get_inputs()[0].name
         self._mean, self._std, self._dim = mean, std, dim

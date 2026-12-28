@@ -360,7 +360,7 @@ pmm-worker <コマンド> --data-dir <パス> [--config <パス>] [コマンド�
 
 ### 5.4 Rust 側の順番待ち
 
-- GPU 枠（analyze, folder-stats, match-people, framegrab, serve）: 同時に 1 つ
+- GPU 枠（analyze, folder-stats, match-people, framegrab, serve）: 同時に 1 つ。`analyze` の中でも、GPU で動くモデルは一度に 1 つ（`analysis/models.py` の `OneAtATime`。`gpu_threads` は、片方が GPU を使う間にもう片方が次の写真を準備するためのもの）。KPRPE には顔を 8 つずつ渡す。どちらも 8 GB の GPU に収めるためで、あふれると Windows が GPU のメモリを RAM と入れ替え始め、解析がほとんど進まなくなる
 - ファイル枠（scan と、持ち主の移動操作）: 同時に 1 つ
 - CPU 枠（thumbs, crops）: 同時に 1 つ
 - 持ち主の移動と取り消しは待たない: ファイル枠でワーカーが動いているか待っているあいだはボタンと小窓の `1` `2` `3` を止め、動かしているあいだはファイル枠を押さえて走査を待たせる（`pmm-worker-client` の `Queue::hold`）
