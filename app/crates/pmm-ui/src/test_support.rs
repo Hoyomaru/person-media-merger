@@ -5,7 +5,9 @@
 //!   nas\人物別\山田\                                     山田's primary folder
 
 use std::cell::RefCell;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
@@ -29,9 +31,37 @@ struct Left(RefCell<Vec<PathBuf>>);
 impl Drop for Left {
     fn drop(&mut self) {
         for dir in self.0.borrow().iter() {
-            let _ = std::fs::remove_dir_all(dir);
+            // A worker ended with the TestApp holds its files (the log, the database) until Windows is done ending it,
+            // a moment that grows when the PC is busy. Not forever: a file held for another reason stays.
+            let until = Instant::now() + Duration::from_secs(5);
+            while std::fs::remove_dir_all(dir).is_err() {
+                if !dir.exists() || Instant::now() >= until {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
+}
+
+/// As a worker that was just ended does, something may hold a file a moment longer than the test runs.
+#[test]
+fn a_folder_still_held_when_the_test_ends_is_removed_once_let_go() {
+    let dir = std::env::temp_dir().join(format!("pmm-ui-test-held-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("worker.log"), "").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.join("worker.log"))
+        .unwrap();
+    let t = Temp(dir.clone());
+    let test = std::thread::spawn(move || drop(t));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(dir.exists(), "held");
+    drop(held);
+    test.join().unwrap();
+    assert!(!dir.exists());
 }
 
 thread_local! {
