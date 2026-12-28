@@ -1094,14 +1094,9 @@ impl Render for SortScreen {
             .filter_map(|&at| self.picture_at(at, cx))
             .collect();
         self.pictures.update(cx, |p, cx| p.want(asks, window, cx));
-        let faces = self
-            .view
-            .cands
-            .iter()
-            .flat_map(|c| [c.pre_face, c.ref_face]);
-        let faces: Vec<i64> = faces.flatten().collect();
+        let cands = &self.view.cands;
         self.faces
-            .update(cx, |f, _| f.trim(&faces, FACES_KEPT, window));
+            .update(cx, |f, _| f.trim_of(cands, FACES_KEPT, window));
         let s = self.session.read(cx);
         let blocked = s.moves_blocked();
         let busy = blocked.is_some();
