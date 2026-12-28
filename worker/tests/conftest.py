@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,13 @@ from pmm_worker.protocol import Emitter
 
 REPO = Path(__file__).resolve().parents[2]
 PROTOCOL = REPO / "schema" / "worker_protocol.json"
+
+if "PYTEST_XDIST_WORKER" in os.environ:
+    # The processes share the cores: one thread each for OpenCV too, whose threads cost twice the CPU for little time
+    # saved. scripts/check.ps1 does the same for the other libraries by environment variables, which OpenCV ignores.
+    import cv2
+
+    cv2.setNumThreads(1)
 
 
 @pytest.fixture(scope="session")
