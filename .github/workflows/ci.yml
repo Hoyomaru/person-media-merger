@@ -69,7 +69,7 @@ jobs:
         with:
           # 1.3 GB のキャッシュを戻すより、PyPI から取り直すほうが速い（計 18〜20 秒と約 30 秒）
           enable-cache: false
-      - name: cargo の置き場所を、作業フォルダと同じドライブにする（C: より速い）
+      - name: cargo の置き場所を、作業フォルダと同じドライブにする（C ドライブより速い）
         shell: pwsh
         run: '"CARGO_HOME=$(Split-Path -Qualifier $env:GITHUB_WORKSPACE)\cargo" >> $env:GITHUB_ENV'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
