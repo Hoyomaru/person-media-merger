@@ -56,7 +56,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import CancelledError, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -638,6 +638,7 @@ class _Pipeline:
             except Exception as e:  # noqa: BLE001 - reported per file, tried again when transient
                 res = _Result(job, "retry" if is_transient(e) else "error", _reason("analysis failed", e))
         finally:
+            del out  # the pictures go with their slot, however long the result waits for the writer
             self.inflight.release()
         self._put(self.res_q, res)
         return True
@@ -668,6 +669,9 @@ class _Pipeline:
         except Exception as e:  # noqa: BLE001 - a missing thumbnail must not fail the analysis, but it is reported
             thumb = None
             thumb_error = _reason("thumbnail failed", e)
+        # the writer needs only what the file is like, not its pictures: a video's take up to a few hundred MB, and up to
+        # 8 results wait for it (a slow disk, or a NAS that is slow to answer)
+        out = replace(out, frames=[])
         return _Result(
             job, "ok", fp=fp, full_hash=fh, decoded=out, frames=frames, vecs=vecs, thumb=thumb, thumb_error=thumb_error
         )
