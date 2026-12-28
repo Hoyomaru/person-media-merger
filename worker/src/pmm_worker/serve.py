@@ -18,7 +18,8 @@ either a `result` or an `error` (`{"message": <Japanese>}`). A request that fail
 The face models are InsightFace's (they find the faces) and KPRPE (`meta.face_model`: their vectors), loaded by the first
 request that needs them: on the GPU, else on the CPU (also when the GPU fails while finding faces; it is tried again
 once the models were let go). They are let go after IDLE_UNLOAD_S without a request. The app stops `serve` before a
-GPU command starts (design doc 4.5), so the two never share the GPU.
+GPU command starts (design doc 4.5), so the two never share the GPU. The index goes with the models: it is 2 KB a face
+(1 GB for 500,000), and the app keeps this process as long as it is open.
 
 The index is every face (past the floor) of the analysed files, with the vectors of `meta.face_model`; a file of a
 person's folders counts for that person as match-people has it. It is made by the first search and made again when
@@ -276,10 +277,12 @@ class Server:
             raise RequestError(f"顔を探せませんでした（{type(e).__name__}）") from e
 
     def tick(self) -> None:
-        """Lets the models go after idle_s without a request."""
-        if self._models is not None and self._clock() - self._last >= self._idle_s:
-            print("serve: idle, the face models are let go", file=sys.stderr)
-            self._models = None
+        """Lets the models and the index go after idle_s without a request."""
+        if self._models is None and self._index is None:
+            return
+        if self._clock() - self._last >= self._idle_s:
+            print("serve: idle, the face models and the index are let go", file=sys.stderr)
+            self._models = self._index = None
             self._gpu_failed = False
 
     # ---------------------------------------------------------------- requests
