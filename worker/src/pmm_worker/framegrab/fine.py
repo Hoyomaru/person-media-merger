@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import cached_property
 
 import cv2
 import numpy as np
@@ -120,27 +121,39 @@ def _overlap_ncc(img_gray: np.ndarray, fr_gray: np.ndarray, m: np.ndarray) -> fl
     return _ncc(img_s[cover], warped[cover])
 
 
-def match_candidate(
-    image_rgb: np.ndarray, video_path: str, pts: float, window_s: float, cfg: Framegrab, image_scale: float = 1.0
-) -> FineResult | None:
-    """Best geometric match of the image among the video frames within pts +- window_s, or None.
+class Picture:
+    """An image as every candidate video is compared with it: made once for them all, each part when it is needed.
 
     `image_scale` says how many original image pixels one pixel of `image_rgb` stands for (>1 when the caller
-    already downscaled it); the returned scale is always in original image pixels per video pixel.
-    """
-    img, _ = remove_letterbox(image_rgb)
-    long_side = max(img.shape[:2])
-    pre = 1.0
-    if long_side > MAX_SIDE:
-        pre = long_side / MAX_SIDE  # original-ish pixels per matching pixel
-        img = cv2.resize(
-            img, (max(1, round(img.shape[1] / pre)), max(1, round(img.shape[0] / pre))), interpolation=cv2.INTER_AREA
-        )
-    to_original = image_scale * pre
-    img_gray = _gray(img)
-    if img_gray.std() < 1.0:
+    already downscaled it)."""
+
+    def __init__(self, image_rgb: np.ndarray, image_scale: float = 1.0) -> None:
+        img, pre = _shrink(remove_letterbox(image_rgb)[0], MAX_SIDE)
+        self.to_original = image_scale * pre  # original pixels per matching pixel
+        self.gray = _gray(img)
+        self.flat = bool(self.gray.std() < 1.0)  # one colour: nothing to compare
+
+    @cached_property
+    def small(self) -> np.ndarray:
+        return _small(self.gray)
+
+    @cached_property
+    def features(self):
+        return *_features(self.gray), self.gray
+
+    @cached_property
+    def refine_features(self):
+        """The same at REFINE_SIDE."""
+        gray, _ = _shrink(self.gray, REFINE_SIDE)
+        return *_features(gray), gray
+
+
+def match_candidate(image: Picture, video_path: str, pts: float, window_s: float, cfg: Framegrab) -> FineResult | None:
+    """Best geometric match of the image among the video frames within pts +- window_s, or None. The returned scale
+    is in original image pixels per video pixel."""
+    if image.flat:
         return None
-    img_small = _small(img_gray)
+    img_small = image.small
 
     top: list[tuple[float, float, np.ndarray]] = []  # (ncc64, pts, frame); the best TOP_FRAMES only
     for fpts, frame in decode_window(video_path, pts - window_s, pts + window_s):
@@ -152,15 +165,13 @@ def match_candidate(
     if not top:
         return None
 
-    img_kp, img_desc = _features(img_gray)
-
     def prep(frame: np.ndarray) -> tuple[np.ndarray, float]:
         """Letterbox-free gray frame with long side <= MAX_SIDE, and the video pixels per resulting pixel."""
         return _shrink(_gray(remove_letterbox(frame)[0]), MAX_SIDE)
 
-    def evaluate(fpts: float, gray: np.ndarray, vf: float, ctx=None):
-        """(pts, ncc, inliers, scale, transform) of one prepared frame, or None. `ctx` = image features/gray."""
-        kp0, desc0, igray = ctx or (img_kp, img_desc, img_gray)
+    def evaluate(fpts: float, gray: np.ndarray, vf: float, features):
+        """(pts, ncc, inliers, scale, transform) of one prepared frame, or None. `features`: the image's."""
+        kp0, desc0, igray = features
         try:
             found = _transform(kp0, desc0, gray, cfg.fine_min_inliers)
             if found is None:
@@ -174,13 +185,13 @@ def match_candidate(
             return None
         if ncc < cfg.fine_min_ncc:
             return None
-        return float(fpts), ncc, inliers, math.sqrt(det) / vf * to_original, m
+        return float(fpts), ncc, inliers, math.sqrt(det) / vf * image.to_original, m
 
     frames = {fpts: frame for _, fpts, frame in top}
     best = None
     for _, fpts, frame in sorted(top, key=lambda t: -t[0]):
         gray, vf = prep(frame)
-        r = evaluate(fpts, gray, vf)
+        r = evaluate(fpts, gray, vf, image.features)
         if r is not None and (best is None or r[1] > best[1]):
             best = r
     if best is None:
@@ -190,20 +201,17 @@ def match_candidate(
     # the feature matcher at REFINE_SIDE (a quarter of the cost of full size); only the winner is confirmed
     # at full size. The transform is not reused across frames: zoom/camera motion makes the alignment differ.
     lo, hi = max(pts - window_s, best[0] - REFINE_S), min(pts + window_s, best[0] + REFINE_S)
-    rgray, _ = _shrink(img_gray, REFINE_SIDE)
-    rkp, rdesc = _features(rgray)
-    rctx = (rkp, rdesc, rgray)
     winner = None
     for fpts, frame in decode_window(video_path, lo, hi):
         g, vf = _shrink(_gray(remove_letterbox(frame)[0]), REFINE_SIDE)
-        r = evaluate(fpts, g, vf, rctx)
+        r = evaluate(fpts, g, vf, image.refine_features)
         if r is not None and (winner is None or r[1] > winner[1]):
             winner = r
     if winner is not None and winner[0] != best[0]:
         for p, frame in decode_window(video_path, winner[0] - 1e-3, winner[0] + 1e-3):
             if p == winner[0]:
                 gray, vf = prep(frame)
-                r = evaluate(p, gray, vf)
+                r = evaluate(p, gray, vf, image.features)
                 if r is not None and r[1] > best[1]:
                     best = r
                     frames[p] = frame
@@ -226,12 +234,15 @@ def check_image(job: tuple[int, str, list[Candidate], Framegrab]) -> dict:
     out = decode_image(DecodeJob("image", path, data, 0.0, 0))
     if out.status != "ok":
         return {"image_id": image_id, "status": "error", "reason": out.reason}
-    rgb, image_scale = out.frames[0].rgb, out.frames[0].scale
+    try:
+        picture = Picture(out.frames[0].rgb, out.frames[0].scale)
+    except Exception as e:  # noqa: BLE001 - as for a candidate: this image only
+        return {"image_id": image_id, "status": "error", "reason": f"decode: {type(e).__name__}: {e}"[:200]}
     best = None
     errors: list[str] = []
     for c in cands:
         try:
-            r = match_candidate(rgb, c.path, c.pts, c.window_s, cfg, image_scale)
+            r = match_candidate(picture, c.path, c.pts, c.window_s, cfg)
         except Exception as e:  # noqa: BLE001 - reported per candidate
             errors.append(f"{'io' if is_transient(e) else 'decode'}: {type(e).__name__}: {e}"[:200])
             continue
