@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
-from pmm_worker import config, db, demo, init, locks, probe, scan
+from pmm_worker import config, db, init, locks, probe, scan
 from pmm_worker.cancel import CancelWatch
 from pmm_worker.errors import Cancelled, CannotWrite, ExitCode, WorkerError, disk_full
 from pmm_worker.protocol import Emitter, take_stdout
@@ -85,6 +85,8 @@ def _scan(ctx: Context) -> dict[str, Any]:
 
 
 def _demo(ctx: Context) -> dict[str, Any]:
+    from pmm_worker import demo  # numpy, OpenCV, PyAV: only for this command
+
     return demo.make(ctx.data_dir, ctx.emit, ctx.cancel, _args_json(ctx.args))
 
 

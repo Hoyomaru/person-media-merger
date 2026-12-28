@@ -22,6 +22,14 @@ def runs(data_dir) -> list[tuple]:
         conn.close()
 
 
+def test_the_command_line_starts_without_the_heavy_packages():
+    """Every command starts by importing cli: what only some of them need is imported there (NumPy, OpenCV and PyAV
+    take 0.2 s, more than the rest of the start)."""
+    code = "import sys, pmm_worker.cli; print(sorted({'av', 'cv2', 'numpy', 'PIL', 'scipy'} & set(sys.modules)))"
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert (p.returncode, p.stdout.strip()) == (0, "[]"), p.stderr
+
+
 def test_ping_runs_from_hello_to_bye(protocol, data_dir):
     code, lines, _ = run_worker(protocol, "ping", "--data-dir", data_dir, "--steps", "4")
     assert code == 0
