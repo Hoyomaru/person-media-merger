@@ -639,6 +639,29 @@ def test_a_video_the_share_dropped_for_a_moment_is_read_once_more(env, monkeypat
     assert (rep.done, rep.errors, rep.retried) == (1, 0, 0) and len(calls) == 2
 
 
+def test_a_video_is_looked_into_only_as_far_as_its_first_keyframe(tmp_path, monkeypatch):
+    """The file is on the NAS: every packet looked at is read from there, and the whole of it lies before the last."""
+    make_video(tmp_path / "v.mp4", seconds=10, fps=30, size=(160, 90), gop=30)
+    read, opened = [], av.open
+
+    class Counted:
+        def __init__(self, path):
+            self._container = opened(path)
+
+        def __getattr__(self, name):
+            return getattr(self._container, name)
+
+        def demux(self, stream):
+            for packet in self._container.demux(stream):
+                read.append(packet.is_keyframe)
+                yield packet
+
+    monkeypatch.setattr(frames.av, "open", Counted)
+    info = frames.probe_video(str(tmp_path / "v.mp4"))
+    assert read == [True]
+    assert (info.duration, info.codec, info.width, info.height) == (pytest.approx(10, abs=0.1), "h264", 160, 90)
+
+
 def test_error_classification_of_av_errors():
     assert is_transient(av.error.FileNotFoundError(2, "No such file", "x"))
     assert is_transient(av.error.PermissionError(13, "denied", "x"))
