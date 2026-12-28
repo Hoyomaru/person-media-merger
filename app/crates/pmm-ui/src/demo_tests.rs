@@ -4,6 +4,9 @@
 //! `serve` finds the faces the demo draws. Made-up data only, in a temporary folder.
 //!
 //! It needs `worker\.venv` (scripts\setup_env.ps1), as scripts\check.ps1 does. No GPU and no models.
+//!
+//! Tests that run the real worker belong here and nowhere else: when only worker\ changed, scripts\check.ps1 runs just
+//! these, by the name of this module.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +22,7 @@ use crate::session::{self, Session, WorkerCommand};
 use crate::test_support::Temp;
 use crate::theme;
 
-pub(crate) fn worker_exe() -> PathBuf {
+fn worker_exe() -> PathBuf {
     let exe = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..\\..\\..\\worker\\.venv\\Scripts\\pmm-worker.exe");
     assert!(
