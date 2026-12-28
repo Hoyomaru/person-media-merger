@@ -53,7 +53,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Mapping
-from concurrent.futures import CancelledError, ProcessPoolExecutor
+from concurrent.futures import CancelledError
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
@@ -75,6 +75,7 @@ from pmm_worker.errors import CannotWrite, disk_full
 from pmm_worker.dims import FACE_VEC_DIMS, FRAME_VEC_DIMS, KIND_DIMS
 from pmm_worker.fs.fingerprint import image_fp_from_bytes, video_fp
 from pmm_worker.media.frames import iter_keyframes, probe_video, remove_letterbox, sample_times
+from pmm_worker.pool import new_pool
 
 if TYPE_CHECKING:  # keep onnxruntime out of the spawned decode workers
     from pmm_worker.analysis.models import FaceModel, KprpeModel, RawFace, SceneModel
@@ -402,7 +403,7 @@ class _DecodePool:
         self.workers = workers
         self._lock = threading.Lock()
         self._gen = 0
-        self._pool = ProcessPoolExecutor(max_workers=workers) if workers > 0 else None
+        self._pool = new_pool(workers) if workers > 0 else None
 
     def submit(self, job: DecodeJob):
         with self._lock:
@@ -419,7 +420,7 @@ class _DecodePool:
                 if kill:
                     self._pool.kill_workers()
                 self._pool.shutdown(wait=False, cancel_futures=True)
-                self._pool = ProcessPoolExecutor(max_workers=self.workers)
+                self._pool = new_pool(self.workers)
                 self._gen += 1
 
     def shutdown(self) -> None:
@@ -607,7 +608,7 @@ class _Pipeline:
         """After a pool failure: decode this file in its own one-worker pool, one file at a time.
         Only a file that kills the worker even then is a content error."""
         with self.alone_lock:
-            pool = ProcessPoolExecutor(max_workers=1)
+            pool = new_pool(1)
             try:
                 return self._wait(pool.submit(_decode_fn, dj))
             except _DecodeTimeout:
