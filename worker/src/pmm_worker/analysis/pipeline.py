@@ -229,7 +229,6 @@ class DecodeOut:
     height: int | None = None
     duration: float | None = None
     codec: str | None = None
-    keyframe_interval_s: float | None = None
     frame_interval_s: float | None = None
     audio_bps: int | None = None
     seconds: float = 0.0
@@ -291,7 +290,6 @@ def decode_video(job: DecodeJob) -> DecodeOut:
         height=height,
         duration=info.duration,
         codec=info.codec,
-        keyframe_interval_s=info.avg_keyframe_interval_s,
         frame_interval_s=interval,
         audio_bps=info.audio_bps,
         seconds=time.perf_counter() - t0,
@@ -898,7 +896,7 @@ class _Writer:
             store.commit()
         conn.execute(
             "UPDATE files SET fp=COALESCE(?, fp), full_hash=COALESCE(?, full_hash), width=?, height=?, duration=?,"
-            " codec=?, keyframe_interval_s=?, frame_interval_s=?, audio_bps=?, analysis_state='done',"
+            " codec=?, keyframe_interval_s=NULL, frame_interval_s=?, audio_bps=?, analysis_state='done',"
             " analysis_error=NULL, analyzed_at=? WHERE id=?",
             (
                 r.fp,
@@ -907,7 +905,6 @@ class _Writer:
                 out.height,
                 out.duration,
                 out.codec,
-                out.keyframe_interval_s,
                 out.frame_interval_s,
                 out.audio_bps,
                 datetime.now().isoformat(timespec="microseconds"),

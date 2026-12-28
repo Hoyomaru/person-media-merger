@@ -20,7 +20,6 @@ class VideoInfo:
     codec: str
     width: int  # as written: a video that is turned (upright) is shown the other way round
     height: int
-    avg_keyframe_interval_s: float | None
     audio_bps: int = 0  # all sound streams, bits per second (reported, or a typical value for the codec)
 
 
@@ -47,9 +46,10 @@ def _audio_bps(container) -> int:
 
 
 def probe_video(path: str) -> VideoInfo:
-    """Read container info and the mean keyframe interval of the first <=300 packets (no decode).
+    """Read container info, and the packets up to the first keyframe to see that there are any (no decode).
 
-    Raises ValueError with a clear message when the file cannot be read as a video.
+    No further than that: the file is on the NAS, and 300 packets are the first 10 seconds of it (25 MB of a phone's
+    video). Raises ValueError with a clear message when the file cannot be read as a video.
     """
     try:
         container = av.open(path)
@@ -65,31 +65,18 @@ def probe_video(path: str) -> VideoInfo:
             duration = float(stream.duration * tb)
         elif container.duration is not None:
             duration = container.duration / av.time_base
-        key_times: list[float] = []
         try:
             for i, packet in enumerate(container.demux(stream)):
-                if i >= MAX_PROBE_PACKETS:
+                if packet.is_keyframe or i >= MAX_PROBE_PACKETS:
                     break
-                if not packet.is_keyframe:
-                    continue
-                ts = packet.pts if packet.pts is not None else packet.dts
-                if ts is None or tb is None:
-                    continue
-                key_times.append(float(ts * tb))
         except Exception as e:
-            if not key_times:
-                raise ValueError(f"cannot read packets from {path!r}: {e}") from e
-        interval = None
-        if len(key_times) >= 2:
-            diffs = [b - a for a, b in itertools.pairwise(key_times)]
-            interval = sum(diffs) / len(diffs)
+            raise ValueError(f"cannot read packets from {path!r}: {e}") from e
         ctx = stream.codec_context
         return VideoInfo(
             duration=duration,
             codec=ctx.codec.canonical_name,
             width=int(ctx.width or 0),
             height=int(ctx.height or 0),
-            avg_keyframe_interval_s=interval,
             audio_bps=_audio_bps(container),
         )
     finally:
